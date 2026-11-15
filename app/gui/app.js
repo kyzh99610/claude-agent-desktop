@@ -268,6 +268,10 @@
       case 'live': meta.live_cost = m.cost; updateLive(); break;
       case 'sessions_changed': loadSessions(); break;
       case 'toast': toast(m.text, m.level); break;
+      case 'goal_confirm':     // 剩的钱估计不够做完这个目标：问一句再开始
+        confirmBox('钱可能不够做完这个目标', m.warn + '。也可以明天再做。', '仍然开始')
+          .then((yes) => { if (yes) send({ type: 'goal', text: m.text, force: true }); });
+        break;
     }
   }
 
@@ -721,7 +725,12 @@
     const prev = meta;
     meta = m;
     if (prev.busy && !m.busy) notify(`「${short(m.title || '对话', 20)}」做完了${lastSentence() ? '：' + lastSentence() : ''}`);
-    if (prev.goal && prev.goal.status !== 'done' && m.goal && m.goal.status === 'done') { notify('目标完成了！'); toast('🎯 目标达成', 'ok', 4000); }
+    // 验收通过、核对也做完了才算完成（核对还在做时先不提醒）
+    const finished = (g) => g && g.status === 'done' && g.verify !== 'running';
+    if (prev.goal && !finished(prev.goal) && finished(m.goal)) {
+      const half = m.goal.verify === 'unfinished';
+      notify(half ? '目标完成了，但核对没做完' : '目标完成了！'); toast(half ? '🎯 目标达成（核对没做完）' : '🎯 目标达成', 'ok', 4000);
+    }
     $('#title').textContent = m.title || '新对话';
     baseTitle = (m.title ? m.title + ' - ' : '') + 'Claude 助手';
     if (document.hasFocus() || !document.title.startsWith('●')) document.title = baseTitle;
@@ -1212,6 +1221,7 @@
         <div class="set-sec">
           <h3>/goal 用哪个模型</h3><p>目标开始时换到这个模型，做完自动换回来，平时聊天不受影响。实测只读审查代码：Sonnet 的结论核实下来和 Opus 一样准，花费不到一半；Opus 查得更细。在已有对话里中途换模型，第一步要重写一次缓存；/plan 批准后接着做的目标沿用当时的模型。</p>
           <select id="goal-model" class="input" style="max-width:320px"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select>
+          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Sonnet')}，不看原来的思路）对照原始代码和资料逐条核对，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。报告类目标估计每次多花几毛钱（还没实测）；做表格、改代码这类不需要核对的会自己跳过。也可以随时发 /review 手动核对。</label>
         </div>
         <div class="set-sec">
           <h3>每月花费上限</h3><p>整个程序这个月最多花多少（本机估算，按账单周期算）。到了就不再发新消息，防止额度用完以后刷到 Console 里绑定的银行卡。默认等于每月额度。</p>
@@ -1300,6 +1310,7 @@
           monthly_cap: Number($('#monthly-cap', m).value),
           daily_cap: $('#daily-cap', m).value.trim() === '' ? null : Number($('#daily-cap', m).value),   // 留空交给后台提示，不当成 0（不限）
           goal_model: $('#goal-model', m).value,
+          verify_goals: $('#verify-goals', m).checked,
           browser: $('#browser', m).checked,
           docs_mcp: $('#docs', m).checked,
         });
@@ -1900,7 +1911,7 @@
   const COMMANDS = [
     { cmd: '/goal', args: '目标', desc: '给一个目标，Agent 会一直干到验收通过（最多继续 10 次）。正在干活时也能发：排队，做完一个在新对话里接着下一个。/goal 停止 可以退出' },
     { cmd: '/plan', args: '任务', desc: '先出方案：Agent 只读文件、想清楚步骤，你批准后才动手。大任务先看方案，方向不对不白花钱' },
-    { cmd: '/review', desc: '复核刚才的报告：重新打开每条结论引用的文件和行号，逐条核对，说过头的改正、站不住的改成存疑（只读）' },
+    { cmd: '/review', desc: '核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑' },
     { cmd: '/new', desc: '开始新对话（Ctrl+N）' },
     { cmd: '/compact', desc: '压缩上下文：把前面的内容总结成要点，后面每一轮更便宜' },
     { cmd: '/handoff', desc: '把进度写进 PROGRESS.md，再开新对话接着干' },
@@ -1932,7 +1943,10 @@
     switch (name) {
       case '/goal': {
         if (!arg) { toast('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告', 'info', 6000); return false; }
-        if (['停止', 'stop', 'clear', '取消', '退出'].includes(arg.toLowerCase())) { send({ type: 'goal_stop' }); toast('已退出目标模式', 'ok'); return true; }
+        if (['停止', 'stop', 'clear', '取消', '退出'].includes(arg.toLowerCase())) {
+          const verifying = meta.goal && meta.goal.status === 'done' && meta.goal.verify === 'running' && meta.busy;
+          send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对（目标照样算完成）' : '已退出目标模式', 'ok'); return true;
+        }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
         send({ type: 'goal', text: arg }); askNotifyPermission(); stick = true; return true;
       }
@@ -1943,10 +1957,12 @@
       }
       case '/review': {
         // 当普通消息发（正在干活时就排队）：模型在同一个对话里，刚写的报告还在上下文里
-        const t = '请复核你刚才写的报告：重新打开每一条“确定”问题引用的文件和行号（文件多可以派帮手去读具体那几行），逐条判断：'
-          + '1) 代码确实是这样吗；2) 推出的触发方式和影响站得住吗，有没有说过头，或者漏掉了更大的影响；3) 建议的改法会不会引出新问题。'
-          + '不成立的改成“存疑”或删掉，说过头的改正，在报告末尾加一节“复核结果”写明改了哪几条、为什么。'
-          + '只读代码，除了这份报告不要改别的文件。最后在回复里用几句话告诉我改了什么。' + (arg ? `\n补充要求：${arg}` : '');
+        // 交给核对员（另一个模型、全新的上下文）：不顺着原来写报告的思路去“确认”
+        const t = '请核对你刚才交出的成品（报告、分析或文档）里的结论：用 Agent 工具派核对员（subagent_type 填 checker），'
+          + '只告诉它成品文件的路径和要核对哪些部分，不要告诉它你觉得哪些是对的；条目多（超过 15 条）就分几批，同时派几个核对员。'
+          + '然后按核对结果修改成品：不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”；在成品开头加一小段“核对结果”，'
+          + '写明属实、部分属实、不属实、存疑各几条，改了哪几条。除了这份成品不要改别的文件。最后用几句话告诉我改了什么。'
+          + (arg ? `\n补充要求：${arg}` : '');
         send({ type: 'send', text: t, display: '/review' + (arg ? ' ' + arg : ''), files: [] }); stick = true; return true;
       }
       case '/new': newChat(); return true;
@@ -2070,19 +2086,23 @@
       bar.hidden = false;
       return;
     }
-    const key = g ? g.text + '|' + g.status : '';
+    const key = g ? g.text + '|' + g.status + '|' + (g.verify || '') : '';
     if (!g || goalHiddenKey === key) { bar.hidden = true; return; }
-    const st = { active: ['<span class="spin"></span>', '进行中'], waiting: [icon('help'), '等你回答'], done: [icon('check', 'ok'), '已达成'], stopped: [icon('alert'), '已停止'], budget: [icon('alert'), '到预算了'], stalled: [icon('alert'), '卡住了'] }[g.status] || ['', g.status];
+    const VERIFY = { done: '已核对', skipped: '不需要核对', unfinished: '核对没做完', no_money: '钱不够没核对' };
+    const verifying = g.status === 'done' && g.verify === 'running' && meta.busy;
+    const st = verifying ? ['<span class="spin"></span>', '已达成，正在核对']
+      : { active: ['<span class="spin"></span>', '进行中'], waiting: [icon('help'), '等你回答'], done: [icon('check', 'ok'), '已达成' + (VERIFY[g.verify] ? '，' + VERIFY[g.verify] : '')], stopped: [icon('alert'), '已停止'], budget: [icon('alert'), '花到上限了'], stalled: [icon('alert'), '卡住了'] }[g.status] || ['', g.status];
     const live = g.status === 'active' || g.status === 'waiting';
     bar.className = 'goal-bar ' + g.status;
     bar.innerHTML = `${st[0]}<b>目标</b><span class="goal-text" title="${esc(g.text)}">${esc(g.text)}</span>
       <span class="goal-meta">${st[1]}${live ? ` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + (live && meta.busy ? meta.live_cost || 0 : 0))} / $${g.budget}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
       ${live ? '<button class="btn small" data-a="stop">停止目标</button>'
+        : verifying ? '<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>'
         : g.status === 'done' ? `<button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`
         : `<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`}`;
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
       const a = b.dataset.a;
-      if (a === 'stop') { send({ type: 'goal_stop' }); toast('已退出目标模式：这一步做完就停', 'ok'); }
+      if (a === 'stop') { send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对' : '已退出目标模式：这一步做完就停', 'ok'); }
       else if (a === 'resume') { if (meta.busy) return toast('等它做完再继续目标', 'error'); send({ type: 'goal_resume' }); }
       else { goalHiddenKey = key; bar.hidden = true; }
     });

@@ -177,7 +177,9 @@ async def can_use_tool(tool_name: str, input_data: dict, context):
 def describe_tool(b: ToolUseBlock) -> str | None:
     n, i = b.name, (b.input or {})
     if n == "Agent":
-        return f"交给帮手「{i.get('subagent_type', '?')}」：{short(i.get('description', ''), 80)}"
+        kind = i.get("subagent_type", "?")
+        who = "核对员" if kind == "checker" else f"帮手「{kind}」"
+        return f"交给{who}：{short(i.get('description', ''), 80)}"
     if n == "Read":
         return f"读取 {rel(i.get('file_path'))}"
     if n == "Write":

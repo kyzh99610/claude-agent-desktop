@@ -224,6 +224,10 @@ def load_settings() -> dict:
         # 对话内容（不算系统提示和工具说明）少于这么多 token 时不压缩：重写也不贵，压缩反而亏
         "idle_compact": g("IDLE_COMPACT", "1").strip() != "0",
         "idle_compact_min": int(min(max(_num(g("IDLE_COMPACT_MIN_TOKENS"), 50000), 10000), 900000)),
+        # 目标验收通过后，派核对员（另一个模型、全新的上下文）逐条对照原始资料核对成品里的结论，错的改掉再交给你。
+        # 实测自动审查报告里约 9% 的结论是错的、36% 只对一半，多是心算的数字和没实测的“很少发生”
+        "verify_goals": g("VERIFY_GOALS", "1").strip() != "0",
+        "checker_model": g("CHECKER_MODEL", "claude-sonnet-5-5"),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
@@ -639,7 +643,29 @@ def build_agents(s: dict) -> dict:
             effort="medium",
             background=False,
         ),
+        # 核对员：全新的上下文，只拿到成品的路径，不知道写的人怎么想的，所以不会顺着原来的思路“确认”下去
+        "checker": AgentDefinition(
+            description=(
+                "Independent fact-checker for a finished report, analysis or document. Give it only the file "
+                "path(s) and which part to check, not your own opinion of what is right. It re-checks every "
+                "claim against the original code, data or web pages and returns a verdict per item."
+            ),
+            prompt=CHECKER_PROMPT,
+            tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
+            model=s.get("checker_model") or "claude-sonnet-5-5",
+            effort="medium",
+            background=False,
+        ),
     }
+
+
+CHECKER_PROMPT = """You independently fact-check a finished report or document. You did not write it: treat every claim as unverified until you have checked it yourself.
+For each item or claim:
+1. Open the cited source (file and lines, data file, or web page) and check that it really says what the report says.
+2. Check the reasoning: is the trigger condition right, is the impact overstated or understated, is something bigger missed?
+3. Recompute every number (costs, probabilities, frequencies, percentages, durations) with a one-line `python -c` command, never in your head. A claim about how often something happens that nobody measured is an estimate; say so.
+Do not create, modify or delete any file; run commands only to read or calculate.
+Reply in the report's language, one line per item: item number or short title - verdict (属实 / 部分属实 / 不属实 / 存疑) - evidence (file:line or URL) - for anything not 属实, what exactly is wrong and the correct statement. End with the count of each verdict."""
 
 
 # 主 agent 可用的内置工具。只列需要的，工具越少，每次请求带的说明越短。

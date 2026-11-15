@@ -204,6 +204,110 @@ def spend_cap_hit(s: dict, extra: float = 0.0) -> tuple[str, str, str] | None:
     return None
 
 
+# ---- 目标记录：每个目标做完（或停下）花了多少。开工前按它估“剩的钱够不够做完一个目标” ----
+GOALS_LOG = LOGS / "goals.jsonl"
+GOALS_PROJECTS = None            # 对话记录在哪（补记以前的目标用）；None = .claude-home/projects
+FORECAST_KEEP, FORECAST_MIN = 10, 3     # 看这个模型最近 10 个做完的目标；不到 3 个不估
+
+
+def record_goal(rec: dict) -> None:
+    """目标结束（完成或停下）时记一行。点“继续目标”以后再结束会再记一行，按 id 以最后一行为准。"""
+    import json
+    goal_rows()                      # 第一次记之前先把以前的目标补记进来（文件一建好就不会再补）
+    try:
+        with _lock, GOALS_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def goal_rows() -> list[dict]:
+    """所有目标（同一个 id 取最后一行），按结束时间排。还没有记录文件时先从以前的对话记录里补一份。"""
+    import json
+    if not GOALS_LOG.exists():
+        backfill_goals()
+    rows: dict[str, dict] = {}
+    try:
+        text = GOALS_LOG.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("id"):
+            rows.pop(d["id"], None)
+            rows[d["id"]] = d
+    return sorted(rows.values(), key=lambda d: d.get("t") or 0)
+
+
+def backfill_goals() -> int:
+    """有这个功能之前做过的目标：从对话记录里找出来（第一句话是“目标：……”的对话），花费按账本里这个对话的总数。
+    不知道当时做没做完，状态记成 unknown；对话里目标之后接着聊的花费也算在里面，所以只是大概。返回补了几个。"""
+    import json
+    projects = GOALS_PROJECTS
+    if projects is None:
+        from common import CLAUDE_HOME
+        projects = CLAUDE_HOME / "projects"
+    by_session: dict[str, float] = {}
+    for row in _all_raw():
+        sid = row.get("session_id") or ""
+        try:
+            by_session[sid] = by_session.get(sid, 0.0) + float(row.get("cost_usd") or 0)
+        except ValueError:
+            continue
+    found = []
+    for f in projects.glob("*/*.jsonl"):
+        first = model = None
+        try:
+            with f.open(encoding="utf-8", errors="ignore") as fh:
+                for n, line in enumerate(fh):
+                    if n > 200:
+                        break
+                    # 先粗筛（不假定 JSON 里有没有空格），再按解析出来的 type 确认
+                    if first is None and '"user"' in line or model is None and '"assistant"' in line:
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        msg = d.get("message") if isinstance(d, dict) else None
+                        if not isinstance(msg, dict):
+                            continue
+                        if d.get("type") == "user" and first is None:
+                            c = msg.get("content")
+                            first = c if isinstance(c, str) else " ".join(
+                                str(x.get("text") or "") for x in (c if isinstance(c, list) else []) if isinstance(x, dict))
+                        elif d.get("type") == "assistant" and model is None and str(msg.get("model") or "").startswith("claude"):
+                            model = msg["model"]
+                    if first is not None and model:
+                        break
+            if first and first.startswith("目标：") and model and by_session.get(f.stem, 0) > 0:
+                found.append({"id": f.stem, "t": round(f.stat().st_mtime), "model": model, "status": "unknown",
+                              "cost": round(by_session[f.stem], 5), "text": first[3:83].split("\n")[0], "src": "backfill"})
+        except Exception:  # noqa: BLE001   某个对话记录读不了、格式怪：跳过它，别让开工前的估算整个失败
+            continue
+    found.sort(key=lambda d: d["t"])
+    try:
+        with _lock, GOALS_LOG.open("a", encoding="utf-8") as fh:
+            for d in found:
+                fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+    except OSError:
+        return 0
+    return len(found)
+
+
+def goal_forecast(model: str) -> dict | None:
+    """这个模型最近做完的目标一般花多少：中间值、最少、最多。停下没做完的不算（花费只是一部分）。"""
+    import statistics
+    costs = [float(d.get("cost") or 0) for d in goal_rows()
+             if d.get("model") == model and d.get("status") in ("done", "unknown")]
+    costs = [c for c in costs if c > 0][-FORECAST_KEEP:]
+    if len(costs) < FORECAST_MIN:
+        return None
+    return {"n": len(costs), "median": statistics.median(costs), "low": min(costs), "high": max(costs), "costs": costs}
+
+
 def cycle_summary() -> str:
     spent, credit = spent_this_cycle(), monthly_credit()
     pct = spent / credit * 100 if credit else 0

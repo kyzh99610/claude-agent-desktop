@@ -54,3 +54,8 @@ import gui  # noqa: E402
 _LOGS = temp_dir("claude-test-logs-")
 gui.GUI_LOG, gui.STDERR_LOG, gui.BLOCKED_LOG = _LOGS / "gui.log", _LOGS / "cli-stderr.log", _LOGS / "blocked.log"
 atexit.register(rmtree, _LOGS)
+# 目标记录（开工前估钱用）也写到临时文件夹；补记以前的目标时只看一个空的对话记录文件夹，不读你真实的对话
+import ledger  # noqa: E402
+
+ledger.GOALS_LOG = _LOGS / "goals.jsonl"
+ledger.GOALS_PROJECTS = _LOGS / "projects"

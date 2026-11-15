@@ -218,8 +218,8 @@ class LiveCost(WithTempLedger):
         self.assertTrue(any(i["kind"] == "notice" for i in self.r.items))
 
 
-class GoalJudge(WithTempLedger):
-    """Agent 每次想停下时，按验收结果决定：完成 / 接着干 / 停下。"""
+class GoalStopBase(WithTempLedger):
+    """验收用的准备：假的验收结果、假的文件清单。"""
 
     GAP = {"status": "continue", "reason": "还缺一张按月份汇总的柱状图", "next": "画图"}
 
@@ -231,6 +231,7 @@ class GoalJudge(WithTempLedger):
         self.verdicts = []
         self.r.judge_goal = lambda *a, **k: self.verdicts.pop(0)
         self.r.busy = True
+        self.r.s["verify_goals"] = False        # 验收本身的规则；验收后的核对在 GoalVerify 里测
 
     def goal(self, **kw):
         self.r.goal = {"text": "t", "status": "active", "rounds": 0, "max": 10, "reason": "", "budget": 5.0,
@@ -239,6 +240,10 @@ class GoalJudge(WithTempLedger):
     async def stop_once(self):
         res = await self.r.on_stop({"last_assistant_message": "做了一部分"}, None, None)
         return res.get("decision", "stop")
+
+
+class GoalJudge(GoalStopBase):
+    """Agent 每次想停下时，按验收结果决定：完成 / 接着干 / 停下。"""
 
     async def test_done(self):
         """验收通过：停下，目标标记为完成"""
@@ -327,6 +332,378 @@ class GoalJudge(WithTempLedger):
         self.assertEqual(await self.stop_once(), "stop")
         self.assertEqual(self.r.goal["status"], "active")
         self.assertEqual(self.verdicts, [])
+
+
+class GoalVerify(GoalStopBase):
+    """验收通过后：让主模型派核对员逐条核对成品；钱不够、关掉了就不核对；核对的结果分得清。"""
+
+    def setUp(self):
+        super().setUp()
+        self.r.s["verify_goals"] = True
+
+    async def test_done_then_verify(self):
+        """验收通过：目标算完成，但先不停，让它派核对员（checker）核对；再想停下时直接停，不再验收"""
+        self.goal()
+        self.verdicts = [{"status": "done", "reason": "报告已写好"}]
+        res = await self.r.on_stop({"last_assistant_message": "报告在 output/a.md"}, None, None)
+        self.assertEqual(res["decision"], "block")
+        self.assertIn("checker", res["reason"])
+        self.assertIn("不需要核对", res["reason"])          # 没有可核对的结论时允许跳过
+        self.assertEqual(self.r.goal["status"], "done")    # 核对中途停下，成品也算做完了
+        self.assertEqual(self.r.goal["verify"], "running")
+        self.assertEqual(await self.stop_once(), "stop")   # 核对完再停：不再验收（verdicts 已经空了，再验收会出错）
+        self.assertEqual(self.r.goal["status"], "done")
+
+    async def test_off(self):
+        """设置里关掉核对：验收通过就停"""
+        self.r.s["verify_goals"] = False
+        self.goal()
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        self.assertEqual(await self.stop_once(), "stop")
+        self.assertNotIn("verify", self.r.goal)
+
+    async def test_not_enough_money_left(self):
+        """目标预算只剩不到 $0.3：不核对，说清楚为什么"""
+        self.goal(budget=1.0, spent=0.8)
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        self.assertEqual(await self.stop_once(), "stop")
+        self.assertEqual(self.r.goal["verify"], "no_money")
+        card = next(i for i in self.r.items if i["kind"] == "goal")
+        self.assertIn("目标预算只剩约 $0.20", card["text"])
+        self.assertIn("没有核对", card["text"])
+
+    async def test_daily_cap_almost_reached(self):
+        """今天的额度快用完：也不核对（这一轮还没记账的花费也算上）"""
+        self.r.s["daily_cap"] = 2.0
+        self.spend_this_month(1.6)
+        self.r.live_cost = 0.2
+        self.goal()
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        self.assertEqual(await self.stop_once(), "stop")
+        self.assertEqual(self.r.goal["verify"], "no_money")
+        self.assertIn("今天的额度", next(i for i in self.r.items if i["kind"] == "goal")["text"])
+
+    async def test_outcomes(self):
+        """派了核对员 = 已核对；它判断不需要 = 跳过；被停止 / 出错 = 没做完（并提示）"""
+        for checkers, interrupted, ok, want in ((2, False, True, "done"), (0, False, True, "skipped"),
+                                                (1, True, False, "unfinished"), (1, False, False, "unfinished")):
+            with self.subTest(want=want, checkers=checkers):
+                self.r.items = []
+                self.goal(status="done", verify="running", verify_from=0.5)
+                self.r.checkers, self.r.interrupted, self.r.result_ok, self.r.live_cost = checkers, interrupted, ok, 0.9
+                await self.r.finish_verify()
+                self.assertEqual(self.r.goal["verify"], want)
+                self.assertAlmostEqual(self.r.goal["verify_cost"], 0.4)
+                self.assertEqual(any("核对没做完" in i.get("text", "") for i in self.r.items), want == "unfinished")
+
+    async def test_checkers_before_acceptance_dont_count(self):
+        """验收前它自己派过核对员、验收后判断不需要核对：算“不需要核对”，不算“已核对”"""
+        self.goal()
+        self.r.checkers = 2
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        await self.r.on_stop({"last_assistant_message": "x"}, None, None)
+        self.r.result_ok, self.r.interrupted = True, False
+        await self.r.finish_verify()
+        self.assertEqual(self.r.goal["verify"], "skipped")
+
+    async def test_stop_pressed_during_acceptance(self):
+        """验收的时候你点了停止：不再让它去核对"""
+        self.goal()
+        self.r.interrupted = True
+        self.r.goal["status"] = "active"
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        # on_stop 一开始就看 interrupted；这里模拟“验收期间才点的停止”
+        self.r.interrupted = False
+
+        def judge(*a, **k):
+            self.r.interrupted = True
+            return {"status": "done", "reason": "ok"}
+        self.r.judge_goal = judge
+        self.assertEqual(await self.stop_once(), "stop")
+        self.assertEqual(self.r.goal["status"], "done")
+        self.assertNotIn("verify", self.r.goal)
+
+    async def test_goal_budget_applies_to_verification(self):
+        """核对也算在目标预算里：花到预算就停下核对（不是你点的停止，排着的照常做），目标照样算完成"""
+        stops = []
+
+        async def fake_stop(user=True):
+            stops.append(user)
+        self.r.stop = fake_stop
+        self.goal(status="done", verify="running", budget=0.05)
+        await self.r.track_live_cost(opus_start(inp=20000))        # $0.08，超过 $0.05
+        await self.r.track_live_cost(opus_start(inp=20000))        # 再来一次：不重复停、不重复提示
+        await gui.asyncio.sleep(0)
+        self.assertEqual(stops, [False])
+        self.assertEqual(self.r.goal["status"], "done")
+        self.assertEqual(sum("核对花到目标预算" in i.get("text", "") for i in self.r.items), 1)
+
+    async def test_stop_goal_during_verification(self):
+        """核对中点“停止核对”（或发 /goal 停止）：只停这一轮，排着的照常做"""
+        stops = []
+
+        async def fake_stop(user=True):
+            stops.append(user)
+        self.r.stop = fake_stop
+        self.goal(status="done", verify="running")
+        self.r.busy = True
+        await self.r.stop_goal()
+        self.assertEqual(stops, [False])
+        self.assertEqual(self.r.goal["status"], "done")
+
+    async def test_checker_is_counted(self):
+        """主模型派核对员（Agent 工具，subagent_type=checker）：记下来；派别的帮手不算"""
+        from claude_agent_sdk import AssistantMessage, ToolUseBlock
+        self.r.checkers = 0
+        for kind in ("checker", "scout", "checker"):
+            await self.r.handle(AssistantMessage(content=[ToolUseBlock(id=f"t-{kind}-{self.r.checkers}", name="Agent",
+                                                                       input={"subagent_type": kind, "description": "核对"})],
+                                                 model="claude-opus-5-5"), "x", 0)
+        self.assertEqual(self.r.checkers, 2)
+        self.assertTrue(any(i.get("desc", "").startswith("交给核对员") for i in self.r.items))
+
+    def test_checker_agent_is_defined(self):
+        """核对员用设置里的模型，只能读和算，不能写文件"""
+        agents = common.build_agents(dict(self.r.s, checker_model="claude-sonnet-5-5"))
+        c = agents["checker"]
+        self.assertEqual(c.model, "claude-sonnet-5-5")
+        self.assertNotIn("Write", c.tools)
+        self.assertNotIn("Edit", c.tools)
+        self.assertIn("python -c", c.prompt)
+
+
+class GoalForecast(WithTempLedger):
+    """开工前估钱：按这个模型最近做的目标一般花多少，剩的额度不够就先问你；排队的直接留到明天。"""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(ledger, "GOALS_LOG", self.tmp / "goals.jsonl")
+        p.start()
+        self.addCleanup(p.stop)
+        self.r.model = "claude-opus-5-5"
+        self.r.s.update(goal_model="", daily_cap=2.0)
+
+    def past_goals(self, *costs, model="claude-opus-5-5", status="done"):
+        for i, c in enumerate(costs):
+            ledger.record_goal({"id": f"{model}-{status}-{i}", "t": i, "model": model, "status": status, "cost": c})
+
+    def test_needs_three_finished_goals(self):
+        """不到 3 个做完的目标不估；停下没做完的不算；同一个目标“继续”后再记一行，以最后一行为准"""
+        self.past_goals(1.0, 1.2)
+        self.past_goals(0.1, 0.1, 0.1, status="budget")
+        self.assertIsNone(ledger.goal_forecast("claude-opus-5-5"))
+        # 第 0 个点了“继续目标”后做完，又记了一行：以最后一行为准（$1.0 → $2.0）
+        ledger.record_goal({"id": "claude-opus-5-5-done-0", "t": 9, "model": "claude-opus-5-5", "status": "done", "cost": 2.0})
+        ledger.record_goal({"id": "new", "t": 10, "model": "claude-opus-5-5", "status": "done", "cost": 1.4})
+        fc = ledger.goal_forecast("claude-opus-5-5")
+        self.assertEqual(fc["costs"], [1.2, 2.0, 1.4])
+        self.assertAlmostEqual(fc["median"], 1.4)
+        self.assertIsNone(ledger.goal_forecast("claude-sonnet-5-5"))
+
+    def test_backfill_from_old_conversations(self):
+        """第一次用：从以前的对话记录里补记目标（第一句是“目标：……”的），花费按账本里这个对话的总数"""
+        import json
+        proj = self.tmp / "projects" / "ws"
+        proj.mkdir(parents=True)
+        lines = {"aaaaaaaa-1": "目标：审查港口", "bbbbbbbb-2": "随便聊聊"}
+        for sid, first in lines.items():
+            (proj / f"{sid}.jsonl").write_text(
+                json.dumps({"type": "user", "message": {"role": "user", "content": first}}, ensure_ascii=False) + "\n"
+                + json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": []}}) + "\n",
+                encoding="utf-8")
+            ledger.record("gui", sid, 1.25, {}, "claude-opus-5-5")
+        with mock.patch.object(ledger, "GOALS_PROJECTS", self.tmp / "projects"):
+            rows = ledger.goal_rows()
+            self.assertEqual([(r["id"], r["status"], r["cost"], r["text"]) for r in rows],
+                             [("aaaaaaaa-1", "unknown", 1.25, "审查港口")])
+            # 只补一次：之后新出现的对话记录不会再被当成“以前的目标”补进来（它们结束时自己会记）
+            (proj / "cccccccc-3.jsonl").write_text((proj / "aaaaaaaa-1.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+            ledger.record("gui", "cccccccc-3", 0.5, {}, "claude-opus-5-5")
+            self.assertEqual([r["id"] for r in ledger.goal_rows()], ["aaaaaaaa-1"])
+
+    def test_odd_transcript_lines_are_skipped(self):
+        """对话记录里有奇怪的行（model 是 null、整行是数组、半截 JSON）：跳过，不让估算整个失败"""
+        proj = self.tmp / "projects" / "ws"
+        proj.mkdir(parents=True)
+        (proj / "dddddddd-4.jsonl").write_text(
+            '[1, 2]\n{"type": "user", "message": {"content": "目标：x"}}\n{"type": "assistant", "message": {"model": null}}\n'
+            '{"type": "assistant", "message": "oops"}\n{"type": "assistant", "mess\n', encoding="utf-8")
+        with mock.patch.object(ledger, "GOALS_PROJECTS", self.tmp / "projects"):
+            self.assertEqual(ledger.goal_rows(), [])
+        self.assertIsNone(self.r.goal_shortfall())
+
+    def test_warns_when_today_is_short(self):
+        """今天只剩 $0.50，最近的 Opus 目标一般要 $1.2：说清楚剩多少、一般要多少"""
+        self.past_goals(0.9, 1.2, 1.5)
+        self.spend_this_month(1.5)
+        warn = self.r.goal_shortfall()
+        self.assertIn("今天的额度只剩约 $0.50", warn)
+        self.assertIn("3 个", warn)
+        self.assertIn("中间值 $1.20", warn)
+        self.assertIn("换成便宜的 Sonnet", warn)
+        self.r.s["daily_cap"] = 20.0
+        self.assertIsNone(self.r.goal_shortfall())
+        self.r.s["daily_cap"] = 1.5                       # 已经花到上限：不估，交给“到了每日上限”的检查
+        self.assertIsNone(self.r.goal_shortfall())
+
+    def test_uses_the_goal_model(self):
+        """设置里给目标选了 Sonnet：按 Sonnet 做过的目标估"""
+        self.past_goals(0.9, 1.2, 1.5)
+        self.past_goals(0.2, 0.3, 0.4, model="claude-sonnet-5-5")
+        self.spend_this_month(1.5)
+        self.r.s["goal_model"] = "claude-sonnet-5-5"
+        self.assertIsNone(self.r.goal_shortfall())
+        self.spend_this_month(0.3)                        # 只剩 $0.20：Sonnet 也不够，但不再劝你“换成 Sonnet”
+        warn = self.r.goal_shortfall()
+        self.assertIn("Sonnet", warn)
+        self.assertNotIn("换成便宜的", warn)
+
+    async def test_asks_before_starting(self):
+        """钱可能不够：先发“确认”给页面，不开始；你点了“仍然开始”（force）才开始"""
+        self.past_goals(0.9, 1.2, 1.5)
+        self.spend_this_month(1.5)
+        sent, started = [], []
+
+        async def emit(payload, only=None):
+            sent.append(payload)
+
+        async def start_goal(text, short_cache=False):
+            started.append(text)
+        self.r.emit, self.r.start_goal = emit, start_goal
+        with mock.patch.object(gui, "RUNNER", self.r):
+            await gui.on_ws_message(object(), {"type": "goal", "text": "审查港口"})
+            self.assertEqual(started, [])
+            ask = [p for p in sent if p.get("op") == "goal_confirm"]
+            self.assertEqual([p["text"] for p in ask], ["审查港口"])
+            self.assertFalse(self.r.busy)                 # 问你的时候不占着：别的消息照常能发
+            await gui.on_ws_message(object(), {"type": "goal", "text": "审查港口", "force": True})
+        self.assertEqual(started, ["审查港口"])
+
+    async def test_no_second_job_while_estimating(self):
+        """估算要一会儿（第一次要翻以前的对话记录）：这期间另一个窗口发来的话排进队，不会同时开始两件事；
+        估出来钱不够、页面去问你的时候，排进来的那句接着发出去"""
+        import time as _time
+
+        def slow_shortfall(new_session=False):
+            _time.sleep(0.3)
+            return "今天的额度只剩约 $0.10"
+        sent, started = [], []
+
+        async def send(text, files, display=None):
+            sent.append(text)
+            self.r.busy = True
+
+        async def start_goal(text, short_cache=False):
+            started.append(text)
+
+        async def emit(payload, only=None):
+            pass
+        self.r.goal_shortfall, self.r.send, self.r.start_goal, self.r.emit = slow_shortfall, send, start_goal, emit
+
+        async def other_window():
+            await gui.asyncio.sleep(0.1)
+            await gui.on_ws_message(object(), {"type": "send", "text": "另一个窗口的话"})
+            self.assertEqual(sent, [])                    # 正在估算：只是排队，没有开始
+        with mock.patch.object(gui, "RUNNER", self.r):
+            await gui.asyncio.gather(gui.on_ws_message(object(), {"type": "goal", "text": "审查港口"}), other_window())
+        self.assertEqual(started, [])
+        self.assertEqual(sent, ["另一个窗口的话"])        # 去问你的同时，把排进来的那句发出去
+        self.assertEqual(self.r.queue, [])
+
+    async def test_queued_goals_wait_for_tomorrow(self):
+        """排队的目标没人看着：钱估计不够就先都不开始，列出名字"""
+        self.past_goals(0.9, 1.2, 1.5)
+        self.spend_this_month(1.5)
+        started = []
+
+        async def start_goal(text, short_cache=False):
+            started.append(text)
+        self.r.start_goal = start_goal
+        self.r.queue = [{"text": "目标二", "files": [], "goal": True}]
+        self.r.busy = True
+        await self.r.start_queued_goal("目标一")
+        self.assertEqual(started, [])
+        self.assertEqual(self.r.queue, [])
+        self.assertFalse(self.r.busy)
+        note = next(i["text"] for i in self.r.items if i["kind"] == "notice")
+        self.assertIn("今天的额度只剩", note)
+        self.assertIn("/goal 目标一", note)
+        self.assertIn("/goal 目标二", note)
+
+
+class GoalEnd(WithTempLedger):
+    """目标结束：记一笔花费；花到上限停下的，标成“花到上限停下”并列出已经写出的文件。"""
+
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.object(ledger, "GOALS_LOG", self.tmp / "goals.jsonl"),
+                  mock.patch.object(gui, "LAST_SESSION", self.tmp / "last-session"),
+                  mock.patch.object(gui.snapshots, "snapshot_agent_turn", lambda *a, **k: False),
+                  mock.patch.object(gui.snapshots, "changed_files",
+                                    lambda base="", limit=20: ["新建 output/审查.md（2,048 字节）", "删除 old.txt"])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.r.goal_in_turn = True
+        self.r.turn = 3                       # 不是第一轮：不会去自动起标题（那要发请求）
+        self.r.goal = {"text": "审查港口", "status": "active", "rounds": 0, "max": 10, "reason": "", "budget": 10.0,
+                       "spent": 0.0, "stall": 0, "last_gap": "", "base": "abc", "id": "g1", "model": "claude-opus-5-5"}
+
+    async def end_turn(self, subtype):
+        from types import SimpleNamespace
+        msg = SimpleNamespace(total_cost_usd=1.5, session_id="11111111-2222", subtype=subtype, is_error=subtype != "success",
+                              stop_reason=None, model_usage={}, errors=[], result="", api_error_status=None)
+        self.r.result_seen = False
+        await self.r.on_result(msg, "x", 0)
+        await self.r.after_job()
+
+    async def test_cap_stop_is_marked_as_budget_with_files(self):
+        """到了每日上限被 Claude 程序停下：标成“花到上限停下”（以前是“出错停下了”），列出已经写出的文件"""
+        self.r.s["daily_cap"] = 1.0
+        await self.end_turn("error_max_budget_usd")
+        g = self.r.goal
+        self.assertEqual(g["status"], "budget")
+        self.assertIn("每日", g["reason"])
+        self.assertEqual(g["files"], ["output/审查.md"])
+        self.assertTrue(any("已经写出了 output/审查.md" in i.get("text", "") for i in self.r.items))
+        rec = ledger.goal_rows()[-1]
+        self.assertEqual((rec["id"], rec["status"], rec["model"], rec["cost"]), ("g1", "budget", "claude-opus-5-5", 1.5))
+        self.assertIn("花到上限停下，已写出 output/审查.md", gui.queue_summary([self.r.goal_record()]))
+
+    async def test_done_goal_is_recorded_with_verification(self):
+        """做完并核对了：记下来（下次估钱用），汇总里写“已核对”"""
+        self.r.goal.update(status="done", verify="running", verify_from=0.0)
+        self.r.checkers = 1
+        self.r.result_ok = True
+        await self.end_turn("success")
+        rec = ledger.goal_rows()[-1]
+        self.assertEqual((rec["status"], rec["verify"]), ("done", "done"))
+        self.assertIn("完成，已核对", gui.queue_summary([self.r.goal_record()]))
+        self.assertNotIn("files", self.r.goal)
+
+    async def test_crash_during_verification_still_counts_the_cost(self):
+        """核对时 Claude 程序崩了、没等到结算：核对花了多少、目标一共花了多少，都按实时估算记上"""
+        self.r.goal.update(status="done", verify="running", verify_from=0.2, verify_n=0, spent=1.0)
+        self.r.result_seen, self.r.live_cost = False, 0.5
+        await self.r.after_job()
+        g = self.r.goal
+        self.assertEqual(g["verify"], "unfinished")
+        self.assertAlmostEqual(g["verify_cost"], 0.3)
+        self.assertAlmostEqual(g["spent"], 1.5)
+        self.assertAlmostEqual(ledger.goal_rows()[-1]["cost"], 1.5)
+
+    async def test_goal_blocked_before_starting_is_not_recorded(self):
+        """到了花费上限、一步也没做的目标：不记花费，也不列文件"""
+        self.r.goal.update(status="stopped", reason="到了花费上限，没有开始", not_run=True)
+        self.r.result_seen = True
+        await self.r.after_job()
+        self.assertEqual(ledger.goal_rows(), [])
+        self.assertNotIn("files", self.r.goal)
+
+    def test_plan_goals_get_an_id(self):
+        """批准方案后自动开始的目标，和 /goal 一样有 id、模型（以前没有，花费记不下来）"""
+        g = self.r.new_goal("整理合同", "abc")
+        self.assertTrue(g["id"])
+        self.assertEqual(g["model"], self.r.model)
 
 
 class BatchPrice(unittest.TestCase):

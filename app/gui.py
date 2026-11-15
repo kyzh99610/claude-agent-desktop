@@ -25,6 +25,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from pathlib import Path
 
@@ -136,6 +137,15 @@ GOAL_PROMPT = """目标：{goal}
 3. 做完后自己验证（运行、打开、读回文件、检查输出）；
 4. 最后汇报：做了什么、交付物在哪里、怎么验证的。
 除非缺少只有我能提供的信息，否则不要停下来问我。"""
+# 验收通过后的核对：让主模型派核对员（另一个模型、全新上下文）逐条对照原始资料核对成品，再按结果改成品。
+# 实测自动审查报告里约 9% 的结论是错的、36% 只对一半（多是心算的数字、没实测的“很少发生”），验收员只看汇报查不出来
+VERIFY_PROMPT = """目标已经验收通过。最后一步：核对成品里的结论，免得把错的交给用户。
+- 成品里没有需要对照代码、数据或资料核实的事实性结论（比如只是做了表格或 PPT、改了代码并且已经测过）：用一句话说明“这次不需要核对”，然后结束。
+- 否则用 Agent 工具派核对员（subagent_type 填 checker）：只告诉它成品文件的路径和要核对哪些部分（成品只在回答里、没有文件时，把要核对的结论原文贴给它），不要告诉它你觉得哪些是对的。条目多（超过 15 条）时分成几批，同时派几个核对员，每个核对一部分。
+- 按核对结果直接修改成品：不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”。在成品开头加一小段“核对结果”：一共几条，属实、部分属实、不属实、存疑各几条，改了哪几条。
+- 最后用两三句话告诉用户核对结果和改了什么。"""
+VERIFY_MIN_LEFT = 0.30      # 剩的钱（目标预算、对话上限、今天、这个月）不到这么多就不核对：核对一份报告估计要几毛钱
+VERIFY_CN = {"running": "正在核对", "done": "已核对", "skipped": "不需要核对", "unfinished": "核对没做完", "no_money": "钱不够没核对"}
 # Claude 程序“智能判断”拦截时给的规则名 → 大白话（只翻常见的，其余照原文显示）；hard_deny 的规则用户也不能放行
 BLOCK_REASONS_CN = {
     "destructive or unwanted actions": "可能有破坏性，或者不是你想要的",
@@ -389,11 +399,31 @@ def usd(v: float) -> str:
     return f"${v:.2f}" if v >= 0.1 or v == 0 else f"${v:.3f}" if v >= 0.01 else f"${v:.4f}"
 
 
+def goal_outcome(r: dict) -> str:
+    """一个目标的结果：完成（已核对）/ 花到上限停下（已写出 output/a.md 等 2 个文件）……"""
+    text = GOAL_STATUS_CN.get(r.get("status"), "没开始")
+    if r.get("status") == "done" and r.get("verify") in VERIFY_CN and r.get("verify") != "running":
+        text += f"，{VERIFY_CN[r['verify']]}"
+    elif r.get("status") != "done" and r.get("files"):
+        n = r.get("files_n") or len(r["files"])
+        text += f"，已写出 {r['files'][0]}" + (f" 等 {n} 个文件" if n > 1 else "")
+    return text
+
+
+def written_files(changed: list[str]) -> list[str]:
+    """snapshots.changed_files 的结果里新建、修改的文件路径（不要删除的、不要“另外还有”）。"""
+    out = []
+    for c in changed:
+        if c.startswith(("新建 ", "修改 ")):
+            out.append(c[3:].split("（")[0].strip())
+    return out
+
+
 def queue_summary(recs: list[dict]) -> str:
     """一串排队的目标都处理完了：每个的结果和花费，写成一条提示。"""
     done = sum(r.get("status") == "done" for r in recs)
     total = sum(r.get("cost") or 0 for r in recs)
-    items = "；".join(f"{i}. {short_mid(r.get('text') or '', 36)}：{GOAL_STATUS_CN.get(r.get('status'), '没开始')}"
+    items = "；".join(f"{i}. {short_mid(r.get('text') or '', 36)}：{goal_outcome(r)}"
                      f"（约 {usd(r.get('cost') or 0)}）" for i, r in enumerate(recs, 1))
     return (f"排队的 {len(recs)} 个目标处理完了：{done} 个完成，一共约 {usd(total)}。{items}。"
             "每个目标都在左边历史列表里各自的对话中。")
@@ -466,7 +496,8 @@ class Runner:
     def goal_record(self) -> dict:
         """一串排队的目标里，刚结束的这个：目标、结果、这个对话花了多少。"""
         g = self.goal or {}
-        return {"text": g.get("text", ""), "status": g.get("status", ""), "cost": round(self.cost_offset + self.cost_seen, 5)}
+        return {"text": g.get("text", ""), "status": g.get("status", ""), "cost": round(self.cost_offset + self.cost_seen, 5),
+                "verify": g.get("verify"), "files": g.get("files"), "files_n": g.get("files_n")}
 
     def reset_state(self, session_id: str | None = None, keep_queue: bool = False) -> None:
         """keep_queue：排队的目标接着在新对话里做时，队列和做完的记录留着；你自己换对话时都清掉。"""
@@ -508,6 +539,7 @@ class Runner:
         # 主对话缓存只保留 5 分钟：只用于“后面还排着目标”的目标。它做完会马上换到新对话做下一个，
         # 这个对话的缓存反正用不上了，写缓存按 1.25 倍而不是 2 倍收（实测昨天的自动任务能省约 18%）
         self.short_cache = False
+        self.checkers = 0                     # 这一轮派了几次核对员
         self.silent_tools = 0                 # 上次跟用户说话以来，主 agent 调了几次工具
         self.nudges = 0                       # 本轮已经提醒它说进展几次了
         self.turn_started = 0.0
@@ -728,17 +760,27 @@ class Runner:
 
     async def after_job(self) -> None:
         """一轮结束后的收尾：补记账、目标收尾、换回模型、接着做排队的下一件事。"""
+        g = self.goal
+        in_goal = bool(g and getattr(self, "goal_in_turn", False))
+        if in_goal:
+            await self.finish_verify()         # 没等到结算就断了：核对算没做完（先算核对花了多少，下面会清零实时花费）
         if not getattr(self, "result_seen", True) and self.live_cost > 0.0001:
             # 这一轮没等到结算就断了（强制停止、Claude 程序崩溃）：按实时估算记账，月度上限和对话上限都不会漏算
             est = round(self.live_cost, 6)
             self.cost_offset += est
             await asyncio.to_thread(ledger.record, "gui", self.session_id or "", est, {}, self.model or "")
+            if in_goal:
+                g["spent"] = round(g.get("spent", 0) + est, 5)    # 目标花了多少也算上（下次估钱用）
             self.live_cost = 0.0
-        g = self.goal
-        if g and g.get("status") == "active" and getattr(self, "goal_in_turn", False):
+        if in_goal and g.get("status") == "active":
             # 没走到结算就结束了（崩溃、强制停止、没设 key）：目标标成停下。
             # 以前一直显示“进行中”，下一句普通的话也被当成目标来验收，模型也换不回来
             g["status"], g["reason"] = "stopped", ("被停止了" if self.user_stopped else "出错停下了")
+        if in_goal and g.get("status") not in ("active", "waiting"):
+            try:
+                await self.goal_ended(g)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())    # 记账出了错也要接着往下：换回模型、做排着的下一件事
         if self.user_stopped:
             self.queue.clear()      # 你点了停止：排着的也不做了（目标花到自己的预算停下不算，后面排着的照常做）
         self.note_activity()
@@ -748,6 +790,89 @@ class Runner:
         await self.next_in_queue()
         await self.emit_meta()
         await self.emit({"op": "sessions_changed"})
+
+    # ---- 目标的钱：开工前估够不够、验收后够不够核对、结束时记一笔 ----
+    def money_left(self, extra: float = 0.0, new_session: bool = False) -> list[tuple[float, str]]:
+        """还能花多少，从少到多排：（剩多少, 是哪个上限）。extra：这一轮还没记进账本的花费。"""
+        out = [(self.s["monthly_cap"] - ledger.spent_this_cycle() - extra, "这个月的额度")]
+        if self.s.get("daily_cap"):
+            out.append((self.s["daily_cap"] - ledger.spent_today() - extra, "今天的额度"))
+        spent = 0.0 if new_session else self.cost_offset + self.cost_seen + extra
+        out.append((self.s["budget"] - spent, "这个对话的花费上限"))
+        return sorted(out, key=lambda x: x[0])
+
+    def goal_shortfall(self, new_session: bool = False) -> str | None:
+        """开工前估一下剩的钱够不够做完一个目标：按这个模型最近做的目标一般花多少（中间值，至少 3 个才估）。
+        够（或者没有可参考的）返回 None；不够返回一句说明。目标预算不算在内：那是你有意设的，到了可以点“继续目标”。"""
+        gm = self.s.get("goal_model") or ""
+        model = gm if gm in MODEL_IDS else self.model
+        try:
+            fc = ledger.goal_forecast(model)
+        except Exception:  # noqa: BLE001   记录文件坏了之类：不估，照常开始
+            log(traceback.format_exc())
+            fc = None
+        if not fc:
+            return None
+        amount, label = self.money_left(new_session=new_session)[0]
+        # 已经花到上限（剩 0）：交给原来的上限检查，它会直接说“到了每日上限，没有发出去”
+        if amount >= fc["median"] or amount < 0.01:
+            return None
+        more = sum(c > amount for c in fc["costs"])
+        tip = ("" if not model.startswith(("claude-opus", "claude-fable"))
+               else "；想接着做，可以在设置里把“/goal 用哪个模型”换成便宜的 Sonnet")
+        return (f"{label}只剩约 ${amount:.2f}，最近 {fc['n']} 个用 {MODEL_NAME.get(model, model)} 做的目标里"
+                f"有 {more} 个花得比这多（中间值 ${fc['median']:.2f}），这个目标很可能做到一半就停下{tip}")
+
+    def verify_skip(self, g: dict) -> str | None:
+        """验收通过后要不要核对：None = 核对；"" = 不核对（关掉了、已经核对过）；其他 = 钱不够，说给你听的原因。"""
+        if not self.s.get("verify_goals", True) or g.get("verify"):
+            return ""
+        left = self.money_left(extra=self.live_cost)
+        left.append((g.get("budget", 1e9) - g.get("spent", 0) - self.live_cost, "目标预算"))
+        amount, label = min(left, key=lambda x: x[0])
+        if amount < VERIFY_MIN_LEFT:
+            return f"{label}只剩约 ${max(0.0, amount):.2f}"
+        return None
+
+    async def finish_verify(self) -> None:
+        """核对这一段结束：派过核对员就算核对了；它判断不需要核对就算跳过；被停止、出错、到上限算没做完。"""
+        g = self.goal
+        if not g or g.get("verify") != "running":
+            return
+        g["verify_cost"] = round(max(0.0, self.live_cost - g.pop("verify_from", 0.0)), 4)
+        dispatched = self.checkers - g.pop("verify_n", 0)
+        g.pop("verify_stop", None)
+        if self.interrupted or not self.result_ok:
+            g["verify"] = "unfinished"
+            await self.notice("tip", "核对没做完（被停止、出错或者到了花费上限）：成品可能只改了一部分，看的时候留意。"
+                                     "想补上可以发 /review。")
+        else:
+            g["verify"] = "done" if dispatched > 0 else "skipped"
+        await self.emit_meta()
+
+    async def goal_ended(self, g: dict) -> None:
+        """目标这一轮结束、不再继续（完成或停下）：记一笔花费（下次开工前估钱用）；没做完的，说清楚已经写出了哪些文件。"""
+        cut = g.pop("cut", False)
+        if g.pop("not_run", False):          # 到了花费上限，一步也没做：不记、不列文件
+            return
+        if g.get("status") != "done":
+            try:
+                files = written_files(await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 50))
+            except Exception:  # noqa: BLE001
+                files = []
+            g["files"], g["files_n"] = files[:5], len(files)
+            # 花到上限、出错停下的才提醒（你自己点的停止不用说）
+            if files and (g.get("status") == "budget" or g.get("status") == "stopped" and not self.user_stopped):
+                names = "、".join(files[:3]) + (f" 等 {len(files)} 个文件" if len(files) > 3 else "")
+                await self.notice("info", f"这个目标停下之前已经写出了 {names}。" + (
+                    "它是花到上限被直接停下的，没经过验收：成品可能已经差不多了，打开看看；" if cut
+                    else "可以打开看看做到哪了；") + "要接着做完就点顶部的“继续目标”。")
+        rec = {"id": g.get("id") or "", "t": round(time.time()), "model": g.get("model") or self.model,
+               "status": g.get("status"), "cost": round(g.get("spent", 0), 5), "verify": g.get("verify") or "",
+               "verify_cost": g.get("verify_cost"), "text": short(g.get("text") or "", 80)}
+        if rec["id"]:
+            await asyncio.to_thread(ledger.record_goal, rec)
+        await self.emit_meta()
 
     # ---- 闲置压缩（对话放着快 1 小时、缓存快过期时，趁缓存还在先压缩）----
     def note_activity(self) -> None:
@@ -839,16 +964,24 @@ class Runner:
         self.busy = True        # 先占住：下面要等一下，免得另一个窗口这时也开始一件事
         self.short_cache = short_cache
         try:
+            # 你自己还没存档的改动先存好，再记起点：验收、“已经写出的文件”只列目标期间改的，不把你的改动算进去
+            await asyncio.to_thread(snapshots.snapshot_user_changes)
             base = await asyncio.to_thread(snapshots.head)       # 验收时列出从这里以来改过的文件
         except Exception:  # noqa: BLE001
             base = ""
-        self.goal = {"text": text, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
-                     "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "", "base": base}
+        self.goal = self.new_goal(text, base)
         await self.use_goal_model()
+        self.goal["model"] = self.model
         await self.emit_meta()
         if await self.cancelled_before_start("这个目标"):
             return
         self.start_job(self._turn(GOAL_PROMPT.format(goal=text), display=f"/goal {text}"))
+
+    def new_goal(self, text: str, base: str) -> dict:
+        """一个新目标的进度记录。id、model 用来记花费（goals.jsonl），下次开工前按它估钱够不够。"""
+        return {"text": text, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
+                "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "", "base": base,
+                "id": uuid.uuid4().hex[:12], "model": self.model}
 
     async def cancelled_before_start(self, what: str) -> bool:
         """开始前要准备几秒（存档、切换模式）：这期间你点了停止，就不开始了。
@@ -875,19 +1008,27 @@ class Runner:
         await self.notice("info", f"按设置，这个目标用 {MODEL_NAME[gm]} 来做；做完会换回 "
                                   f"{MODEL_NAME.get(self.model_before_goal, self.model_before_goal)}。")
 
+    async def drop_queue(self, text: str, why: str) -> None:
+        """排着的目标这次都不开始（到了花费上限、剩的钱估计不够）：说清楚是哪几件，提示留在当前对话里。"""
+        dropped = [{"text": text, "goal": True}] + self.queue
+        self.queue.clear()
+        self.busy = False
+        await self.notice("error", why + dropped_note(dropped), "settings")
+        if self.queue_run:
+            await self.notice("info", queue_summary(self.queue_run))
+            self.queue_run = None
+
     async def start_queued_goal(self, text: str) -> None:
-        """排队的目标：上一件事做完后，在新对话里开始。先看花费上限：到了就整队不做，提示留在当前对话里。"""
+        """排队的目标：上一件事做完后，在新对话里开始。先看花费上限：到了就整队不做，提示留在当前对话里。
+        还没到、但剩的钱估计不够做完一个目标（没人看着，做到一半停下就白花了）：也先不开始，留给明天。"""
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
         if hit:
-            dropped = [{"text": text, "goal": True}] + self.queue
-            self.queue.clear()
-            self.busy = False
-            await self.notice("error", f"{hit[1]}。{dropped_note(dropped)}"
-                              + ("可以在设置里调高每月上限。" if hit[0] == "month" else "每日上限明天会自动恢复，也可以在设置里调高。"),
-                              "settings")
-            if self.queue_run:
-                await self.notice("info", queue_summary(self.queue_run))
-                self.queue_run = None
+            await self.drop_queue(text, f"{hit[1]}。" + ("可以在设置里调高每月上限。" if hit[0] == "month"
+                                                         else "每日上限明天会自动恢复，也可以在设置里调高。"))
+            return
+        short_of = await asyncio.to_thread(self.goal_shortfall, True)
+        if short_of:
+            await self.drop_queue(text, f"{short_of}。没人看着的时候做到一半停下，花的钱就白花了，所以排着的先不开始。")
             return
         # 换新对话但留着队列和记录（以前先复制再放回：换的这十几秒里别的窗口排进来的被吞掉、取消掉的又回来了）
         await self.new_chat(keep_queue=True)
@@ -946,11 +1087,17 @@ class Runner:
         self.busy = True
         self.short_cache = False            # 你亲手点的“继续目标”：人在，缓存照常保留 1 小时
         await self.use_goal_model()
+        g["model"] = self.model
         await self.emit_meta()
         self.start_job(self._turn(f"继续完成这个目标：{g['text']}\n上次停下的原因：{why}。先确认还差什么，再接着做，做完自己验证。",
                                   display="继续目标"))
 
     async def stop_goal(self) -> None:
+        g = self.goal
+        if g and g.get("status") == "done" and g.get("verify") == "running" and self.busy:
+            # 核对中点“停止核对”：只停核对，目标照样算完成，排着的照常做（不是全局的停止，那会清掉排队）
+            await self.stop(user=False)
+            return
         was_waiting = bool(self.goal and self.goal["status"] == "waiting")
         if self.goal and self.goal["status"] in ("active", "waiting"):
             self.goal["status"] = "stopped"
@@ -1019,7 +1166,17 @@ class Runner:
         reason = short(v.get("reason") or "", 200)
         if v["status"] == "done":
             g["status"], g["reason"] = "done", reason
-            await self.update(idx, status="done", text=f"目标达成：{reason}")
+            skip = "" if self.interrupted else await asyncio.to_thread(self.verify_skip, g)   # 验收时你点了停止：不核对
+            if skip is None:
+                # 状态已经是“完成”：核对中途被停止、到了上限，成品照样算做完了；它再想停下时也不再验收。
+                # 记下这时已经派过几次核对员（验收前它自己派的不算“核对过”）
+                g["verify"], g["verify_from"], g["verify_n"] = "running", self.live_cost, self.checkers
+                await self.update(idx, status="done", text=f"目标达成：{reason}。接着请核对员（另一个模型）逐条核对成品里的结论。")
+                await self.emit_meta()
+                return {"decision": "block", "reason": VERIFY_PROMPT}
+            if skip:
+                g["verify"] = "no_money"
+            await self.update(idx, status="done", text=f"目标达成：{reason}" + (f"（{skip}，没有核对）" if skip else ""))
             await self.emit_meta()
             return {}
         spent = g.get("spent", 0) + self.live_cost
@@ -1101,6 +1258,7 @@ class Runner:
         self.live_reqs = []
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
+        self.checkers = 0
         self.interrupted = False
         self.user_stopped = False
         self.result_seen = False
@@ -1126,6 +1284,7 @@ class Runner:
             self.queue.clear()          # 排队的消息也先不发，不然每条都要提示一遍
             if self.goal_in_turn:       # 刚开始的目标一步也没做：别一直显示“进行中”
                 self.goal["status"], self.goal["reason"] = "stopped", "到了花费上限，没有开始"
+                self.goal["not_run"] = True
             await self.notice("error", blocked[0] + dropped_note(dropped), blocked[1])
             await self.emit_meta()
             return
@@ -1220,11 +1379,18 @@ class Runner:
         else:
             return
         g = self.goal
-        if g and g["status"] == "active" and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted:
+        over = g and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted
+        if over and g["status"] == "active":
             g["status"] = "budget"
             g["reason"] = f"花到预算了（约 ${g.get('spent', 0) + self.live_cost:.2f} / ${g['budget']:g}）"
+            g["cut"] = True                     # 没经过验收就停了：成品可能已经差不多了
             await self.notice("tip", f"目标模式花到预算 ${g['budget']:g} 了，先停下来。觉得值得继续就点顶部的“继续目标”。")
             self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的目标照常做
+        elif over and g["status"] == "done" and g.get("verify") == "running" and not g.get("verify_stop"):
+            # 核对也算在目标预算里：花到了就停下核对（目标本身已经验收通过，照样算完成）
+            g["verify_stop"] = True
+            await self.notice("tip", f"核对花到目标预算 ${g['budget']:g} 了，先停下。目标本身已经验收通过。")
+            self.bg(self.stop(user=False))
         if time.time() - self.last_live_emit > 1.0:
             self.last_live_emit = time.time()
             await self.emit({"op": "live", "cost": round(self.live_cost, 5)})
@@ -1380,6 +1546,8 @@ class Runner:
                     elif not nested and b.name == "TaskUpdate":
                         plan_on_update(self.plan, b.input or {})
                         await self.emit_meta()
+                    elif not nested and b.name == "Agent" and (b.input or {}).get("subagent_type") == "checker":
+                        self.checkers += 1
                     desc = describe_tool(b)
                     if desc:
                         detail = (b.input or {}).get("command") if b.name in ("Bash", "PowerShell") else None
@@ -1453,10 +1621,18 @@ class Runner:
                 self.bg(self.auto_title(self.session_id, self.first_display or prompt))
         if self.goal and self.goal["status"] == "active" and getattr(self, "goal_in_turn", False):
             # 这一轮结束时目标还是“进行中”，说明最后一次停下没有经过验收（被停止、出错，或者连续继续的次数到上限）
-            self.goal["status"] = "stopped"
-            self.goal["reason"] = ("被停止了" if self.interrupted else "出错停下了" if msg.is_error
-                                   else "连续继续的次数到上限了")
+            if msg.subtype == "error_max_budget_usd" and not self.interrupted:
+                # 花到上限被 Claude 程序停下：标成“花到上限停下”（以前是“出错停下了”，成品可能已经写完了）
+                hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+                self.goal["status"], self.goal["reason"] = "budget", (hit[2] if hit else "到了这个对话的花费上限")
+                self.goal["cut"] = True
+            else:
+                self.goal["status"] = "stopped"
+                self.goal["reason"] = ("被停止了" if self.interrupted else "出错停下了" if msg.is_error
+                                       else "连续继续的次数到上限了")
             await self.emit_meta()
+        if getattr(self, "goal_in_turn", False):
+            await self.finish_verify()
         if msg.is_error or msg.subtype != "success":
             if self.interrupted:
                 await self.notice("info", "已停止。")
@@ -1557,9 +1733,7 @@ class Runner:
             task = getattr(self, "plan_task", "")
             if task and not (self.goal and self.goal["status"] in ("active", "waiting")):
                 # 方案和目标联动：批准后自动进入目标模式，做完由验收员检查，没做完会接着干
-                self.goal = {"text": task, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
-                             "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "",
-                             "base": await asyncio.to_thread(snapshots.head)}
+                self.goal = self.new_goal(task, await asyncio.to_thread(snapshots.head))
                 self.goal_in_turn = True
             await self.emit_meta()
             return PermissionResultAllow(updated_input=input_data, updated_permissions=[
@@ -1797,6 +1971,8 @@ def settings_json(s: dict) -> dict:
         "main_model": s["main_model"], "main_effort": s["main_effort"], "approval_mode": s["approval_mode"],
         "budget": s["budget"], "browser": s["browser"], "goal_budget": s["goal_budget"], "monthly_cap": s["monthly_cap"],
         "daily_cap": s.get("daily_cap") or 0, "goal_model": s.get("goal_model") or "",
+        "verify_goals": s.get("verify_goals", True),
+        "checker_model": MODEL_NAME.get(s.get("checker_model") or "", s.get("checker_model") or ""),
         "key_masked": mask(s["api_key"]) if s["api_key"] else "",
         "key_expires": os.environ.get("KEY_EXPIRES", "").strip(), "models": MODELS, "efforts": EFFORTS,
         "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
@@ -2083,7 +2259,8 @@ async def api_save_settings(request):
     update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
                 "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if d.get("browser") else "0",
                 "ENABLE_DOCS_MCP": "1" if d.get("docs_mcp") else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
-                "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model})
+                "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
+                **({"VERIFY_GOALS": "1" if d["verify_goals"] else "0"} if "verify_goals" in d else {})})
     RUNNER.s = load_settings()
     if not RUNNER.busy:
         await RUNNER.set_model(model, user=True)
@@ -2543,6 +2720,19 @@ async def on_ws_message(ws, m: dict) -> None:
     elif kind == "goal":
         text = str(m.get("text", "")).strip()
         if text:
+            # 剩的钱估计不够做完：先问你一句（你点“仍然开始”会带着 force 再发一次）。
+            # 估算要读文件（第一次还要翻以前的对话记录）：先占住，免得另一个窗口、闲置压缩这时也开始一件事
+            r.busy = True
+            try:
+                warn = None if m.get("force") else await asyncio.to_thread(r.goal_shortfall)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+                warn = None                    # 估不出来就照常开始，别因为估算卡住
+            if warn:
+                await r.emit({"op": "goal_confirm", "text": text, "warn": warn}, only=ws)
+                await r.next_in_queue()        # 等着的这一会儿别的窗口排进来的，接着发；没有就空闲下来
+                await r.emit_meta()
+                return
             await r.start_goal(text)
     elif kind == "retry":
         await r.retry()
