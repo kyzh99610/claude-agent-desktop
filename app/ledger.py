@@ -1,0 +1,389 @@
+"""花费账本：把每一轮的花费记到 logs/usage.csv，并按账单周期汇总。
+
+账单周期从每月 CYCLE_START_DAY 号开始（你的额度每月 2 号到账），
+这里的数字是本机估算，实际以 Console 的 Cost 页面为准。
+"""
+
+from __future__ import annotations
+
+import calendar
+import csv
+import datetime as dt
+import os
+import threading
+
+from common import LOGS
+
+USAGE_CSV = LOGS / "usage.csv"
+PENDING_CSV = LOGS / "usage-pending.csv"   # usage.csv 被别的程序锁住时先记在这里，能写了自动并回去
+_lock = threading.Lock()   # 账本可能被几个线程同时写
+FIELDS = ["time", "tool", "session_id", "cost_usd", "input", "output", "cache_read", "cache_write", "models"]
+
+
+def _cycle_day() -> int:
+    try:
+        return min(max(int(os.environ.get("CYCLE_START_DAY", "2")), 1), 28)
+    except ValueError:
+        return 2
+
+
+def monthly_credit() -> float:
+    try:
+        return float(os.environ.get("MONTHLY_CREDIT_USD", "200"))
+    except ValueError:
+        return 200.0
+
+
+def cycle_start(today: dt.date | None = None) -> dt.date:
+    today = today or dt.date.today()
+    day = _cycle_day()
+    if today.day >= day:
+        return today.replace(day=day)
+    year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+    return dt.date(year, month, min(day, calendar.monthrange(year, month)[1]))
+
+
+def record(tool: str, session_id: str, cost: float, usage: dict | None = None, models: str = "") -> None:
+    usage = usage or {}
+    with _lock:
+        _append(tool, session_id, cost, usage, models)
+
+
+def _write_rows(path, rows: list[dict]) -> None:
+    new = not path.exists()
+    with path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        if new:
+            w.writeheader()
+        w.writerows(rows)
+
+
+def _read(path) -> list[dict]:
+    """读一份账本；没有或者读不了就当空的。"""
+    try:
+        with path.open(newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except OSError:
+        return []
+
+
+def _all_raw() -> list[dict]:
+    """账本的全部记录：usage.csv 加上它被锁住期间暂记的那些。"""
+    return _read(USAGE_CSV) + _read(PENDING_CSV)
+
+
+def _append(tool: str, session_id: str, cost: float, usage: dict, models: str) -> None:
+    row = {
+        "time": dt.datetime.now().isoformat(timespec="seconds"),
+        "tool": tool,
+        "session_id": session_id,
+        "cost_usd": f"{cost:.6f}",
+        "input": usage.get("input", 0),
+        "output": usage.get("output", 0),
+        "cache_read": usage.get("cache_read", 0),
+        "cache_write": usage.get("cache_write", 0),
+        "models": models,
+    }
+    # usage.csv 正被 Excel 之类的程序打开（Windows 上写不进去）时，先记到暂存文件，能写了再并回去。
+    # 以前直接出错：这一笔没记上，花费上限少算，界面还可能一直卡在“正在干活”
+    pending = _read(PENDING_CSV) if PENDING_CSV.exists() else []
+    try:
+        _write_rows(USAGE_CSV, pending + [row])
+    except OSError:
+        _write_rows(PENDING_CSV, [row])
+        return
+    if pending:
+        try:
+            PENDING_CSV.unlink()
+        except OSError:
+            PENDING_CSV.write_text(",".join(FIELDS) + "\n", encoding="utf-8")   # 删不掉就清空，免得下次重复并入
+
+
+def restored_cost(session_id: str | None, projects=None) -> tuple[float, dict] | None:
+    """Claude 程序接着一个旧对话（重新连接、换模型 / 思考强度 / 上下文大小、从历史里打开）时，会从对话记录里
+    恢复这个对话的累计花费和按模型的累计用量（最后一条 cost-state），之后报告的累计数从这里接着往上加（实测）。
+    以前当成从 0 开始，把之前的花费又记了一遍。返回（累计美元, 按模型的累计用量），没有就返回 None。"""
+    import json
+    import re
+    if not session_id or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", session_id):
+        return None
+    if projects is None:
+        from common import CLAUDE_HOME
+        projects = CLAUDE_HOME / "projects"
+    for f in projects.glob(f"*/{session_id}.jsonl"):
+        last = None
+        try:
+            with f.open(encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if '"cost-state"' in line:          # 先粗筛，再确认真的是这种记录
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(d, dict) and d.get("type") == "cost-state":
+                            last = d
+            if last:
+                return float(last.get("totalCostUSD") or 0), dict(last.get("modelUsage") or {})
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def session_cost(session_id: str) -> float:
+    """某个对话一共花了多少（包括帮手、自动起标题、目标验收等）。"""
+    if not session_id:
+        return 0.0
+    total = 0.0
+    for row in _all_raw():
+        if row.get("session_id") == session_id:
+            try:
+                total += float(row.get("cost_usd") or 0)
+            except ValueError:
+                continue
+    return total
+
+
+CALIBRATION = "校准"            # 按网页余额校准的那一笔：补的是整个周期的差额，不算进“今天花了多少”
+
+
+def _spent_since(start: dt.datetime, skip_calibration: bool = False) -> float:
+    total = 0.0
+    for row in _all_raw():
+        try:
+            if skip_calibration and row.get("tool") == "adjust" and row.get("models") == CALIBRATION:
+                continue
+            if dt.datetime.fromisoformat(row["time"]) >= start:
+                total += float(row["cost_usd"])
+        except (KeyError, ValueError, TypeError):
+            continue
+    return total
+
+
+def spent_this_cycle() -> float:
+    return _spent_since(dt.datetime.combine(cycle_start(), dt.time.min))
+
+
+def stamp() -> tuple:
+    """账本文件有没有变（修改时间、大小）：界面据此及时刷新左下角的花费（别的窗口、命令行版花的钱也算）。"""
+    out = []
+    for p in (USAGE_CSV, PENDING_CSV):
+        try:
+            st = p.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def calibrate(actual_spent: float) -> float:
+    """按网页（Console）上的数字校准：本周期实际花了 actual_spent，账本差多少就补记一笔（可以是负数）。
+    本机只能估算、也看不到别的程序用同一个 key 的花费，校准以后上限和显示都按真实花费算。返回补记了多少。"""
+    diff = round(actual_spent - spent_this_cycle(), 6)
+    if abs(diff) >= 0.005:
+        record("adjust", "", diff, {}, CALIBRATION)
+    return diff
+
+
+def spent_today() -> float:
+    """今天（本机时间，从零点算起）这套程序花了多少。
+    不算“按网页余额校准”补记的那一笔：它补的是整个周期的差额（以前算进今天，校准一下可能就把每日上限顶满了）。"""
+    return _spent_since(dt.datetime.combine(dt.date.today(), dt.time.min), skip_calibration=True)
+
+
+def spend_cap_hit(s: dict, extra: float = 0.0) -> tuple[str, str, str] | None:
+    """每月、每天的花费上限（图形界面、命令行、批量处理共用）。extra：这一轮还没记进账本的花费。
+    到了就返回（哪个上限 month/day，给人看的说明，简短原因），没到返回 None。每日上限是 0 表示不限。"""
+    month, cap = spent_this_cycle(), s["monthly_cap"]
+    if month + extra >= cap:
+        return "month", f"这个月已经花了约 ${month + extra:.2f}，到了每月上限 ${cap:g}", f"到了每月花费上限 ${cap:g}"
+    daily = s.get("daily_cap") or 0
+    if daily:
+        today = spent_today()
+        if today + extra >= daily:
+            return "day", f"今天已经花了约 ${today + extra:.2f}，到了每日上限 ${daily:g}", f"到了每日花费上限 ${daily:g}"
+    return None
+
+
+def cycle_summary() -> str:
+    spent, credit = spent_this_cycle(), monthly_credit()
+    pct = spent / credit * 100 if credit else 0
+    line = f"本周期（{cycle_start():%m月%d日}起）本机估算已用 ${spent:.2f} / ${credit:.0f}（{pct:.0f}%）"
+    if pct >= 80:
+        line += "\n  [提醒] 额度快用完了：可以把 .env 里的 MAIN_MODEL 换成 claude-sonnet-5-5，花费大约减半。"
+    return line
+
+
+def sum_model_usage(model_usage: dict | None) -> dict:
+    """把 SDK 返回的按模型用量加总成一个字典。"""
+    out = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    for u in (model_usage or {}).values():
+        out["input"] += int(u.get("inputTokens", 0) or 0)
+        out["output"] += int(u.get("outputTokens", 0) or 0)
+        out["cache_read"] += int(u.get("cacheReadInputTokens", 0) or 0)
+        out["cache_write"] += int(u.get("cacheCreationInputTokens", 0) or 0)
+    return out
+
+
+def cache_hit_rate(u: dict) -> float | None:
+    total_in = u["input"] + u["cache_read"] + u["cache_write"]
+    return u["cache_read"] / total_in if total_in else None
+
+
+# ---------------------------------------------------------------------------
+# 按模型记账（主模型和帮手用的是不同模型，分开记才能看清钱花在哪）
+# ---------------------------------------------------------------------------
+
+USAGE_KEYS = ("input", "output", "cache_read", "cache_write", "cost", "web")
+
+
+def model_deltas(prev: dict, model_usage: dict | None) -> dict:
+    """SDK 报告的是本会话按模型的累计用量；换算成本轮每个模型的增量。prev 会被更新。"""
+    out = {}
+    for model, u in (model_usage or {}).items():
+        cur = {
+            "input": int(u.get("inputTokens", 0) or 0),
+            "output": int(u.get("outputTokens", 0) or 0),
+            "cache_read": int(u.get("cacheReadInputTokens", 0) or 0),
+            "cache_write": int(u.get("cacheCreationInputTokens", 0) or 0),
+            "cost": float(u.get("costUSD", 0) or 0),
+            "web": int(u.get("webSearchRequests", 0) or 0),
+        }
+        p = prev.get(model)
+        d = {k: (cur[k] - p[k]) if p and cur[k] >= p[k] else cur[k] for k in USAGE_KEYS}
+        prev[model] = cur
+        if any(d.values()):
+            out[model] = d
+    return out
+
+
+def sum_deltas(deltas: dict) -> dict:
+    out = {k: 0 for k in USAGE_KEYS}
+    for d in deltas.values():
+        for k in USAGE_KEYS:
+            out[k] += d.get(k, 0)
+    return out
+
+
+def record_models(tool: str, session_id: str, deltas: dict, fallback_cost: float = 0.0) -> None:
+    """每个模型记一行。SDK 没给出按模型花费时，退回按总额记一行。"""
+    if deltas and sum(d["cost"] for d in deltas.values()) > 0:
+        for model, d in deltas.items():
+            record(tool, session_id, d["cost"], d, model)
+    elif deltas:
+        model = max(deltas, key=lambda m: deltas[m]["input"] + deltas[m]["output"])
+        record(tool, session_id, fallback_cost, sum_deltas(deltas), model)
+    elif fallback_cost:
+        record(tool, session_id, fallback_cost, {}, "")
+
+
+def _rows() -> list[dict]:
+    rows = []
+    for r in _all_raw():
+        try:
+            rows.append({
+                "time": dt.datetime.fromisoformat(r["time"]),
+                "tool": r.get("tool") or "",
+                "session_id": r.get("session_id") or "",
+                "cost": float(r.get("cost_usd") or 0),
+                "input": int(r.get("input") or 0),
+                "output": int(r.get("output") or 0),
+                "cache_read": int(r.get("cache_read") or 0),
+                "cache_write": int(r.get("cache_write") or 0),
+                "model": (r.get("models") or "").split(",")[0].strip() or "其他",
+            })
+        except (KeyError, ValueError, TypeError):
+            continue
+    return rows
+
+
+def _next_cycle(start: dt.date) -> dt.date:
+    year, month = (start.year, start.month + 1) if start.month < 12 else (start.year + 1, 1)
+    return dt.date(year, month, min(_cycle_day(), calendar.monthrange(year, month)[1]))
+
+
+def usage_report(days, titles: dict | None = None) -> dict:
+    """给用量面板用的汇总。days: "cycle"（本账单周期）/ 整数天数 / None（全部）。"""
+    from common import PRICES, cache_write_mult
+
+    titles = titles or {}
+    today = dt.date.today()
+    if days == "cycle":
+        start_date = cycle_start(today)
+    elif days is None:
+        start_date = None
+    else:
+        start_date = today - dt.timedelta(days=int(days) - 1)
+    all_rows = _rows()
+    rows = [r for r in all_rows if start_date is None or r["time"].date() >= start_date]
+
+    def blank() -> dict:
+        return {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "calls": 0}
+
+    def add(acc: dict, r: dict) -> None:
+        for k in ("cost", "input", "output", "cache_read", "cache_write"):
+            acc[k] += r[k]
+        acc["calls"] += 1
+
+    totals, by_model, by_tool, daily = blank(), {}, {}, {}
+    for r in rows:
+        add(totals, r)
+        add(by_model.setdefault(r["model"], blank()), r)
+        add(by_tool.setdefault(r["tool"], blank()), r)
+        day = daily.setdefault(r["time"].date().isoformat(), {})
+        day[r["model"]] = day.get(r["model"], 0.0) + r["cost"]
+
+    first = start_date or min((r["time"].date() for r in rows), default=today)
+    first = max(first, today - dt.timedelta(days=89))
+    days_list = []
+    d = first
+    while d <= today:
+        days_list.append({"date": d.isoformat(), "models": daily.get(d.isoformat(), {})})
+        d += dt.timedelta(days=1)
+
+    models = []
+    saved_by_cache = 0.0
+    for m, u in sorted(by_model.items(), key=lambda kv: -kv[1]["cost"]):
+        tokens = u["input"] + u["output"] + u["cache_read"] + u["cache_write"]
+        p = next((v for k, v in PRICES.items() if m.startswith(k)), None)   # 模型名可能带日期后缀
+        if p:
+            saved_by_cache += u["cache_read"] * (p[0] - p[2]) / 1e6
+        models.append({**u, "model": m, "tokens": tokens, "hit": cache_hit_rate(u),
+                       "share": u["cost"] / totals["cost"] if totals["cost"] else 0,
+                       "per_mtok": u["cost"] / tokens * 1e6 if tokens else None})
+
+    prices = []
+    for m, (p_in, p_out, p_cr) in PRICES.items():
+        p_cw = p_in * cache_write_mult()
+        what_if = (totals["input"] * p_in + totals["output"] * p_out + totals["cache_read"] * p_cr
+                   + totals["cache_write"] * p_cw) / 1e6
+        prices.append({"model": m, "input": p_in, "output": p_out, "cache_read": p_cr, "cache_write": p_cw,
+                       "per_dollar": {"input": 1e6 / p_in, "output": 1e6 / p_out, "cache_read": 1e6 / p_cr},
+                       "what_if": what_if})
+
+    cs = cycle_start(today)
+    nxt = _next_cycle(cs)
+    elapsed = max((today - cs).days + 1, 1)
+    length = (nxt - cs).days
+    spent = sum(r["cost"] for r in all_rows if r["time"].date() >= cs)
+    credit = monthly_credit()
+
+    recent = [{
+        "time": r["time"].isoformat(timespec="seconds"), "tool": r["tool"], "model": r["model"],
+        "input": r["input"], "output": r["output"], "cache_read": r["cache_read"], "cache_write": r["cache_write"],
+        "cost": r["cost"], "title": titles.get(r["session_id"], ""),
+    } for r in sorted(rows, key=lambda r: r["time"], reverse=True)[:100]]
+
+    return {
+        "range_start": start_date.isoformat() if start_date else None,
+        "totals": {**totals, "hit": cache_hit_rate(totals),
+                   "sessions": len({r["session_id"] for r in rows if r["session_id"]}),
+                   "saved_by_cache": saved_by_cache},
+        "models": models,
+        "tools": [{"tool": t, **u} for t, u in sorted(by_tool.items(), key=lambda kv: -kv[1]["cost"])],
+        "daily": days_list,
+        "prices": prices,
+        "recent": recent,
+        "cycle": {"start": cs.isoformat(), "next": nxt.isoformat(), "spent": spent, "credit": credit,
+                  "elapsed": elapsed, "length": length, "projected": spent / elapsed * length,
+                  "remaining": max(credit - spent, 0.0)},
+    }

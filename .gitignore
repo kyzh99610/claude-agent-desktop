@@ -1,0 +1,25 @@
+# 个人数据和密钥：不要提交（.env 的各种备份副本也算，只保留示例 .env.example）
+.env*
+!.env.example
+.claude-home/
+logs/
+workspace/
+batch/state.json
+batch/output/
+# 你自己放进去批量处理的文件不提交，只保留自带的示例
+batch/input/*
+!batch/input/示例-*
+
+# 安装生成的环境
+.venv/
+.venv-tools/
+.tools-node/
+node_modules/
+__pycache__/
+*.pyc
+
+# 系统和编辑器产生的杂项
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store

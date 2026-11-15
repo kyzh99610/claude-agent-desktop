@@ -1,0 +1,244 @@
+"""批量处理（五折）：双击 batch.bat 运行。
+
+用法：
+  1. 把要处理的文件放进 batch/input/（支持 txt、md、csv、json、html、代码文件、PDF、图片）
+  2. 在 batch/prompt.txt 里写“对每个文件做什么”
+  3. 双击 batch.bat，确认后提交。通常几分钟到 1 小时内完成，最长 24 小时。
+  4. 结果在 batch/output/，每个输入文件对应一个 .md
+
+提交后可以关掉窗口，下次双击 batch.bat 会接着等结果，不会重复提交、重复花钱。
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ledger  # noqa: E402
+from common import (ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
+                    load_settings, require_api_key)
+
+import anthropic  # noqa: E402
+from anthropic.types.message_create_params import MessageCreateParamsNonStreaming  # noqa: E402
+from anthropic.types.messages.batch_create_params import Request  # noqa: E402
+
+BATCH_DIR = ROOT / "batch"
+INPUT = BATCH_DIR / "input"
+OUTPUT = BATCH_DIR / "output"
+PROMPT_FILE = BATCH_DIR / "prompt.txt"
+STATE_FILE = BATCH_DIR / "state.json"
+
+TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".html", ".htm", ".xml", ".yaml", ".yml",
+            ".py", ".js", ".ts", ".java", ".c", ".cpp", ".cs", ".go", ".rs", ".sql", ".log", ".srt", ".ini"}
+IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+             ".webp": "image/webp"}
+MAX_FILE_MB = 20
+
+
+def read_text(p: Path) -> str:
+    for enc in ("utf-8-sig", "gbk", "latin-1"):
+        try:
+            return p.read_text(encoding=enc)
+        except UnicodeDecodeError:
+            continue
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def build_content(p: Path) -> list | None:
+    """把一个文件变成一条用户消息的内容；不支持的类型返回 None。"""
+    ext = p.suffix.lower()
+    header = {"type": "text", "text": f"文件名：{p.name}"}
+    if ext in TEXT_EXT:
+        return [header, {"type": "text", "text": f"<document>\n{read_text(p)}\n</document>"}]
+    if ext == ".pdf":
+        data = base64.standard_b64encode(p.read_bytes()).decode()
+        return [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}},
+                header]
+    if ext in IMAGE_EXT:
+        data = base64.standard_b64encode(p.read_bytes()).decode()
+        return [{"type": "image", "source": {"type": "base64", "media_type": IMAGE_EXT[ext], "data": data}},
+                header]
+    return None
+
+
+def system_blocks(instructions: str) -> list:
+    return [
+        {"type": "text", "text": "你在批量处理用户的文件。严格按用户的要求处理每个文件，只输出结果本身，不要寒暄。"},
+        # 所有请求共用这段说明；够长时会被缓存，更便宜
+        {"type": "text", "text": f"用户的要求：\n{instructions}", "cache_control": {"type": "ephemeral"}},
+    ]
+
+
+def batch_price(model: str, usage) -> float | None:
+    # 按这条请求的输入长度取价格：Haiku 一次输入超过 10 万 token 整条按高一档算（以前一律按低档，估少了）
+    prompt = usage.input_tokens + (usage.cache_read_input_tokens or 0) + (usage.cache_creation_input_tokens or 0)
+    p = model_price(model, prompt)
+    if not p:
+        return None
+    inp, out, cache_read = p
+    cache_write = inp * 1.25
+    cost = (usage.input_tokens * inp + usage.output_tokens * out
+            + (usage.cache_read_input_tokens or 0) * cache_read
+            + (usage.cache_creation_input_tokens or 0) * cache_write) / 1e6
+    return cost * 0.5  # 批量处理五折
+
+
+# ---------------------------------------------------------------------------
+
+def submit(client: anthropic.Anthropic, s: dict) -> bool:
+    instructions = PROMPT_FILE.read_text(encoding="utf-8").strip() if PROMPT_FILE.exists() else ""
+    if not instructions:
+        print("batch/prompt.txt 是空的。请先写上要对每个文件做什么，例如：\n  把这份文件总结成 5 条要点")
+        return False
+
+    files = sorted(p for p in INPUT.iterdir() if p.is_file() and not p.name.startswith("."))
+    jobs, skipped = [], []
+    for p in files:
+        if p.stat().st_size > MAX_FILE_MB * 1024 * 1024:
+            skipped.append(f"{p.name}（超过 {MAX_FILE_MB}MB）")
+            continue
+        content = build_content(p)
+        if content is None:
+            skipped.append(f"{p.name}（不支持的格式，Word/Excel 可以在 chat 里让 agent 处理）")
+            continue
+        jobs.append((p, content))
+
+    if skipped:
+        print("跳过：\n  " + "\n  ".join(skipped))
+    if not jobs:
+        print("batch/input/ 里没有可处理的文件。把文件放进去再运行。")
+        return False
+
+    model, effort = s["batch_model"], s["batch_effort"]
+    system = system_blocks(instructions)
+
+    # 估算输入花费（count_tokens 接口免费）
+    print(f"\n准备处理 {len(jobs)} 个文件，模型 {model}（effort {effort}），正在估算……")
+    in_tokens = 0
+    for p, content in jobs[:50]:
+        try:
+            in_tokens += client.messages.count_tokens(
+                model=model, system=system, messages=[{"role": "user", "content": content}]).input_tokens
+        except anthropic.APIError:
+            in_tokens += p.stat().st_size // 3
+    if len(jobs) > 50:
+        in_tokens = in_tokens * len(jobs) // 50
+    price = model_price(model, in_tokens // max(1, len(jobs)))     # 按平均每份的长度取价格档
+    est = 0.0
+    if price:
+        est = in_tokens * price[0] / 1e6 * 0.5
+        print(f"输入约 {in_tokens:,} token ≈ ${est:.3f}（已按五折算；输出另计，通常每份几百到几千 token）")
+    print(f"要求：{instructions[:120]}{'…' if len(instructions) > 120 else ''}")
+    # 每月、每日花费上限（和图形界面同一套设置）：这一批的估价也算进去（以前只看已经花的，剩 $1 也能交一批 $50 的）
+    hit = ledger.spend_cap_hit(load_settings(), extra=est)
+    if hit:
+        print(f"{hit[1]}，没有提交。" + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。" if hit[0] == "month"
+                                    else "明天再提交，或者在 .env 里调高 DAILY_CAP_USD。"))
+        return False
+    if input("确认提交吗？[y/N] ").strip().lower() not in ("y", "yes", "是"):
+        print("已取消。")
+        return False
+
+    mapping, requests = {}, []
+    for i, (p, content) in enumerate(jobs):
+        cid = f"file-{i:05d}"
+        mapping[cid] = p.name
+        requests.append(Request(
+            custom_id=cid,
+            params=MessageCreateParamsNonStreaming(
+                model=model,
+                max_tokens=16000,
+                output_config={"effort": effort},
+                system=system,
+                messages=[{"role": "user", "content": content}],
+            ),
+        ))
+
+    batch = client.messages.batches.create(requests=requests)
+    STATE_FILE.write_text(json.dumps({
+        "batch_id": batch.id, "model": model, "files": mapping,
+        "created": dt.datetime.now().isoformat(timespec="seconds"),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n已提交（批次 {batch.id}）。可以关掉窗口，下次双击 batch.bat 会接着等结果。")
+    return True
+
+
+def wait_and_collect(client: anthropic.Anthropic) -> None:
+    state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    batch_id, model, mapping = state["batch_id"], state["model"], state["files"]
+    print(f"等待批次 {batch_id}（{state['created']} 提交，{len(mapping)} 个文件）。Ctrl+C 可以先退出，结果不会丢。")
+
+    while True:
+        b = client.messages.batches.retrieve(batch_id)
+        c = b.request_counts
+        print(f"  {dt.datetime.now():%H:%M:%S} 状态 {b.processing_status}："
+              f"处理中 {c.processing}，成功 {c.succeeded}，失败 {c.errored}")
+        if b.processing_status == "ended":
+            break
+        time.sleep(30)
+
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    total_cost, ok, problems = 0.0, 0, []
+    usage_sum = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    for r in client.messages.batches.results(batch_id):
+        name = mapping.get(r.custom_id, r.custom_id)
+        if r.result.type == "succeeded":
+            msg = r.result.message
+            text = "\n".join(b.text for b in msg.content if b.type == "text").strip()
+            reason = {"refusal": "模型拒绝处理这个文件", "max_tokens": "输出太长被截断"}.get(msg.stop_reason, "")
+            note = f"\n\n> [{reason}]" if reason else ""
+            # 结果文件名保留原扩展名（a.pdf.md、a.txt.md），同名不同类型的文件不会互相覆盖
+            (OUTPUT / f"{Path(name).name}.md").write_text(text + note, encoding="utf-8")
+            cost = batch_price(model, msg.usage)
+            total_cost += cost or 0
+            u = msg.usage
+            usage_sum["input"] += u.input_tokens
+            usage_sum["output"] += u.output_tokens
+            usage_sum["cache_read"] += u.cache_read_input_tokens or 0
+            usage_sum["cache_write"] += u.cache_creation_input_tokens or 0
+            ok += 1
+            if reason:
+                problems.append(f"{name}：{reason}")
+        else:
+            problems.append(f"{name}：{r.result.type}")
+
+    ledger.record("batch", batch_id, total_cost, usage_sum, model)
+    STATE_FILE.unlink(missing_ok=True)
+    print(f"\n完成：成功 {ok} 个，结果在 {OUTPUT}")
+    print(f"本批花费约 ${total_cost:.4f}（五折后）。{ledger.cycle_summary()}")
+    if problems:
+        print("需要留意：\n  " + "\n  ".join(problems))
+
+
+def main() -> None:
+    s = load_settings()
+    require_api_key(s)
+    for d in (INPUT, OUTPUT):
+        d.mkdir(parents=True, exist_ok=True)
+    client = api_client(s)
+    try:
+        if STATE_FILE.exists() or submit(client, s):
+            wait_and_collect(client)
+    except KeyboardInterrupt:
+        print("\n先退出了。批次还在服务器上处理，下次双击 batch.bat 接着取结果。")
+    except anthropic.AuthenticationError:
+        print("API key 无效，检查 .env。")
+    except anthropic.APIStatusError as e:
+        if "credit balance" in str(e).lower():
+            print("API 额度不足：去 https://platform.claude.com/settings/billing 查看。")
+        elif is_workspace_error(str(e)):
+            print(WORKSPACE_HELP)
+        else:
+            print(f"API 报错：{e}")
+
+
+if __name__ == "__main__":
+    os.system("")
+    main()

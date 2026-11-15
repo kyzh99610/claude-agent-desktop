@@ -1,0 +1,819 @@
+"""共享配置：读取 .env、定义路径、组装 Agent SDK 的选项。
+
+chat.py、check_setup.py 都从这里拿配置，改设置只需要改 .env。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import warnings
+from pathlib import Path
+
+from dotenv import dotenv_values, load_dotenv
+
+# 我们有意让只读工具免审批，SDK 对此的提醒对新手只是噪音
+warnings.filterwarnings("ignore", message=r".*can_use_tool will not be invoked.*")
+
+ROOT = Path(__file__).resolve().parent.parent
+LOGS = ROOT / "logs"                    # 花费记录、错误日志
+CLAUDE_HOME = ROOT / ".claude-home"     # SDK 专用的配置目录（与你的 Claude Code 隔离）
+ENV_FILE = ROOT / ".env"
+# 默认工作文件夹：放“我的偏好”（CLAUDE.md）和技能。选了别的文件夹时，它也会一起加载，偏好和技能到哪都能用
+HOME_WS = ROOT / "workspace"
+WORKSPACES_FILE = CLAUDE_HOME / "workspaces.json"   # 最近用过的文件夹、各自能不能自动存档
+# 存密码、密钥的地方（文件夹名或文件名）：Agent 一律不能读
+SENSITIVE_PARTS = {".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".git-credentials", ".netrc", "_netrc",
+                   ".npmrc", ".pypirc", ".cargo", "gcloud", ".credentials.json", ".pgpass"}
+GUI_PORT = 18765                        # 图形界面的本机端口：Agent 的命令、网页工具都不许访问它（不然能自己批准自己）
+# 自动存档（撤销）只给不太大的文件夹开：太大的话第一次存档很慢，还会在程序文件夹里复制一大份
+SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_BYTES = 5000, 500 * 1024 * 1024
+SNAPSHOT_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".cache", "dist", "build",
+                      ".playwright-mcp"}     # 最后这个：浏览器工具留下的网页快照
+
+
+def workspace_problem(path: Path) -> str | None:
+    """这个文件夹能不能选作工作文件夹。不能就返回原因（给用户看的大白话）。"""
+    if odd_path(str(path)):
+        return "不支持这种路径写法（\\\\?\\、网络共享路径），请选一个普通的本机文件夹。"
+    try:
+        p = Path(os.path.expandvars(str(path))).expanduser().resolve()
+    except OSError:
+        return "找不到这个文件夹。"
+    if not p.is_dir():
+        return "找不到这个文件夹。"
+    root = ROOT.resolve()
+    if p == HOME_WS.resolve():
+        return None
+    if p == root or root in p.parents:
+        return "这是程序自己的文件夹（里面有你的 API key 和程序代码），不能选。"
+    if p in root.parents:
+        return f"这个文件夹里面包含了程序自己的文件夹（{root.name}），选它 Agent 就能碰到你的 API key。请选里面更具体的文件夹。"
+    if len(p.parts) <= 1:
+        return "整个磁盘太大了，请选一个具体的文件夹。"
+    if p == Path.home().resolve():
+        return "整个用户文件夹太大了，请选里面具体的文件夹，比如“文档”里的某个项目。"
+    blocked = [os.environ.get(v) for v in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData",
+                                            "APPDATA", "LOCALAPPDATA")] + [str(Path.home() / "AppData")]
+    for b in blocked:
+        if b and (p == Path(b).resolve() or Path(b).resolve() in p.parents):
+            return "这是系统或软件自己的文件夹，不适合让 Agent 在里面干活。"
+    if any(part.lower() in SENSITIVE_PARTS for part in p.parts):
+        return "这里存着密码或密钥，不能选。"
+    return None
+
+
+def odd_path(raw: str) -> bool:
+    """\\\\?\\C:\\…、\\\\.\\…、\\\\server\\share（包括 \\\\localhost\\C$）这些特殊写法：Python 解析后会保留前缀，
+    安全检查认不出它其实指向程序自己的文件夹（审查时实测能绕过）。正常用不到，一律不让用。"""
+    return str(raw).strip().replace("/", "\\").startswith("\\\\")
+
+
+def folder_fits_snapshots(p: Path) -> bool:
+    """文件数、总大小在范围内才开自动存档（跳过依赖包、编译产物这些文件夹）。"""
+    n = size = 0
+    for dirpath, dirnames, filenames in os.walk(p):
+        dirnames[:] = [d for d in dirnames if d not in SNAPSHOT_SKIP_DIRS and not d.startswith(".venv")]
+        n += len(filenames)
+        for f in filenames:
+            try:
+                size += os.path.getsize(os.path.join(dirpath, f))
+            except OSError:
+                pass
+        if n > SNAPSHOT_MAX_FILES or size > SNAPSHOT_MAX_BYTES:
+            return False
+    return True
+
+
+def load_workspaces() -> dict:
+    try:
+        data = json.loads(WORKSPACES_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_workspace(path: Path, snap: bool) -> None:
+    """记到“最近用过的文件夹”里（最多 8 个），顺便记下这个文件夹能不能自动存档。"""
+    data = load_workspaces()
+    key = str(path)
+    recent = [r for r in data.get("recent", []) if isinstance(r, dict) and r.get("path") != key]
+    data["recent"] = ([{"path": key, "snap": snap}] + recent)[:8]
+    WORKSPACES_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _pick_workspace() -> tuple[Path, str]:
+    raw = (dotenv_values(ENV_FILE, interpolate=False).get("WORKSPACE_DIR") or "").strip() if ENV_FILE.exists() else ""
+    if not raw:
+        return HOME_WS, ""
+    why = workspace_problem(Path(raw))
+    if why:
+        return HOME_WS, f"之前选的文件夹 {raw} 现在用不了（{why}），先回到了默认文件夹。"
+    return Path(os.path.expandvars(raw)).expanduser().resolve(), ""
+
+
+HOME_WS.mkdir(parents=True, exist_ok=True)
+CLAUDE_HOME.mkdir(parents=True, exist_ok=True)
+WORKSPACE, WORKSPACE_NOTE = _pick_workspace()        # agent 干活的文件夹（cwd）
+CUSTOM_WS = WORKSPACE.resolve() != HOME_WS.resolve()  # 选的是不是你自己的文件夹（不是默认的 workspace）
+
+def _git_bash() -> str | None:
+    """找 Git for Windows 自带的 bash.exe（Claude 程序的 Bash 工具靠它；没有的话只能用 PowerShell）。"""
+    cands = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")]
+    git = shutil.which("git")
+    if git:
+        g = Path(git).resolve()
+        cands += [str(g.parent.parent / "bin" / "bash.exe"), str(g.parent / "bash.exe")]
+    cands += [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]
+    return next((c for c in cands if c and Path(c).is_file()), None)
+
+
+HAS_GIT = shutil.which("git") is not None
+GIT_BASH = _git_bash()
+SNAPSHOTS_ON = HAS_GIT and ((not CUSTOM_WS) or next((r.get("snap", False) for r in load_workspaces().get("recent", [])
+                                                     if r.get("path") == str(WORKSPACE)), False))
+OUTPUT = WORKSPACE / "output"           # 交付物放这里（你自己的文件夹里用到时才建）
+TOOLS_VENV = ROOT / ".venv-tools"      # agent 写脚本时用的 Python（装好了处理表格、文档、PDF、画图的库）
+TOOLS_NODE = ROOT / ".tools-node"      # agent 生成 Word / PPT 时用的 Node 库
+
+# 每百万 token 的美元价格（输入, 输出, 缓存读取），只用于估算。实际以 Console 账单为准。
+def cache_write_mult() -> float:
+    """写入缓存的价格倍数：保留 1 小时是输入价的 2 倍，保留 5 分钟是 1.25 倍。"""
+    return 2.0 if os.environ.get("CACHE_1H", "1").strip() == "1" else 1.25
+
+
+PRICES = {
+    "claude-fable-5-2": (8.00, 40.00, 0.20),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+}
+# Haiku 5.5 分两档：一次请求的输入（含缓存）超过 10 万 token，整次请求按高一档算（缓存读按同样的一折估）
+PRICES_LONG = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
+
+
+def model_price(model: str | None, prompt_tokens: int = 0):
+    """模型的每百万 token 价格（输入, 输出, 缓存读）。模型名可能带日期后缀，按前缀匹配。"""
+    if not model:
+        return None
+    for k, v in PRICES.items():
+        if model.startswith(k):
+            long = PRICES_LONG.get(k)
+            return long[1] if long and prompt_tokens > long[0] else v
+    return None
+
+for d in (HOME_WS / "output", LOGS):
+    d.mkdir(parents=True, exist_ok=True)
+
+# 第一次运行：在默认文件夹放一份“我的偏好”模板，并让自动存档忽略依赖包等大文件（不往你自己选的文件夹里放任何东西）
+MEMORY_FILE = HOME_WS / "CLAUDE.md"
+if not MEMORY_FILE.exists() and (ROOT / "app" / "templates" / "CLAUDE.md").exists():
+    MEMORY_FILE.write_text((ROOT / "app" / "templates" / "CLAUDE.md").read_text(encoding="utf-8"), encoding="utf-8")
+_ignore = HOME_WS / ".gitignore"
+if not _ignore.exists():
+    _ignore.write_text("node_modules/\n__pycache__/\n.venv*/\n*.pyc\n.playwright-mcp/\n", encoding="utf-8")
+elif ".playwright-mcp/" not in (_old := _ignore.read_text(encoding="utf-8", errors="ignore")):
+    # 浏览器工具每次都会留下网页快照文件：不存档，也不出现在“这一轮改动的文件”里（老版本建的这个文件补上一行）
+    _ignore.write_text(_old.rstrip("\n") + "\n.playwright-mcp/\n", encoding="utf-8")
+
+
+def load_settings() -> dict:
+    """读取 .env（覆盖系统里可能残留的同名变量），返回设置字典。
+
+    API key 读出来后就从环境变量里删掉：Claude 程序通过 key_helper.py 取 key，
+    这样 Agent 运行的命令（Python 脚本、PowerShell 等）继承不到它。"""
+    load_dotenv(ENV_FILE, override=True, interpolate=False)   # 不展开 ${...}：路径里有 $ 也原样读
+    # 你系统里可能残留的其他登录方式（会抢在 API key 前面生效，或者把账单转到别处）：本程序只用 .env 里的 API key
+    in_file = dotenv_values(ENV_FILE, interpolate=False) if ENV_FILE.exists() else {}
+    for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+        if stray not in in_file:
+            os.environ.pop(stray, None)
+    g = os.environ.get
+    key = g("ANTHROPIC_API_KEY", "").strip()
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    s = {
+        "api_key": key,
+        "workspace_id": g("WORKSPACE_ID", "").strip(),
+        "main_model": g("MAIN_MODEL", "claude-opus-5-5"),
+        "main_effort": g("MAIN_EFFORT", "medium"),
+        "fallback_model": g("FALLBACK_MODEL", "claude-sonnet-5-5"),
+        "scout_model": g("SCOUT_MODEL", "claude-haiku-5-5"),
+        "researcher_model": g("RESEARCHER_MODEL", "claude-sonnet-5-5"),
+        "worker_model": g("WORKER_MODEL", "claude-sonnet-5-5"),
+        "budget": _num(g("SESSION_BUDGET_USD"), 20.0),
+        "compact_at": int(min(max(_num(g("COMPACT_AT_TOKENS"), 200000), 100000), 1000000)),
+        "batch_model": g("BATCH_MODEL", "claude-sonnet-5-5"),
+        "batch_effort": g("BATCH_EFFORT", "low"),
+        # 只有两档：auto 智能判断 / bypass 全部放行（旧版的 ask、all 分别并进这两档）
+        "approval_mode": "bypass" if g("APPROVAL_MODE", "auto").strip().lower() in ("bypass", "all") else "auto",
+        "browser": g("ENABLE_BROWSER", "1").strip() == "1",
+        "goal_budget": _num(g("GOAL_BUDGET_USD"), 10.0),
+        # /goal 用哪个模型：空着就跟当前选的模型一样；填了就在目标开始时换过去、做完换回来
+        "goal_model": (g("GOAL_MODEL") or "").strip(),
+        # 整个程序每月最多花多少（本机估算）：到了就不再发新消息。默认等于每月额度，防止额度用完后刷到绑定的银行卡
+        "monthly_cap": _num(g("MONTHLY_CAP_USD"), _num(g("MONTHLY_CREDIT_USD"), 200.0)),
+        # 每天最多花多少（本机时间零点起算）：到了就停，第二天自动恢复。填 0 表示不限
+        "daily_cap": 0.0 if re.fullmatch(r"\$?0+(\.0*)?|off|关|不限", (g("DAILY_CAP_USD") or "").strip().lower())
+                     else _num(g("DAILY_CAP_USD"), 20.0),
+        "cache_1h": g("CACHE_1H", "1").strip() == "1",
+        "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
+        # 闲置压缩：对话放着快 1 小时（缓存快过期）就趁缓存还在先压缩，回来时不用按 2 倍价把整段内容重写进缓存。
+        # 对话内容（不算系统提示和工具说明）少于这么多 token 时不压缩：重写也不贵，压缩反而亏
+        "idle_compact": g("IDLE_COMPACT", "1").strip() != "0",
+        "idle_compact_min": int(min(max(_num(g("IDLE_COMPACT_MIN_TOKENS"), 50000), 10000), 900000)),
+    }
+    s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
+    return s
+
+
+def _num(raw: str | None, default: float) -> float:
+    """把 .env 里的数字读出来；手改写错了（比如“20刀”“200k”）就用默认值，不至于整个程序打不开。"""
+    text = (raw or "").strip().lower().replace("$", "").replace(",", "")
+    mult = 1000 if text.endswith("k") else 1
+    try:
+        val = float(text.rstrip("k")) * mult
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def mask(key: str) -> str:
+    return f"{key[:10]}…{key[-4:]}" if len(key) > 16 else "(太短)"
+
+
+WORKSPACE_HELP = (
+    "这个 key 没有绑定工作区（创建时 Scope 选了 Organization）。最简单的办法：在 Console 删掉它，"
+    "重新创建一个，Scope 选 Default（默认工作区）。或者保留它，在 .env 里填 WORKSPACE_ID=wrkspc_…，"
+    "这个 ID 在 https://platform.claude.com/settings/workspaces 的 ID 列能看到。"
+)
+
+
+def is_workspace_error(text: str) -> bool:
+    low = text.lower()
+    return "workspace" in low and ("scoped" in low or "anthropic-workspace-id" in low or "not found" in low)
+
+
+def _local_time(utc_text: str) -> str:
+    """“2026-12-01 at 00:00 UTC” → 换成你电脑的本地时间（“12月1日 08:00”）；看不懂就原样返回。"""
+    import datetime as dt
+    m = re.search(r"(\d{4}-\d{2}-\d{2})\D+(\d{1,2}:\d{2})\s*UTC", utc_text)
+    if not m:
+        return utc_text
+    try:
+        t = dt.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}+00:00").astimezone()
+        return f"{t.month}月{t.day}日 {t:%H:%M}"
+    except ValueError:
+        return utc_text
+
+
+def api_error_help(text: str, status: int | None = None) -> tuple[str, str | None] | None:
+    """把 Claude 程序报的 API 错误翻译成大白话。返回（说明，建议的按钮：settings / new / None）；认不出就返回 None。
+    这些原文是用假的本机服务器让 Claude 程序实际报出来的（tests/test_errors.py 里有原样的例子）。"""
+    low = (text or "").lower()
+    if "credit balance" in low:
+        return ("API 额度不足：本月额度可能用完了，或者 key 不属于绑定额度的那个组织。"
+                "可以去 https://platform.claude.com/settings/billing 查看。"), None
+    if is_workspace_error(text or ""):
+        return WORKSPACE_HELP, "settings"
+    if "usage limit" in low or "spend limit" in low:
+        m = re.search(r"regain access on ([^.]+)", text, re.IGNORECASE)
+        when = f"，{_local_time(m.group(1))} 恢复" if m else ""
+        return (f"到了你在 Console 设的 API 消费上限{when}。要接着用，去 "
+                "https://platform.claude.com/settings/limits 调高上限。"), None
+    if "organization has been disabled" in low or "organization is disabled" in low:
+        return "你的 Anthropic 组织被停用了，API 暂时用不了。去 Console 看看有没有通知，或者联系 Anthropic 支持。", None
+    if status == 403 or "does not have permission" in low:
+        return ("这个 key 没有权限做这件事（可能是用到的模型没开通，或者 key 属于别的组织）。"
+                "可以在设置里换一个 key。"), "settings"
+    if status == 401 or "invalid api key" in low or "authentication" in low or "x-api-key" in low:
+        return "API key 无效或已经过期。在设置里换一个新的 key 就好。", "settings"
+    if "prompt is too long" in low or "too many tokens" in low:
+        return "这个对话太长了，超过了模型一次能读的上限。发 /compact 压缩一下再继续，或者点“新对话”。", "new"
+    if status == 429 or "rate limit" in low:
+        return "请求太频繁了（每分钟的用量到上限了），等一两分钟再试。", None
+    if status == 529 or "overloaded" in low:
+        return ("Anthropic 服务器太忙（过载），自动重试了几次还是不行。过几分钟再发一次就好；"
+                "着急的话可以先换成 Sonnet 试试。"), None
+    if (status or 0) >= 500 or "internal server error" in low:
+        return f"Anthropic 服务器暂时出了问题（{status or '5xx'}），一般过一会儿就好，稍后再发一次。", None
+    if any(k in low for k in ("connection refused", "econnrefused", "connection error", "unable to connect",
+                              "fetch failed", "enotfound", "etimedout", "network")):
+        return "连不上 Anthropic 服务器：检查一下网络，或者代理 / VPN 是不是开着、能不能用。", None
+    return None
+
+
+def api_client(s: dict):
+    """直连 API 的客户端。key 没绑定工作区时，自动带上 .env 里的 WORKSPACE_ID。"""
+    import anthropic
+
+    headers = {"anthropic-workspace-id": s["workspace_id"]} if s.get("workspace_id") else None
+    return anthropic.Anthropic(api_key=s["api_key"], default_headers=headers)
+
+
+def require_api_key(settings: dict) -> None:
+    """没有 key 就停下。绝不退回到 Claude 订阅登录，避免偷偷消耗 Ultra 额度。"""
+    key = settings["api_key"]
+    if not key:
+        print("\n[还没填 API key]")
+        print(f"  1. 打开 {ENV_FILE}")
+        print("  2. 在 ANTHROPIC_API_KEY= 后面粘贴你的 key（sk-ant- 开头），保存")
+        print("  3. 再运行一次。详细步骤见 README.md 第 2 步。")
+        sys.exit(1)
+    if not key.startswith("sk-ant-"):
+        print("\n[API key 格式不对] 应该以 sk-ant- 开头，请检查 .env 里有没有多复制空格或引号。")
+        sys.exit(1)
+    for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        if os.environ.get(stray):
+            print(f"\n[提醒] 系统里设置了 {stray}，它可能抢在 API key 前面生效。")
+            print("        请在 Windows 环境变量里删掉它，再运行。")
+            sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Agent SDK 选项
+# ---------------------------------------------------------------------------
+
+APPEND_PROMPT = """
+## 本项目附加说明
+- 用户是编程新手。用简体中文回答：先给结论，再给必要步骤；少用术语，必须用时顺手解释一句。
+- 交付的文件放进 output/ 文件夹，并告诉用户文件名。
+<<WS_LINE>>
+- 运行命令前用一句大白话说明这条命令做什么，用户需要据此批准；运行命令时 description 参数也必须用中文写。
+- 结论里的具体数字（造价、概率、要多少年、占几成）能算就写个小脚本按代码或数据算出来，别心算；没实测、只是推算的频率和“几乎不会发生”这类判断，写明是估算。
+- 省 token 的做法（按量计费，读进上下文的每段内容在后面每一轮都要再算一次钱）：
+  - 简单问题直接回答，不要为了显得认真而调用工具。
+  - 要读的文件或代码超过两三个、或者得先摸清结构时：先派帮手 scout（子 agent；跟用户说起时叫“帮手”）去读，让它带回要点和具体位置（文件:行号）；你只精读结论要用到的那几段，并亲自核对这些行。帮手用的模型便宜得多，比你自己一段段读省钱。
+  - 需要查多个网页时，交给帮手 researcher。
+  - 目标明确、步骤清楚的执行类工作（写脚本、批量改文件、跑命令）可交给帮手 worker。
+  - 读文件只读需要的部分；找东西优先用 Grep / Glob，不要整个目录逐个打开。
+  - 改文件用 Edit 做局部修改，不要整份重写。
+  - 多步骤的数据处理（批量读表格、统计、格式转换），写一个 Python 脚本一次跑完，只打印摘要，
+    不要逐个文件反复调用工具。
+- 需要打开网页、点按钮、填表、给网页截图时，用浏览器工具（mcp__browser__*，用 ToolSearch 加载），它用的是电脑上的 Edge。
+- 运行环境已经准备好，直接用，不要重复安装：
+  - `python` 已装好 pandas、numpy、openpyxl、xlsxwriter、matplotlib、python-docx、python-pptx、pypdf、
+    pdfplumber、reportlab、pillow、requests、beautifulsoup4、lxml、markdown、jinja2。缺别的库可以 pip install。
+  - Node.js 已装好 docx 和 pptxgenjs（require 即可用）。
+  - 没有 soffice / LibreOffice 命令。需要把 Office 文件转 PDF、渲染成图片检查效果、或重算 Excel 公式时，
+    用 dsoffice（路径用绝对路径）：`dsoffice convert --input 绝对路径.docx --output 绝对路径.pdf`、
+    `dsoffice render --input 文件 --output-dir 文件夹 --pages 1`、`dsoffice recalculate --input a.xlsx --output b.xlsx`。
+  - 只需要“读懂”Word / PPT / Excel / PDF 的内容时，先用 markitdown 转成 Markdown 再读（`python -m markitdown 文件 -o 文件.md`，或在脚本里 `from markitdown import MarkItDown`），比直接读原文件省很多 token。
+  - 要生成或修改 Word / Excel / PPT / PDF、做网页、写长文档、做海报、统一配色时，先用对应的技能（Skill）。
+<<SNAP_LINE>>
+- 做完后自己验证（运行、打开、检查结果）再汇报；没验证的要直说。
+<<MEMORY_LINE>>
+""".strip()
+APPEND_PROMPT = (APPEND_PROMPT.replace(
+    "<<WS_LINE>>\n",
+    f"- 当前工作文件夹是用户自己选的：{WORKSPACE}。这里可能是用户正在做的项目：动手前先看清结构，不要乱建文件；"
+    "新做的交付文件放进 output/ 子文件夹，除非用户指定了位置或是在改项目本身的文件。\n" if CUSTOM_WS else "").replace(
+    "<<SNAP_LINE>>",
+    "- 工作文件夹每轮都会自动存档（存在程序自己的地方，不碰用户的 git），可以撤销；但被 .gitignore 忽略的文件、依赖包、"
+    "编译产物和数据库不在存档里，删除或覆盖这类文件前先跟用户确认；不要动 .git 文件夹。"
+    if SNAPSHOTS_ON else
+    "- 这个工作文件夹太大，没有开自动存档，改错了不能一键撤销：删除、覆盖文件前先跟用户确认；不要动 .git 文件夹。").replace(
+    "<<MEMORY_LINE>>",
+    "- 用户说“记住……”“以后都……”时，把它写进“我的偏好”文件"
+    + (f" {MEMORY_FILE}" if CUSTOM_WS else "（工作文件夹里的 CLAUDE.md）")
+    + "（一行一条，越短越好）。只跟当前项目有关的，写进当前工作文件夹的 CLAUDE.md。"))
+
+
+# ---------------------------------------------------------------------------
+# 命令规则（借鉴 Codex 的 rules）：明显安全的只读命令直接放行，明显危险的直接拦下，其余先问你
+# ---------------------------------------------------------------------------
+
+SAFE_COMMANDS = {
+    "ls", "dir", "pwd", "cd", "cat", "type", "head", "tail", "wc", "echo", "where", "which", "whoami",
+    "date", "tree", "grep", "rg", "findstr", "dsoffice",
+    "get-childitem", "gci", "get-content", "gc", "get-location", "gl", "get-item", "test-path",
+    "select-string", "measure-object", "get-date", "resolve-path", "get-command", "get-filehash",
+    "format-list", "format-table", "select-object", "where-object", "sort-object", "out-string",
+    "write-output", "write-host", "set-location",
+}
+SAFE_SUBCOMMANDS = {
+    "git": {"status", "log", "diff", "show"},
+    "pip": {"list", "show", "freeze"},
+    "npm": {"list", "ls", "view"},
+}
+VERSION_PROGRAMS = {"python", "python3", "py", "node", "npm", "npx", "pip", "pip3", "git", "dsoffice"}
+VERSION_FLAGS = {"--version", "-v", "-V", "version"}
+DELETE_VERBS = {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri"}
+
+FORBIDDEN = [
+    # format 只拦“格式化磁盘”（format C:），不拦 PowerShell 的 Format-Table / Format-List 和 git log --format
+    (r"(?<![-\w])format(\.com)?\s+[a-z]:|\b(format-volume|clear-disk|initialize-disk|diskpart|bcdedit|vssadmin"
+     r"|cipher\s+/w|shutdown|takeown)\b", "磁盘、系统或开关机相关的危险操作"),
+    (r"\breg(\.exe)?\s+(add|delete|import)\b|\bset-itemproperty\b[^\n]*hk(lm|cu):", "修改注册表"),
+    (r"\bschtasks\b[^\n]*/create|\bregister-scheduledtask\b", "创建开机或定时任务"),
+    (r"\bset-executionpolicy\b|\bsetx\b", "修改系统设置或永久环境变量"),
+    (r"(curl|wget|iwr|invoke-webrequest|irm|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|iex|invoke-expression|"
+     r"powershell|pwsh|python|cmd)\b", "下载网上的脚本并直接运行"),
+    (r"(^|[\s\\/'\"=(,:])\.env(?![\w.-])", "读取或修改 .env（里面存着你的 API key）"),
+    (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", "读取 API key 或 Agent 自己的配置和对话记录"),
+    # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子
+    (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json", "修改 Agent 自己的权限设置"),
+    # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西
+    (r"\.\.[\\/]+(app|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
+     "修改或读取程序自己的文件"),
+    (r"(^|[\s'\"=(,])\.\.[\\/]*\*|\.\.[\\/]+\.[^\\/\s]*[*?]", "用通配符在程序自己的文件夹里找东西"),
+    # Agent 的命令行里有 CLAUDE_CONFIG_DIR（指向程序的配置文件夹），顺着它就能找到 .env
+    (r"claude_config_dir", "读取 Agent 自己的配置"),
+    # 图形界面的本机端口：拿到页面口令就能自己批准自己的操作、改花费上限
+    (rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", "访问助手自己的控制台"),
+    # 存密码、密钥的地方；以及你电脑上 Claude Code 自己的登录信息（~/.claude）
+    (r"[\\/]\.(ssh|aws|gnupg|azure|kube|docker|cargo)([\\/]|\b)|\.git-credentials|(^|[\s\\/'\"])[._]netrc\b"
+     r"|\.npmrc\b|\.pypirc\b|\.credentials\.json|[\\/]gcloud([\\/]|\b)|[\\/]\.config[\\/]gh\b"
+     r"|(users[\\/][^\\/\s'\"]+|~|\$home|\$env:userprofile|%userprofile%)[\\/]\.claude([\\/]|\.json|\b)",
+     "读取存密码、密钥的地方"),
+    # 另起一个 Claude 程序（比如 skill-creator 技能里的评测脚本会调用 claude -p）：它不受本程序的花费上限和安全规则管
+    (r"(^|[\s;&|(])claude(\.exe)?\s+(-p|--print|-c|--continue|-r|--resume)\b"
+     r"|skill-creator[\\/]+scripts[\\/]+(run_eval|run_loop|improve_description)\.py",
+     "另起一个 Claude 程序（不受本程序的花费上限和安全规则保护）"),
+    # 先 cd .. 再删，或者删的路径里带 ..：删的是工作文件夹外面的东西
+    (r"\b(rm|rmdir|rd|del|erase|remove-item|ri)\b[^\n]*\.\.[\\/]|\bcd\s+\.\.[^\n]*\b(rm|rmdir|rd|del|erase|remove-item|ri)\b",
+     "删除工作文件夹外面的东西"),
+]
+
+
+def _dangerous_delete_target(token: str) -> bool:
+    """删除命令的目标是不是磁盘根目录、用户目录、系统目录，或者工作文件夹外面（.. 开头）。"""
+    t = token.strip().strip("'\"").replace("/", "\\").lower()
+    if not t or t.startswith("-") or re.fullmatch(r"/[a-z?]+", token.strip()):
+        return False   # 参数，比如 -Recurse、/s、/q
+    t = t.rstrip("\\*")
+    if t in ("", "~", "$home", "$env:userprofile", "%userprofile%", "$env:systemroot", "%systemroot%"):
+        return True
+    if t.startswith(".."):
+        return True    # 工作文件夹外面：程序自己的文件、你的其他文件
+    if re.fullmatch(r"[a-z]:", t) or re.fullmatch(r"[a-z]:\\(windows|users|program files.*|programdata)(\\[^\\]*)?", t):
+        return True
+    if re.fullmatch(r"(~|\$home|\$env:userprofile|%userprofile%)(\\[^\\]*)?", t):
+        return True    # 用户目录本身，或者“文档”“桌面”这一层
+    return False
+
+
+def command_policy(command: str) -> tuple[str, str]:
+    """返回 ("allow" | "ask" | "forbid", 原因)。
+
+    - forbid：不管审批模式是什么都拦下（钩子里执行）；
+    - allow：只有“简单、只读、只在工作文件夹里”的命令才自动放行；
+    - ask：其余都弹卡片问你。
+    """
+    cmd = (command or "").strip()
+    low = cmd.lower()
+    # 再看一遍去掉引号、反引号、^ 之后的样子：.e''nv、"$X/../.e"nv 这类拆开写的，拼回去就是 .env
+    joined = re.sub(r"['\"`^]", "", low)
+    for pattern, reason in FORBIDDEN:
+        if re.search(pattern, low, re.IGNORECASE) or re.search(pattern, joined, re.IGNORECASE):
+            return "forbid", reason
+    parts = [p for p in re.split(r"&&|\|\||;|\||&|\n", cmd) if p.strip()]
+    for part in parts:
+        words = part.strip().split()
+        verb = words[0].lower().strip("'\"").removesuffix(".exe")
+        if verb in DELETE_VERBS and any(_dangerous_delete_target(w) for w in words[1:]):
+            return "forbid", "删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西"
+    # 下面这些写法可能藏着别的命令、变量或工作文件夹外的路径：不自动放行
+    # （/c/Users/… 这种 Git Bash 写法的绝对路径也算：以前被当成工作文件夹里的相对路径，cat /c/Users/你/.ssh/… 会直接放行）
+    if not cmd or re.search(r"[<>$`(){}@%*?]|(?<!&)&(?!&)|\.\.|--output|(^|\s)-o(\s|$)|(^|\s|['\"])[a-z]:[\\/]|(^|\s)~"
+                            r"|(^|[\s'\"=])/[\w.-]+/|(^|[\s'\"=])\\\\", low) \
+            or re.search(r"\b(invoke-expression|iex|start-process)\b", low):
+        return "ask", ""
+    for part in parts:
+        words = part.strip().split()
+        head = words[0].lower().removesuffix(".exe")
+        if head in SAFE_COMMANDS:
+            continue
+        if head in SAFE_SUBCOMMANDS and len(words) > 1 and words[1].lower() in SAFE_SUBCOMMANDS[head]:
+            continue
+        if len(words) == 2 and head in VERSION_PROGRAMS and words[1] in VERSION_FLAGS:
+            continue
+        return "ask", ""
+    return "allow", "只读命令"
+
+
+def _resolve(raw: str) -> Path:
+    p = Path(raw)
+    p = p if p.is_absolute() else WORKSPACE / p
+    try:
+        return p.resolve()
+    except OSError:
+        return p
+
+
+USER_CLAUDE = Path.home() / ".claude"          # 你电脑上 Claude Code 自己的设置和登录信息：本程序承诺不碰
+USER_SECRET_DIRS = [USER_CLAUDE, Path.home() / ".config" / "gh", Path.home() / ".config" / "gcloud"]
+# Agent 写进文件的代码里出现这些，多半是想去读程序自己的密钥、配置或控制台：不让写（防网页里藏的指令教它写个小程序绕过检查）
+SECRET_REF = re.compile(
+    r"\.\.[\\/]+\.env\b|claude-home|key_helper|claude_config_dir|"
+    rf"(127\.0\.0\.1|localhost|\[::1\]):{GUI_PORT}\b|"
+    # 程序文件夹的绝对路径（但默认工作文件夹 workspace 在它里面，写那里的路径是正常的）
+    + re.escape(str(ROOT)).replace(r"\\", r"[\\/]+") + r"(?![\\/]+workspace\b)",
+    re.IGNORECASE)
+
+
+def protected_reason(p: Path) -> str | None:
+    """这个路径能不能给 Agent 读写。返回不能的原因，能则返回 None。"""
+    if odd_path(str(p)):
+        return "不支持 \\\\?\\ 和网络共享这类特殊路径写法（安全检查认不清它指向哪里），请用普通路径。"
+    if any(p == d or d in p.parents for d in USER_SECRET_DIRS) or (p.parent == Path.home() and p.name.lower() == ".claude.json"):
+        return "这里是你电脑上其他程序（Claude Code、GitHub、Google Cloud）的登录信息，Agent 不能读写。"
+    root, ws, home = ROOT.resolve(), WORKSPACE.resolve(), HOME_WS.resolve()
+    in_ws = p == ws or ws in p.parents
+    in_home = p == home or home in p.parents    # 默认文件夹（偏好、技能）不管选了哪个文件夹都能用
+    plans = (CLAUDE_HOME / "plans").resolve()
+    if p == plans or plans in p.parents:
+        return None    # /plan 方案模式把方案草稿写在这里（只有方案文字，没有密钥）
+    if (p == root or root in p.parents) and not (in_ws or in_home):
+        return "这是程序自己的文件夹（里面有用户的 API key、对话记录和程序代码），Agent 不能读写。"
+    if p.name.lower().startswith(".env"):
+        return ".env 文件可能存着密钥，Agent 不能读写。"
+    if any(part.lower() in SENSITIVE_PARTS for part in p.parts):
+        return "这里存着密码或密钥，Agent 不能读写。"
+    return None
+
+
+def _deny(reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+async def guard_paths(input_data, tool_use_id, context):
+    """PreToolUse 钩子（主 agent 和帮手都会经过，不管审批模式是什么）：
+    - 命令先过一遍安全规则，危险的直接拦下；
+    - 读、写、搜索都不能碰程序自己的文件夹（.env、对话记录）和存密钥的系统文件夹；
+    - 不能改自动存档用的 .git。"""
+    name = input_data.get("tool_name") or ""
+    ti = input_data.get("tool_input") or {}
+    if name in ("Bash", "PowerShell"):
+        verdict, reason = command_policy(ti.get("command", ""))
+        if verdict == "forbid":
+            return _deny(f"这条命令被安全规则拦下（{reason}）。请换一种更安全的做法；确实需要的话，先向用户解释并请用户自己操作。")
+        return {}
+    if name in ("WebFetch", "mcp__browser__browser_navigate", "mcp__browser__browser_tabs"):
+        url = str(ti.get("url") or "")
+        if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE):
+            return _deny("不能打开助手自己的控制页面。")
+        return {}
+    if name in ("Grep", "Glob"):
+        raw_scope = str(ti.get("path") or "")
+        if raw_scope and odd_path(raw_scope):
+            return _deny("不支持这种路径写法，请用普通路径。")
+        scope = _resolve(raw_scope or str(WORKSPACE))
+        pattern = f"{ti.get('pattern') or ''} {ti.get('glob') or ''}"     # 搜索内容和文件名过滤都要看
+        root = ROOT.resolve()
+        if scope == root or scope in root.parents:
+            return _deny("搜索范围包含了程序自己的文件夹（里面有用户的 API key），请缩小到工作文件夹或具体的文件夹。")
+        if re.search(r"\.e\*|\.env|claude-home|sk-ant|anthropic_api_key", pattern, re.IGNORECASE):
+            return _deny("不能搜索密钥相关的内容。")
+        why = protected_reason(scope)
+        return _deny(why) if why else {}
+    raw = ti.get("file_path") or ti.get("notebook_path") or ""
+    if raw:
+        if odd_path(raw):
+            return _deny("不支持 \\\\?\\ 和网络共享这类特殊路径写法，请用普通路径。")
+        p = _resolve(raw)
+        why = protected_reason(p)
+        if why:
+            return _deny(why)
+        content = str(ti.get("content") or ti.get("new_string") or ti.get("new_source") or "")
+        if name != "Read" and content and SECRET_REF.search(content):
+            return _deny("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。")
+        if name != "Read" and ".git" in p.parts:
+            return _deny(".git 是自动存档用的，不允许修改。")
+        if name != "Read" and (re.fullmatch(r"settings[\w.-]*\.json", p.name.lower()) and p.parent.name == ".claude"
+                               or p.name.lower() == ".mcp.json"):
+            return _deny("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。")
+    return {}
+
+
+def build_agents(s: dict) -> dict:
+    from claude_agent_sdk import AgentDefinition
+
+    return {
+        "scout": AgentDefinition(
+            description=(
+                "Read-only explorer for local files. Use when answering requires reading or searching "
+                "many files (codebases, document folders, logs). Returns a short summary with file paths."
+            ),
+            prompt=(
+                "You explore local files and report back. Search with Grep/Glob first, then read only the "
+                "relevant parts. Do not modify anything. Reply with a compact summary (under 200 words) "
+                "listing the key findings and the file paths/line numbers they came from."
+            ),
+            tools=["Read", "Glob", "Grep"],
+            model=s["scout_model"],
+            effort="low",
+            background=False,
+        ),
+        "researcher": AgentDefinition(
+            description=(
+                "Web researcher. Use for questions that need several web searches or reading multiple "
+                "web pages. Returns concise findings with source URLs."
+            ),
+            prompt=(
+                "You research questions on the web. Search, open the most relevant sources, cross-check "
+                "important facts, and prefer official and recent sources. Reply with concise findings "
+                "(under 300 words) followed by a list of the source URLs you used. Say plainly when "
+                "something could not be verified."
+            ),
+            tools=["WebSearch", "WebFetch", "Read"],
+            model=s["researcher_model"],
+            effort="medium",
+            background=False,
+        ),
+        "worker": AgentDefinition(
+            description=(
+                "Executor for well-specified tasks: writing a script, editing a set of files, running "
+                "commands, converting data. Give it a precise goal and the files involved."
+            ),
+            prompt=(
+                "You carry out a clearly specified task. Make targeted edits rather than rewriting whole "
+                "files, run what you build to check it works, and finish with a short report (under 150 "
+                "words): what you changed, how you verified it, and anything left undone."
+            ),
+            tools=["Read", "Write", "Edit", "Glob", "Grep", SHELL_TOOL],
+            model=s["worker_model"],
+            effort="medium",
+            background=False,
+        ),
+    }
+
+
+# 主 agent 可用的内置工具。只列需要的，工具越少，每次请求带的说明越短。
+# 命令行只留一个：有 Git Bash 就用 Bash（PowerShell 工具的说明有 3000 token，是 Bash 的三倍多，实测用得也更少；
+# 只用 Bash 时中文文件名、Excel、转 PDF、Word 技能都正常，要用 PowerShell 时 Bash 里能调 powershell -Command）；
+# 电脑上没装 Git 就改用 PowerShell，不然 Agent 一个命令都跑不了
+SHELL_TOOL = "Bash" if GIT_BASH else "PowerShell"
+MAIN_TOOLS = [
+    "Read", "Write", "Edit", "Glob", "Grep",
+    SHELL_TOOL,
+    "WebSearch", "WebFetch",
+    "Agent", "Skill", "AskUserQuestion", "ToolSearch", "ExitPlanMode",
+    "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
+]
+
+# 不用问就能直接用的工具（只读或只在工作文件夹内改文件）。命令类工具会先问你。
+# WebFetch 不在这里：网址里可以夹带数据往外发，交给审批（智能判断档下由 Claude 程序判断，普通的只读网页会直接放行）
+AUTO_ALLOWED = [
+    "Read", "Glob", "Grep", "WebSearch",
+    "Agent", "Skill", "ToolSearch",
+    "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
+]
+
+BROWSER_MCP = {
+    "browser": {
+        "type": "stdio",
+        # Windows 上 npx 是 .cmd 脚本，需要通过 cmd /c 启动；用电脑自带的 Edge，不用另装浏览器
+        "command": "cmd",
+        "args": ["/c", "npx", "-y", "@playwright/mcp@0.0.83", "--browser", "msedge"],
+        # 固定从官方 npm 下载：工作文件夹（可能是你自己的项目）里要是有 .npmrc，也改不了下载来源
+        "env": {"npm_config_registry": "https://registry.npmjs.org/"},
+    }
+}
+
+# 浏览器工具分三类（Playwright MCP 0.0.83 一共约 90 个工具）：
+# 1. 一律不提供：能直接执行代码（官方自己说“等同远程执行代码”，还绕过它的文件限制）、上传本地文件、
+#    读写 cookie 和网站本地存储（登录凭据）、拦截改写网络请求。这些绕过了我们的安全钩子，哪一档都不该有。
+BROWSER_BLOCKED = [f"mcp__browser__{t}" for t in (
+    "browser_run_code_unsafe", "browser_file_upload", "browser_webmcp_call",
+    "browser_cookie_get", "browser_cookie_list", "browser_cookie_set", "browser_cookie_delete", "browser_cookie_clear",
+    "browser_localstorage_get", "browser_localstorage_list", "browser_localstorage_set", "browser_localstorage_delete",
+    "browser_localstorage_clear", "browser_sessionstorage_get", "browser_sessionstorage_list",
+    "browser_sessionstorage_set", "browser_sessionstorage_delete", "browser_sessionstorage_clear",
+    "browser_storage_state", "browser_set_storage_state",
+    "browser_route", "browser_unroute", "browser_route_list", "browser_network_state_set")]
+# 2. 只读的免审批：看网页内容、截图、看控制台、等待、关标签页。
+# 3. 其余（打开网页、点按钮、填表、在网页里执行脚本……）不预先放行：智能判断档下交给 Claude 程序判断，
+#    它有专门防“借浏览器把数据发出去”的规则；全部放行档下照常放行。
+BROWSER_READONLY = [f"mcp__browser__{t}" for t in (
+    "browser_snapshot", "browser_take_screenshot", "browser_console_messages", "browser_network_requests",
+    "browser_tabs", "browser_wait_for", "browser_close", "browser_resize", "browser_find",
+    "browser_verify_element_visible", "browser_verify_list_visible", "browser_verify_text_visible",
+    "browser_verify_value")]
+
+# 查最新的编程库文档（免费，不需要 key）。写代码时比上网乱搜更准、更省 token。
+# 隐私：查询（库名、要查的问题）会发给第三方服务 Context7（Upstash），不发你的文件；不想用可以在设置里关掉。
+DOCS_MCP = {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}}
+
+
+def key_helper_command() -> str:
+    py = Path(sys.executable)
+    if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
+        py = py.with_name("python.exe")   # 需要能输出到标准输出
+    return f'"{py}" "{ROOT / "app" / "key_helper.py"}"'
+
+
+def tool_env() -> dict:
+    """让 agent 运行的命令优先用 .venv-tools 里的 Python 和 .tools-node 里的 Node 库。"""
+    env = {}
+    scripts = TOOLS_VENV / "Scripts"
+    if scripts.exists():
+        env["PATH"] = str(scripts) + os.pathsep + os.environ.get("PATH", "")
+        env["VIRTUAL_ENV"] = str(TOOLS_VENV)
+    modules = TOOLS_NODE / "node_modules"
+    if modules.exists():
+        env["NODE_PATH"] = str(modules)
+        bin_dir = modules / ".bin"          # dsoffice 等命令
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", os.environ.get("PATH", ""))
+    return env
+
+
+def permission_mode_for(s: dict) -> str:
+    """命令审批两档：
+    - auto 智能判断：Claude 自带的判断器把关，安全的直接做，有风险的弹卡片问你；
+    - bypass 全部放行：不再询问。
+    两档下钩子（guard_paths）里的安全规则都照样生效：危险命令、读密钥、改程序自己的文件一律拦下；
+    它向你提问（AskUserQuestion）、提交方案（/plan）也照样会等你回答。"""
+    return "bypassPermissions" if s["approval_mode"] == "bypass" else "auto"
+
+
+def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stderr=None):
+    import warnings
+
+    from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
+
+    # 全部放行时 SDK 会提醒“can_use_tool 不会被调用”：这是预期的（提问、方案审批仍会走到它），不用提醒
+    warnings.filterwarnings("ignore", message="can_use_tool will not be invoked")
+    permission_mode = permission_mode_for(s)
+    mcp = {**(BROWSER_MCP if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}
+    allowed = (list(AUTO_ALLOWED) + (["mcp__context7"] if "context7" in mcp else [])
+               + (BROWSER_READONLY if "browser" in mcp else []))
+
+    return ClaudeAgentOptions(
+        model=s["main_model"],
+        fallback_model=s["fallback_model"],
+        effort=s["main_effort"],
+        cwd=str(WORKSPACE),
+        # 选了你自己的文件夹时，把默认文件夹也加进来：里面的“我的偏好”（CLAUDE.md）和技能照样加载（实测）
+        add_dirs=[str(HOME_WS)] if CUSTOM_WS else [],
+        tools=MAIN_TOOLS,
+        allowed_tools=allowed,
+        # fork 会复制整段对话给帮手，而且沿用主模型，很贵，禁掉
+        disallowed_tools=["Agent(fork)"] + (BROWSER_BLOCKED if "browser" in mcp else []),
+        permission_mode=permission_mode,
+        # 思考过程返回摘要：Opus 4.7 起默认只返回签名、不返回内容（实测 39 个思考块里 32 个是空的），
+        # 界面上只剩“思考了 N 秒”。要摘要不多花钱（实测输出 token 没有增加）。摘要的语言跟模型思考时一样，常是英文。
+        thinking={"type": "adaptive", "display": "summarized"},
+        # 允许对话中途切到“全部放行”（不加这个，Claude 程序会拒绝中途切换）；只是允许切换，不会自动放行
+        extra_args={"allow-dangerously-skip-permissions": None},
+        can_use_tool=can_use_tool,
+        agents=build_agents(s),
+        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT},
+        # 只读取本项目自己的设置（workspace/CLAUDE.md 和 workspace/.claude/），
+        # 不加载你电脑上 Claude Code 的个人设置、插件和连接器。
+        setting_sources=["project"],
+        # key 由 key_helper.py 交给 Claude 程序，不放进环境变量（Agent 运行的命令拿不到）
+        settings=json.dumps({"apiKeyHelper": key_helper_command()}),
+        mcp_servers=mcp,
+        strict_mcp_config=True,
+        max_budget_usd=s["budget"],
+        resume=resume,
+        stderr=stderr,
+        # on_failure="block"：安全检查自己出错时宁可拦下，也不放行
+        hooks={"PreToolUse": [HookMatcher(
+            matcher="Read|Write|Edit|NotebookEdit|Bash|PowerShell|Grep|Glob|WebFetch|mcp__browser__browser_navigate"
+                    "|mcp__browser__browser_tabs", hooks=[guard_paths], on_failure="block")]},
+        env={
+            # 独立配置目录：SDK 看不到你 Claude Code 的登录，只能用 .env 里的 API key 计费。
+            "CLAUDE_CONFIG_DIR": str(CLAUDE_HOME),
+            "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+            "CLAUDE_AGENT_SDK_CLIENT_APP": "claude-api-starter/1.0",
+            # 省 token：上下文到这个大小就自动压缩，而不是一路涨到 100 万
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(s["compact_at"]),
+            # 省 token：命令输出最多读回 15000 字符（默认 30000）
+            "BASH_MAX_OUTPUT_LENGTH": "15000",
+            # 关掉遥测、自动更新等非必要联网
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            # 只用上面定义的三个便宜帮手，去掉沿用主模型（最贵）的内置通用帮手
+            "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+            # 帮手不能再派帮手；同时最多 5 个。防止一个问题膨胀成一棵很贵的 agent 树
+            "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "5",
+            # 有 Git Bash 时不单独提供 PowerShell 工具（说明太长，见 MAIN_TOOLS 的注释）；没有 Git Bash 时只能靠它
+            "CLAUDE_CODE_USE_POWERSHELL_TOOL": "0" if GIT_BASH else "1",
+            **({"CLAUDE_CODE_GIT_BASH_PATH": GIT_BASH} if GIT_BASH else {}),
+            # 省 token：去掉用不到的 Claude Code 自带编程技能（约 2000 token）和 git 提交说明，
+            # 关掉自动记忆（偏好统一写在 workspace/CLAUDE.md，你在设置里能直接改）
+            "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+            # /goal 最多继续 10 次，Claude 程序默认 8 次就会强制停：调高一点
+            "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "15",
+            # 不在后台偷偷跑命令：每条命令都在这一轮里跑完，结果和花费都看得见
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            **({"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"} if CUSTOM_WS else {}),
+            # 提示缓存保留 1 小时（默认 5 分钟）：停下来看一看、想一想再回来，缓存还在
+            **({"ENABLE_PROMPT_CACHING_1H": "1"} if s.get("cache_1h", True) else {}),
+            # 但帮手和后台的辅助请求（压缩总结等）都是一次性的，不会隔几分钟再接着用：只保留 5 分钟，
+            # 写缓存按 1.25 倍而不是 2 倍收（Claude 程序自带的开关，只影响帮手，主对话照样保留 1 小时）
+            "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "5m",
+            # 常用 Python / Node 库
+            **tool_env(),
+            # key 没绑定工作区（Scope 选了 Organization）时，每个请求都要带工作区 ID
+            **({"ANTHROPIC_CUSTOM_HEADERS": f"anthropic-workspace-id: {s['workspace_id']}"}
+               if s.get("workspace_id") else {}),
+        },
+    )

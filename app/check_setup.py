@@ -1,0 +1,236 @@
+"""环境检查：双击 check.bat 运行。
+
+前 5 项完全免费；第 6 项会问你要不要发两条极小的测试请求（合计约 1 美分），
+用来确认额度真的能扣、Agent SDK 能正常干活。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import os
+import subprocess
+import sys
+from importlib.metadata import version
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ledger  # noqa: E402
+from common import WORKSPACE as ROOT_WS  # noqa: E402
+from common import (CLAUDE_HOME, ENV_FILE, WORKSPACE_HELP, api_client, build_options,  # noqa: E402
+                    is_workspace_error, load_settings, mask)
+
+OK, BAD, WARN = "  [通过]", "  [失败]", "  [注意]"
+
+
+def step(n: int, title: str) -> None:
+    print(f"\n[{n}] {title}")
+
+
+def main() -> int:
+    os.system("")
+    problems = 0
+    print("=" * 60 + "\n 环境检查\n" + "=" * 60)
+
+    step(1, "Python")
+    v = sys.version_info
+    if v >= (3, 10):
+        print(f"{OK} Python {v.major}.{v.minor}.{v.micro}（{sys.executable}）")
+    else:
+        print(f"{BAD} 需要 Python 3.10 以上，当前 {v.major}.{v.minor}")
+        problems += 1
+
+    step(2, "依赖包")
+    for pkg in ("claude-agent-sdk", "anthropic", "python-dotenv"):
+        try:
+            print(f"{OK} {pkg} {version(pkg)}")
+        except Exception:
+            print(f"{BAD} 没装 {pkg}，请双击 setup.bat")
+            problems += 1
+
+    step(3, "Claude 程序（SDK 自带）")
+    import claude_agent_sdk
+
+    exe = Path(claude_agent_sdk.__file__).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
+    if exe.exists():
+        env = {**os.environ, "CLAUDE_CONFIG_DIR": str(CLAUDE_HOME)}
+        try:
+            out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=60, env=env)
+            print(f"{OK} {out.stdout.strip() or out.stderr.strip()}")
+        except Exception as e:
+            print(f"{BAD} 程序存在但运行失败：{e}")
+            problems += 1
+    else:
+        print(f"{BAD} 找不到 {exe}，请双击 setup.bat 重新安装")
+        problems += 1
+    # Git：自动存档 / 撤销靠它；Agent 的命令行（Bash）也靠 Git 自带的 Git Bash，没有就退回 PowerShell
+    from common import GIT_BASH, HAS_GIT
+    if HAS_GIT and GIT_BASH:
+        print(f"{OK} Git 和 Git Bash（自动存档、撤销、Agent 的命令行）")
+    elif HAS_GIT:
+        print(f"{WARN} 有 Git 但没找到 Git Bash：Agent 改用 PowerShell 运行命令（每次请求多约 3000 token）")
+    else:
+        print(f"{WARN} 没装 Git：不能自动存档和撤销，Agent 改用 PowerShell 运行命令。"
+              "建议安装 Git for Windows：https://git-scm.com/download/win")
+
+    step(4, "API key")
+    s = load_settings()
+    key = s["api_key"]
+    if not key:
+        print(f"{BAD} .env 里还没填 key。打开 {ENV_FILE}，在 ANTHROPIC_API_KEY= 后面粘贴，保存后再运行。")
+        print("\n还差这一步，其余检查先跳过。")
+        return 1
+    if not key.startswith("sk-ant-"):
+        print(f"{BAD} key 应该以 sk-ant- 开头，现在是 {mask(key)}")
+        return 1
+    print(f"{OK} 已读取 {mask(key)}")
+    if s["workspace_id"]:
+        print(f"{OK} 工作区 ID：{s['workspace_id']}")
+
+    step(5, "连接 API（免费）")
+    import anthropic
+
+    client = api_client(s)
+    try:
+        ids = {m.id for m in client.models.list()}
+    except anthropic.AuthenticationError:
+        print(f"{BAD} key 无效（401）。去 https://platform.claude.com/settings/keys 重新创建一个。")
+        return 1
+    except anthropic.APIConnectionError as e:
+        print(f"{BAD} 连不上 Anthropic 服务器：{e}。检查网络或代理。")
+        return 1
+    except anthropic.APIStatusError as e:
+        print(f"{BAD} {WORKSPACE_HELP if is_workspace_error(str(e)) else 'API 报错：' + str(e)[:300]}")
+        return 1
+    needed = {s["main_model"], s["fallback_model"], s["scout_model"], s["researcher_model"],
+              s["worker_model"], s["batch_model"]}
+    print(f"{OK} key 有效，账号可用 {len(ids)} 个模型")
+    for m in sorted(needed):
+        print(f"{OK if m in ids else WARN} {m}{'' if m in ids else ' —— 账号里没有这个模型，请检查 .env 拼写'}")
+    print(f"  {ledger.cycle_summary()}")
+
+    step(6, "附加工具（免费）")
+    problems_soft = check_extras()
+    if problems_soft:
+        print(f"  有 {problems_soft} 项附加工具没装好（不影响基本对话），双击 setup.bat 可以补装。")
+
+    step(7, "实际测试（可选，约 $0.01）")
+    try:
+        ans = input("  要发两条极小的测试请求，确认额度能扣、Agent 能干活吗？[y/N] ").strip().lower()
+    except EOFError:        # 没有键盘输入（比如被别的程序调用）：当作跳过，不要报错
+        ans = ""
+    if ans not in ("y", "yes", "是"):
+        print("  已跳过。")
+    else:
+        problems += live_test(client, s)
+
+    print("\n" + "=" * 60)
+    if problems:
+        print(f" 有 {problems} 项没通过，按上面的提示处理后再运行一次。")
+    else:
+        print(" 全部就绪！双击 gui.bat 打开图形界面（命令行版是 chat.bat）。")
+    print("=" * 60)
+    return 1 if problems else 0
+
+
+def check_extras() -> int:
+    """检查 setup.bat 装的附加工具：只提示，不算失败。"""
+    root = Path(__file__).resolve().parent.parent
+    missing = 0
+    for pkg in ("aiohttp", "markdown-it-py", "pygments", "pillow"):
+        try:
+            print(f"{OK} 界面用的 {pkg} {version(pkg)}")
+        except Exception:
+            print(f"{WARN} 没装 {pkg}（图形界面需要），双击 setup.bat")
+            missing += 1
+    tools_py = root / ".venv-tools" / "Scripts" / "python.exe"
+    if tools_py.exists():
+        r = subprocess.run([str(tools_py), "-c", "import pandas, openpyxl, docx, pptx, pypdf, matplotlib; print(pandas.__version__)"],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode == 0:
+            print(f"{OK} Agent 用的 Python 库（表格、Word、PPT、PDF、画图）")
+        else:
+            print(f"{WARN} Agent 用的 Python 库不完整")
+            missing += 1
+    else:
+        print(f"{WARN} 没有 .venv-tools（Agent 处理表格、文档要用）")
+        missing += 1
+    dsoffice = root / ".tools-node" / "node_modules" / ".bin" / "dsoffice.cmd"
+    print(f"{OK} dsoffice（Office 转 PDF / 图片）" if dsoffice.exists() else f"{WARN} 没有 dsoffice（需要 Node.js）")
+    missing += 0 if dsoffice.exists() else 1
+    skills = root / "workspace" / ".claude" / "skills"
+    n = len([p for p in skills.glob("*/SKILL.md")]) if skills.exists() else 0
+    print(f"{OK if n else WARN} 技能包 {n} 个" + ("" if n else "（Word / Excel / PPT / PDF 技能）"))
+    missing += 0 if n else 1
+    return missing
+
+
+def live_test(client, s: dict) -> int:
+    import anthropic
+
+    # 6a. 直接调 API（Haiku 5.5，最便宜）
+    try:
+        r = client.messages.create(
+            model="claude-haiku-5-5", max_tokens=200, output_config={"effort": "low"},
+            messages=[{"role": "user", "content": "只回复两个字：收到"}],
+        )
+        text = next((b.text for b in r.content if b.type == "text"), "").strip()
+        cost = (r.usage.input_tokens * 0.10 + r.usage.output_tokens * 0.50) / 1e6
+        ledger.record("check", "api-test", cost, {"input": r.usage.input_tokens, "output": r.usage.output_tokens},
+                      "claude-haiku-5-5")
+        print(f"{OK} API 回复：{text}（约 ${cost:.5f}）")
+    except anthropic.APIStatusError as e:
+        msg = str(e)
+        if "credit balance" in msg.lower():
+            print(f"{BAD} 额度不足。去 https://platform.claude.com/settings/billing 看 Promotional credits 是否到账，"
+                  "以及 key 是不是在绑定额度的那个组织里创建的。")
+        elif is_workspace_error(msg):
+            print(f"{BAD} {WORKSPACE_HELP}")
+        else:
+            print(f"{BAD} API 报错：{msg[:300]}")
+        return 1
+
+    # 6b. 跑一次 Agent SDK（同样用 Haiku，不带工具）
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, query
+
+    opts = dataclasses.replace(
+        build_options(s), model="claude-haiku-5-5", fallback_model=None, effort="low",
+        tools=[], allowed_tools=[], agents=None, max_turns=1, max_budget_usd=0.2,
+        system_prompt="You are a test. Reply briefly.",
+    )
+
+    async def run() -> int:
+        reply = ""
+        async for m in query(prompt="只回复：Agent 正常", options=opts):
+            if isinstance(m, AssistantMessage):
+                reply += "".join(b.text for b in m.content if isinstance(b, TextBlock))
+            elif isinstance(m, ResultMessage):
+                cost = m.total_cost_usd or 0
+                ledger.record("check", m.session_id or "", cost, ledger.sum_model_usage(m.model_usage),
+                              "claude-haiku-5-5")
+                if m.is_error:
+                    err = " ".join(m.errors or []) + " " + (m.result or "")
+                    print(f"{BAD} {WORKSPACE_HELP if is_workspace_error(err) else 'Agent SDK 报错：' + (err.strip() or m.subtype)}")
+                    return 1
+                print(f"{OK} Agent SDK 回复：{reply.strip()}（约 ${cost:.5f}）")
+                try:  # 测试对话不显示在图形界面的历史列表里
+                    from claude_agent_sdk import tag_session
+                    os.environ.setdefault("CLAUDE_CONFIG_DIR", str(CLAUDE_HOME))
+                    tag_session(m.session_id, "__hidden", str(ROOT_WS))
+                except Exception:  # noqa: BLE001
+                    pass
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except Exception as e:
+        print(f"{BAD} Agent SDK 启动失败：{e}")
+        return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(1)

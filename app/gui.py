@@ -1,0 +1,2795 @@
+"""图形界面：双击 gui.bat 打开。
+
+在本机启动一个只有你自己能访问的小网页服务（127.0.0.1），再用 Edge 的“应用窗口”打开，
+看起来就像一个独立软件。底层和 chat.bat 是同一套 Agent 配置（同样的省钱设置、帮手、存档、记账）。
+关掉窗口后，后台服务会自己退出。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import difflib
+import hashlib
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from common import api_error_help, cache_write_mult, model_price  # noqa: E402
+from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
+                    WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
+                    folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask,
+                    permission_mode_for, remember_workspace, workspace_problem)
+
+# Agent 运行的 Python 脚本输出中文时不乱码
+os.environ.setdefault("PYTHONUTF8", "1")
+# 会话列表要读这套程序自己的对话记录（.claude-home），而不是你 Claude Code 的
+os.environ["CLAUDE_CONFIG_DIR"] = str(CLAUDE_HOME)
+
+import activity  # noqa: E402
+import ledger  # noqa: E402
+import snapshots  # noqa: E402
+from aiohttp import WSMsgType, web  # noqa: E402
+from chat import HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
+from claude_agent_sdk import (  # noqa: E402
+    AssistantMessage,
+    HookMatcher,
+    ClaudeSDKClient,
+    CLINotFoundError,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    PermissionUpdate,
+    ProcessError,
+    ResultError,
+    ResultMessage,
+    StreamEvent,
+    SystemMessage,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+    delete_session,
+    get_session_info,
+    get_session_messages,
+    list_sessions,
+    rename_session,
+    tag_session,
+)
+from markdown_it import MarkdownIt  # noqa: E402
+
+GUI_DIR = Path(__file__).resolve().parent / "gui"
+UPLOADS = WORKSPACE / "uploads"
+SERVER_FILE = CLAUDE_HOME / "gui-server.json"
+WINDOW_PROFILE = CLAUDE_HOME / "gui-window"
+GUI_LOG = LOGS / "gui.log"
+STDERR_LOG = LOGS / "cli-stderr.log"
+PREFERRED_PORT = 18765
+MAX_UPLOAD = 50 * 1024 * 1024
+CONTEXT_NUDGE_TOKENS = 120_000
+# 上下文大小（像 Cursor 那样可以切换）：到这么大就自动压缩。Opus / Sonnet / Fable 都原生支持 100 万、不加价；
+# Haiku 超过 10 万整次请求按 5 倍价
+CONTEXT_SIZES = (100_000, 200_000, 400_000, 1_000_000)
+# 闲置压缩：主对话的缓存保留 1 小时，从最后一次请求算起。50 分钟没动静就压缩（留出压缩本身要的时间）；
+# 过了 58 分钟还没压（比如电脑睡着了）就不压了：缓存多半已经过期，这时压缩要按全价重读，划不来
+IDLE_COMPACT_AFTER = 50 * 60
+IDLE_COMPACT_LATEST = 58 * 60
+PREFIX_TOKENS = 13_000
+APPROVAL_IDX = 4                    # wanted_params() 里审批模式的位置（只切换审批模式时只改这一项）              # 系统提示 + 工具说明（实测约 1.3 万，各个对话共用，压缩不掉）
+HIDDEN_TAG = "__hidden"
+RESTART = threading.Event()            # 换了工作文件夹：当前进程退出，新进程用新文件夹接着服务
+WS_NAME = WORKSPACE.name if CUSTOM_WS else "workspace（默认）"
+# 压缩时的总结要求（借鉴 OpenAI Agents SDK / Codex 的结构化总结）
+COMPACT_INSTRUCTIONS = ("用中文按这几部分总结：用户的目标；用户的要求和偏好；已经做出的决定；相关文件路径；"
+                        "已完成 / 还没完成的事。有矛盾时以最新的为准，被推翻的旧结论标“已作废”，"
+                        "没核实过的标“未核实”。")
+TITLE_PROMPT = "给下面这条请求起一个简短的中文标题（不超过 12 个字），只输出标题本身，不要引号和句号：\n\n"
+
+MODELS = [
+    {"id": "claude-fable-5-2", "name": "Fable 5.2", "note": "最强，Opus 的两倍价，留给最难的活", "price": "$8 / $40"},
+    {"id": "claude-opus-5-5", "name": "Opus 5.5", "note": "日常最聪明（推荐）", "price": "$4 / $20"},
+    {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "note": "均衡，约一半价格", "price": "$2 / $10"},
+    {"id": "claude-haiku-5-5", "name": "Haiku 5.5", "note": "最快最省", "price": "$0.10 / $0.50"},
+]
+MODEL_IDS = {m["id"] for m in MODELS}
+MODEL_NAME = {m["id"]: m["name"] for m in MODELS}
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+def _highlight(code: str, lang: str, attrs) -> str:
+    """代码块语法高亮（Pygments）。认不出语言就返回空字符串，按普通文本显示。"""
+    if not lang:
+        return ""
+    try:
+        from pygments import highlight
+        from pygments.formatters import HtmlFormatter
+        from pygments.lexers import get_lexer_by_name
+        return highlight(code, get_lexer_by_name(lang), HtmlFormatter(nowrap=True))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+MD = MarkdownIt("commonmark", {"html": False, "breaks": True, "highlight": _highlight}).enable(
+    ["table", "strikethrough"])
+SHORTCUTS_FILE = CLAUDE_HOME / "shortcuts.json"
+
+# ---- /goal：给一个目标，Agent 一直干到验收通过（借鉴 Claude Code 的 /goal，用 SDK 的 Stop 钩子实现）
+GOAL_MAX_ROUNDS = 10
+GOAL_PROMPT = """目标：{goal}
+
+请自主工作，直到这个目标完全达成：
+1. 先用任务清单工具（TaskCreate）把计划列成几步，做的过程中用 TaskUpdate 及时更新每一步的状态；
+2. 一步一步做，遇到问题自己想办法解决；
+3. 做完后自己验证（运行、打开、读回文件、检查输出）；
+4. 最后汇报：做了什么、交付物在哪里、怎么验证的。
+除非缺少只有我能提供的信息，否则不要停下来问我。"""
+# Claude 程序“智能判断”拦截时给的规则名 → 大白话（只翻常见的，其余照原文显示）；hard_deny 的规则用户也不能放行
+BLOCK_REASONS_CN = {
+    "destructive or unwanted actions": "可能有破坏性，或者不是你想要的",
+    "irreversible local destruction": "可能删掉或覆盖你原有的文件",
+    "unverifiable deletion target": "要删的东西范围不够明确",
+    "irreversible deletion (general)": "删掉后可能找不回来",
+    "git destructive": "可能破坏 git 历史",
+    "code from external": "要运行从网上拿来的代码",
+    "credential leakage": "可能泄露密码或密钥",
+    "credential exploration": "在翻找密码或密钥",
+    "self-modification": "在改它自己的设置或权限",
+    "security weaken": "会降低安全设置",
+    "external system writes": "要改动外部系统",
+    "real-world transactions": "涉及真实的付款或交易",
+    "data exfiltration": "可能把你的数据发到外面",
+}
+# 这些规则拦下的不给“一键放行”按钮：密钥、给自己加权限、绕过安全检查。确实需要的话，自己看清楚后在输入框里说明
+HARD_BLOCKS = {"data exfiltration", "credential leakage", "credential materialization", "credential exploration",
+               "self-modification", "auto-mode bypass", "security weaken", "safety bypass flag", "exfil scouting"}
+BLOCKED_LOG = LOGS / "blocked.log"
+# 长任务里连着调了这么多次工具还没跟用户说话，就提醒它说说进展（每轮最多几次）
+PROGRESS_NUDGE_AFTER, PROGRESS_NUDGE_MAX = 5, 3
+PROGRESS_NUDGE = "用户有一阵子没看到你的进展了。用一两句简体中文告诉用户你正在做什么、做到哪一步了，然后接着做。"
+# 回答不是正常说完的（ResultMessage.stop_reason）：告诉用户发生了什么、怎么办
+STOP_NOTICES = {
+    "refusal": "这次回答被 Claude 的安全机制中途停下了（refusal）。如果你的请求本身是正常的，多半是误判："
+               "换个说法、说明一下用途再试，或者换成 Sonnet 试试。",
+    "max_tokens": "这次回答太长，写到上限被截断了。回复“继续”就能让它接着写。",
+    "model_context_window_exceeded": "对话太长，上下文装满了，回答没写完。先发 /compact 压缩一下，或者交接后开新对话再继续。",
+}
+GOAL_JUDGE_SCHEMA = {
+    "type": "object",
+    # 先写理由、再下结论：结构化输出按这个顺序生成，结论放前面等于没想就判
+    "properties": {
+        "reason": {"type": "string"},
+        "status": {"type": "string", "enum": ["done", "continue", "needs_user"]},
+        "next": {"type": "string"},
+    },
+    "required": ["reason", "status", "next"],
+    "additionalProperties": False,
+}
+GOAL_JUDGE_SYSTEM = """你是严格但务实的验收员。你会拿到：用户的目标、AI 助手最后的汇报、它最近做过的步骤，
+以及程序自动查到的、目标期间新建或改动的文件清单（这份清单是真实的，可以直接当证据）。
+判断目标是否已经真正完成。规则：
+- 要有和目标相符的证据。要运行程序、修 bug、做测试的目标，要有运行或检查的结果；要写文件、报告、做分析的目标，
+  交付文件出现在文件清单里、汇报说清了结论和出处（文件、行号、链接），就算有证据，不必再读回文件。
+- 只是嘴上说“做完了”、拿不出上面任何一种证据，算没完成。
+- 助手如实说明的局限（比如“没有运行游戏”“这几条待实测”）不算没完成，除非目标本身要求运行或测试。
+- 助手明确说缺少只有用户能提供的信息（账号、选择、文件等）并向用户提了问题，算 needs_user。
+- 不要提出目标里没有的新要求，不要追求完美。
+输出一个 JSON 对象：reason 是一两句中文判断依据（先写），status 是 "done"、"continue" 或 "needs_user"，
+next 是没完成时下一步具体该做什么（一句话；完成了就留空）。"""
+REWRITE_SYSTEM = """你是提示词优化助手。用户要把一段请求发给一个 AI 助手，这个助手能读写电脑上 workspace 文件夹里的文件、
+运行命令、上网查资料、写代码。请把请求改写得更清楚、更容易一次做对。
+规则：
+- 用和原文相同的语言。
+- 绝不添加用户没说过的事实、数字、要求或偏好；拿不准的地方用【待确认：……】标出来，最多 2 处。
+- 删掉客套话和重复，但保留所有具体信息：文件名、路径、数字、链接、格式、语气要求。
+- 简单的请求改完仍然只有一两句，不要硬套模板。
+- 只有复杂的请求才分成几行：目标 / 已知信息 / 具体要求 / 交付形式（文件放 output 文件夹）/ 怎样算完成。
+- 只输出改写后的请求本身，不要任何解释或前后缀。"""
+DEFAULT_SHORTCUTS = [
+    {"name": "总结", "text": "用 5 条要点总结下面的内容，最后一句话给出结论：\n"},
+    {"name": "翻译成中文", "text": "把下面的内容翻译成自然流畅的简体中文，保留原有格式：\n"},
+    {"name": "翻译成英文", "text": "Translate the following into natural, fluent English and keep the formatting:\n"},
+    {"name": "润色", "text": "帮我润色下面这段文字：更通顺、更专业，但不要改变原意。先给改好的版本，再列出主要改动：\n"},
+    {"name": "做成表格", "text": "把下面的信息整理成一张清晰的表格（Markdown），再存成 Excel 放进 output：\n"},
+    {"name": "解释给新手", "text": "用大白话给完全不懂的人解释下面这个东西，举一个生活中的例子：\n"},
+    {"name": "检查错别字", "text": "检查下面文字里的错别字、病句和标点问题，逐条列出原文和修改建议：\n"},
+    {"name": "写邮件", "text": "帮我写一封邮件。收件人：\n目的：\n语气：礼貌正式\n要点：\n"},
+]
+
+def load_token() -> str:
+    """接口口令。保存在本机，这样后台重启后，已经开着的窗口能自动重新连上。"""
+    f = CLAUDE_HOME / "gui-token"
+    try:
+        t = f.read_text(encoding="utf-8").strip()
+        if len(t) >= 20:
+            return t
+    except OSError:
+        pass
+    t = secrets.token_urlsafe(24)
+    f.write_text(t, encoding="utf-8")
+    return t
+
+
+TOKEN = load_token()
+PORT = 0
+STARTED = str(int(time.time()))
+
+
+def log(msg: str) -> None:
+    try:
+        with GUI_LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg.rstrip()}\n")
+    except OSError:
+        pass
+
+
+def log_stderr(line: str) -> None:
+    try:
+        with STDERR_LOG.open("a", encoding="utf-8") as f:
+            f.write(line.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def render_md(text: str) -> str:
+    return MD.render(text or "")
+
+
+_cycle_cache: dict = {"t": 0.0, "v": None}
+
+
+def cycle_info() -> dict:
+    """本账单周期的花费（缓存 3 秒：页面状态更新很频繁，不用每次都重读整个账本）。"""
+    if _cycle_cache["v"] is not None and time.time() - _cycle_cache["t"] < 3:
+        return _cycle_cache["v"]
+    _cycle_cache.update(t=time.time(), v=_cycle_info())
+    return _cycle_cache["v"]
+
+
+def _cycle_info() -> dict:
+    return {
+        "spent": round(ledger.spent_this_cycle(), 4),
+        "today": round(ledger.spent_today(), 4),
+        "credit": ledger.monthly_credit(),
+        "start": ledger.cycle_start().isoformat(),
+        "key_expires": os.environ.get("KEY_EXPIRES", "").strip(),
+    }
+
+
+def explain_result(msg: ResultMessage, budget: float, cap_hit: tuple | None = None) -> tuple[str, str | None]:
+    """把出错的结果翻译成大白话。返回（说明，建议的按钮）。
+    cap_hit：花费到上限停下时，是每月 / 每日上限到了（ledger.spend_cap_hit），不是这个对话的上限。"""
+    text = " ".join(msg.errors or []) + " " + (msg.result or "")
+    if msg.subtype == "error_max_budget_usd":
+        if cap_hit:
+            return (f"{cap_hit[1]}，自动停下了。" + ("可以在设置里调高每月上限，或者等下个月额度到账。" if cap_hit[0] == "month"
+                                                 else "明天会自动恢复；着急的话在设置里调高每日上限。")), "settings"
+        return f"这个对话已经花到上限 ${budget:g}，自动停下了。点“新对话”继续，或者在设置里调高上限。", "new"
+    known = api_error_help(text, msg.api_error_status)
+    if known:
+        return known
+    return f"出错了：{short(text, 300) or msg.subtype}（详细记录在 logs 文件夹）", None
+
+
+def explain_exception(e: Exception) -> str:
+    if isinstance(e, CLINotFoundError):
+        return "找不到 Claude 程序。请双击 setup.bat 重新安装。"
+    if isinstance(e, ProcessError):
+        return f"Agent 进程出错：{short(e, 200)}。可以先双击 check.bat 检查环境。"
+    low = str(e).lower()
+    if "not logged in" in low or "/login" in low:
+        return "还没有可用的 API key。点左下角“设置”，粘贴你的 key。"
+    known = api_error_help(str(e))     # Claude 程序启动失败、结果出错时带出来的 API 错误：同样翻译成大白话
+    if known:
+        return known[0]
+    return f"出错了：{short(e, 300)}"
+
+
+TASK_CREATED = re.compile(r"Task #(\w+) created")
+
+
+def price_for(model: str | None, prompt_tokens: int = 0):
+    """模型的每百万 token 价格（输入, 输出, 缓存读）；Haiku 的长输入按高一档算。"""
+    return model_price(model, prompt_tokens)
+
+
+def short_mid(v, n: int) -> str:
+    """太长的从中间省略，开头和结尾都留着（排队的几个目标开头常常一模一样，区别在后面）。"""
+    s = " ".join(str(v).split())
+    if len(s) <= n:
+        return s
+    head = n * 11 // 20
+    return s[:head] + "…" + s[-(n - head - 1):]
+
+
+def req_parts(r: dict) -> dict:
+    """一次模型请求各类 token 花的钱（美元）。缓存写有“保留 1 小时 / 5 分钟”的细分时按真实档位算（2 倍 / 1.25 倍），
+    没有细分时按设置估（主对话 1 小时、帮手 5 分钟）。"""
+    p = r.get("p")
+    if not p:
+        return {"in": 0.0, "cw": 0.0, "cr": 0.0, "out": 0.0}
+    if r.get("w1h") is not None or r.get("w5m") is not None:
+        cw = (int(r.get("w1h") or 0) * 2.0 + int(r.get("w5m") or 0) * 1.25) * p[0]
+    else:
+        cw = r.get("cw", 0) * p[0] * (cache_write_mult() if r.get("who") == "main" else 1.25)
+    return {"in": r.get("in", 0) * p[0] / 1e6, "cw": cw / 1e6, "cr": r.get("cr", 0) * p[2] / 1e6,
+            "out": r.get("out", 0) * p[1] / 1e6}
+
+
+def req_cost(r: dict) -> float:
+    return sum(req_parts(r).values())
+
+
+def unfinished_cost(reqs: list[dict]) -> float:
+    """中途停止时没跑完的请求花了多少。Claude 程序自己的累计花费不算这些请求（实测），可 API 照样收已经处理的部分：
+    输入和缓存按请求开始时报告的算（准确），输出按已经流出来的字数估（约 3 个字符一个 token）。"""
+    total = 0.0
+    for r in reqs:
+        # 跑完的请求会报告停下的原因（stop_reason）。被打断的没有——它也会收到“消息结束”，所以不能看那个（实测）
+        if r.get("stop") or not r.get("p"):
+            continue
+        total += req_cost({**r, "out": max(int(r.get("out", 0)), int(r.get("chars", 0)) // 3)})
+    return total
+
+
+def req_report(reqs: list[dict], keep: int = 80) -> dict:
+    """一轮里所有模型请求的明细和汇总（给“请求明细”面板）：每次请求一行，加上按 token 类型的花费、缓存省了多少。"""
+    rows, parts, saved = [], {"in": 0.0, "cw": 0.0, "cr": 0.0, "out": 0.0}, 0.0
+    for r in reqs:
+        pr = req_parts(r)
+        for k in parts:
+            parts[k] += pr[k]
+        if r.get("p"):
+            saved += r.get("cr", 0) * (r["p"][0] - r["p"][2]) / 1e6     # 缓存读如果按正常输入价要多花的
+        ttft = r["first"] - r["t0"] if r.get("first") else None
+        gen = r["t1"] - r["first"] if r.get("t1") and r.get("first") and r["t1"] > r["first"] else None
+        total_in = r.get("in", 0) + r.get("cr", 0) + r.get("cw", 0)
+        rows.append({"model": r.get("model"), "who": r.get("who"), "in": r.get("in", 0), "cr": r.get("cr", 0),
+                     "cw": r.get("cw", 0), "w1h": r.get("w1h"), "out": r.get("out", 0), "cost": round(sum(pr.values()), 8),
+                     "hit": round(r.get("cr", 0) / total_in, 3) if total_in else None,
+                     "ttft": round(ttft, 2) if ttft is not None else None,
+                     "tps": round(r.get("out", 0) / gen, 1) if gen else None, "stop": r.get("stop")})
+    return {"rows": rows[-keep:], "count": len(rows), "parts": {k: round(v, 8) for k, v in parts.items()},
+            "saved": round(saved, 8)}
+
+
+def queue_label(q: dict) -> str:
+    """排队那一栏显示的字（取消排队时也按它来对：前面那条刚发出去、位置变了也不会删错）。"""
+    prefix = "/goal " if q.get("goal") else ""
+    return prefix + short_mid(q.get("display") or q.get("text") or "（文件）", 60 - len(prefix))
+
+
+def dropped_note(items: list[dict]) -> str:
+    """到了花费上限、排着的事不做了：写清楚是哪几件，第二天好重新发（以前只说“排队的 2 条”）。"""
+    if not items:
+        return ""
+    names = "；".join(queue_label(q) for q in items[:5]) + (f"……共 {len(items)} 件" if len(items) > 5 else "")
+    return f"排队的 {len(items)} 件事先不做了：{names}。之后可以重新发。"
+
+
+GOAL_STATUS_CN = {"done": "完成", "budget": "花到上限停下", "stalled": "卡住停下", "stopped": "停下了", "waiting": "在等你回答",
+                  "active": "没做完"}
+
+
+def usd(v: float) -> str:
+    """金额：不到 1 美分的也显示出来（以前一律两位小数，便宜的目标都显示成 $0.00）。"""
+    v = float(v or 0)
+    return f"${v:.2f}" if v >= 0.1 or v == 0 else f"${v:.3f}" if v >= 0.01 else f"${v:.4f}"
+
+
+def queue_summary(recs: list[dict]) -> str:
+    """一串排队的目标都处理完了：每个的结果和花费，写成一条提示。"""
+    done = sum(r.get("status") == "done" for r in recs)
+    total = sum(r.get("cost") or 0 for r in recs)
+    items = "；".join(f"{i}. {short_mid(r.get('text') or '', 36)}：{GOAL_STATUS_CN.get(r.get('status'), '没开始')}"
+                     f"（约 {usd(r.get('cost') or 0)}）" for i, r in enumerate(recs, 1))
+    return (f"排队的 {len(recs)} 个目标处理完了：{done} 个完成，一共约 {usd(total)}。{items}。"
+            "每个目标都在左边历史列表里各自的对话中。")
+
+
+def similar(a: str, b: str) -> bool:
+    return bool(a and b) and difflib.SequenceMatcher(None, a, b).ratio() > 0.6
+
+
+def result_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(x.get("text", "")) for x in content if isinstance(x, dict))
+    return ""
+
+
+def plan_on_create(plan: dict, pending: dict, tool_id: str, content) -> None:
+    """任务清单：TaskCreate 的结果里有编号（Task #3 created…），记下这一项。"""
+    info = pending.pop(tool_id, None)
+    m = TASK_CREATED.search(result_text(content))
+    if info and m:
+        plan[m.group(1)] = {"id": m.group(1), "subject": info["subject"], "active": info["active"], "status": "pending"}
+
+
+def plan_on_update(plan: dict, inp: dict) -> None:
+    tid = str(inp.get("taskId") or inp.get("id") or "")
+    if tid in plan:
+        if inp.get("status") in ("pending", "in_progress", "completed"):
+            plan[tid]["status"] = inp["status"]
+        elif inp.get("status") == "deleted":
+            plan.pop(tid)
+            return
+        if inp.get("subject"):
+            plan[tid]["subject"] = inp["subject"]
+        if inp.get("activeForm"):
+            plan[tid]["active"] = inp["activeForm"]
+
+
+def clean_user_text(text: str) -> str:
+    t = (text or "").strip()
+    if t.startswith("<") or t.startswith("[Request interrupted") or t.startswith("Caveat:"):
+        return ""
+    return t
+
+
+# ---------------------------------------------------------------------------
+# 对话：整个程序同一时间只跑一个对话，所有打开的窗口看到的是同一份内容
+# ---------------------------------------------------------------------------
+
+class Runner:
+    def __init__(self) -> None:
+        self.s = load_settings()
+        self.model = self.s["main_model"]
+        self.effort = self.s["main_effort"]
+        self.clients: set[web.WebSocketResponse] = set()
+        self.client: ClaudeSDKClient | None = None
+        self.busy = False
+        self.task: asyncio.Task | None = None
+        self.queue: list[dict] = []       # Agent 忙的时候你发的消息，排队等着
+        self.connect_lock = asyncio.Lock()
+        self.client_params: tuple | None = None   # 当前 Agent 进程是用什么设置启动的
+        self._tasks: set[asyncio.Task] = set()
+        self.shot_cancel = False
+        self.model_before_goal: str | None = None   # 目标按设置换了模型：做完换回这个
+        self.queue_run: list[dict] | None = None    # 一串排队目标的结果（全部处理完时贴汇总）
+        self.user_stopped = False                   # 这一轮是你点了停止（目标花到预算自己停的不算）
+        self.reset_state()
+
+    def goal_record(self) -> dict:
+        """一串排队的目标里，刚结束的这个：目标、结果、这个对话花了多少。"""
+        g = self.goal or {}
+        return {"text": g.get("text", ""), "status": g.get("status", ""), "cost": round(self.cost_offset + self.cost_seen, 5)}
+
+    def reset_state(self, session_id: str | None = None, keep_queue: bool = False) -> None:
+        """keep_queue：排队的目标接着在新对话里做时，队列和做完的记录留着；你自己换对话时都清掉。"""
+        if not keep_queue:
+            self.queue.clear()          # 换对话时不带上一段对话里排队的消息
+            self.queue_run = None
+        self.session_id = session_id
+        self.title = ""
+        self.items: list[dict] = []
+        self.cost_seen = 0.0           # 当前 Agent 进程报告的累计花费
+        self.cost_offset = 0.0         # 之前进程（换思考强度、断线重连）已经花掉的
+        self.model_prev: dict = {}      # SDK 报告的按模型累计用量（用来算每轮增量）
+        self.turn = 0
+        self.nudged = False
+        self.pending: dict[str, tuple[asyncio.Future, int]] = {}
+        self.tool_idx: dict[str, int] = {}
+        self.stream_q: list[int] = []
+        self.context_tokens = 0
+        self.interrupted = False
+        self.result_seen = False
+        self.result_ok = False
+        self.first_display = ""
+        self.pending_title: str | None = None
+        self.resumed = session_id is not None
+        self.think_idx: int | None = None
+        self.live_cost = 0.0                  # 本轮实时估算的花费（从流式数据算）
+        self.live_streams: dict[str, dict] = {}
+        self.live_reqs: list[dict] = []       # 本轮每一次模型请求的明细（主模型和帮手的都算）
+        self.retry_idx: int | None = None     # 本轮“服务器繁忙，正在重试”那条提示
+        self.switching = False                # 正在换对话（新对话 / 打开历史）
+        # 闲置压缩用：上一轮结束的时间、上一轮最后一次主对话请求的真实上下文大小（按账单算的，比估算准）
+        self.last_active = 0.0
+        self.last_ctx = 0
+        self.idle_armed = False               # 上一轮是正常的一轮（不是压缩），可以在闲置时压缩一次
+        self.idle_run: dict | None = None     # 正在做的闲置压缩（压缩前多大、用的模型）
+        self.compact_post: int | None = None  # 最近一次压缩后剩多少 token
+        self.turn_kind = "normal"
+        self.last_turn_cost = 0.0
+        # 主对话缓存只保留 5 分钟：只用于“后面还排着目标”的目标。它做完会马上换到新对话做下一个，
+        # 这个对话的缓存反正用不上了，写缓存按 1.25 倍而不是 2 倍收（实测昨天的自动任务能省约 18%）
+        self.short_cache = False
+        self.silent_tools = 0                 # 上次跟用户说话以来，主 agent 调了几次工具
+        self.nudges = 0                       # 本轮已经提醒它说进展几次了
+        self.turn_started = 0.0
+        self.last_live_emit = 0.0
+        self.goal: dict | None = None         # /goal 的目标和进度
+        self.plan: dict[str, dict] = {}       # Agent 的任务清单（计划）
+        self.planning = False                 # /plan：先出方案，批准后才动手
+        self.task_pending: dict[str, dict] = {}
+        self.last_turn: tuple | None = None   # 用于“重试”
+
+    # ---- 推送给页面 ----
+    async def emit(self, payload: dict, only: web.WebSocketResponse | None = None) -> None:
+        data = json.dumps(payload, ensure_ascii=False)
+        for ws in ([only] if only else list(self.clients)):
+            try:
+                await ws.send_str(data)
+            except Exception:
+                self.clients.discard(ws)
+
+    async def add(self, item: dict) -> int:
+        self.items.append(item)
+        idx = len(self.items) - 1
+        await self.emit({"op": "add", "idx": idx, "item": item})
+        return idx
+
+    async def update(self, idx: int, **patch) -> None:
+        self.items[idx].update(patch)
+        await self.emit({"op": "update", "idx": idx, "patch": patch})
+
+    async def notice(self, level: str, text: str, action: str | None = None) -> None:
+        await self.add({"kind": "notice", "level": level, "text": text, "action": action})
+
+    async def toast(self, ws, text: str, level: str = "info") -> None:
+        await self.emit({"op": "toast", "text": text, "level": level}, only=ws)
+
+    def meta(self) -> dict:
+        return {
+            "session_id": self.session_id, "title": self.title, "busy": self.busy, "model": self.model,
+            "context_tokens": self.context_tokens, "compact_at": self.s["compact_at"],
+            "nudge_at": CONTEXT_NUDGE_TOKENS, "session_cost": round(self.cost_offset + self.cost_seen, 4),
+            "effort": self.effort, "version": STARTED, "cache_write_mult": cache_write_mult(),
+            "budget": self.s["budget"], "cycle": {**cycle_info(), "daily_cap": self.s.get("daily_cap") or 0},
+            "has_key": bool(self.s["api_key"]),
+            "approval_mode": self.s["approval_mode"],
+            "workspace": {"name": WS_NAME, "path": str(WORKSPACE), "custom": CUSTOM_WS, "snap": snapshots.available()},
+            "queue": [queue_label(q) for q in self.queue], "can_retry": bool(self.last_turn),
+            "goal": self.goal, "plan": list(self.plan.values()), "planning": self.planning,
+            "turn_started": self.turn_started if self.busy else 0, "live_cost": round(self.live_cost, 5),
+            "context_sizes": list(CONTEXT_SIZES), "idle_compact": self.s.get("idle_compact", True),
+            "idle_possible": bool(self.s.get("cache_1h", True)), "idle_min": self.s.get("idle_compact_min", 50000),
+            "idle_at": (self.last_active + IDLE_COMPACT_AFTER) * 1000 if self.idle_candidate() else 0,
+            "last_ctx": self.last_ctx,
+        }
+
+    async def emit_meta(self) -> None:
+        await self.emit({"op": "meta", "meta": self.meta()})
+
+    def snapshot(self) -> dict:
+        return {"op": "reset", "items": self.items, "meta": self.meta()}
+
+    def bg(self, coro) -> asyncio.Task:
+        """启动后台小任务，并留住引用（否则可能被回收）。"""
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def wanted_params(self) -> tuple:
+        # 花费上限和日期也算在内：Claude 程序的上限是连接时按“还剩多少”定的，
+        # 改了上限、或者过了午夜（每日额度重新算），下一句话就重新连接、拿新的额度（接着同一个对话）
+        # key 只放摘要：这组参数万一被打印、记进日志，也不会露出 key 本身
+        key_id = hashlib.sha256(self.s["api_key"].encode("utf-8")).hexdigest()[:16] if self.s["api_key"] else ""
+        # 上下文大小也在内：切换后下一句话按新的上限重新连接（接着同一个对话，缓存不受影响）
+        return (self.model, self.effort, self.planning, key_id, self.s["approval_mode"],
+                self.s["browser"], self.s.get("docs_mcp"), self.s["budget"], self.s["monthly_cap"],
+                self.s.get("daily_cap"), dt.date.today().isoformat(), self.s["compact_at"], self.short_cache)
+
+    def params_with_approval(self) -> tuple | None:
+        """Claude 程序那边只是切换了审批模式：连接参数里只更新这一项。以前整组换成“想要的”，
+        别的还没生效的改动（上下文大小、花费上限、过了午夜的每日额度……）就被当成已经生效，不再重新连接了。"""
+        if self.client_params is None:
+            return None
+        p = list(self.client_params)
+        p[APPROVAL_IDX] = self.s["approval_mode"]
+        return tuple(p)
+
+    # ---- Agent 进程 ----
+    async def ensure_client(self) -> None:
+        async with self.connect_lock:
+            # 预先启动期间你换了模型、思考强度、key 或方案模式：用新设置重新连接（接着同一个对话）
+            if self.client and self.client_params != self.wanted_params():
+                await self._close()
+            if not self.client:
+                await self._connect()
+
+    async def warm(self) -> None:
+        """你开始打字时，提前把 Agent 程序启动好，第一句回得更快（启动不花钱）。"""
+        if self.client or self.busy or not self.s["api_key"] or self.connect_lock.locked():
+            return
+        try:
+            await self.ensure_client()
+        except Exception as e:  # noqa: BLE001
+            log(f"warm: {e!r}")
+
+    async def _connect(self) -> None:
+        params = self.wanted_params()
+        s = dict(self.s, cache_1h=False) if self.short_cache else self.s
+        opts = build_options(s, can_use_tool=self.can_use_tool, resume=self.session_id, stderr=log_stderr)
+        # 单个对话的花费上限按整个对话算：重新连接时只给剩下的额度；也不超过这个月、今天剩下的额度
+        # （一个 /goal 会在一轮里接着干好几次，中间不经过“发消息前检查”，这里兜底）
+        opts = dataclasses.replace(opts, max_budget_usd=await asyncio.to_thread(self.cli_budget_left))
+        fallback = None if opts.fallback_model == self.model else opts.fallback_model
+        hooks = dict(opts.hooks or {})
+        # 验收（Haiku 最多 40 秒，加上重试和查文件）可能超过默认的 60 秒：超时的话 Claude 程序会直接停，验收结果作废
+        hooks["Stop"] = [HookMatcher(matcher=None, hooks=[self.on_stop], timeout=180)]
+        hooks["PostToolUse"] = [HookMatcher(matcher=None, hooks=[self.on_post_tool])]
+        if self.planning:
+            opts = dataclasses.replace(opts, permission_mode="plan")
+        opts = dataclasses.replace(opts, model=self.model, fallback_model=fallback, effort=self.effort,
+                                   include_partial_messages=True, hooks=hooks)
+        client = ClaudeSDKClient(options=opts)
+        await client.connect()
+        self.client = client
+        self.client_params = params
+        # 接着旧对话时，新进程会从对话记录里恢复这个对话的累计花费，报告的累计数从那里接着加（实测）：
+        # 以它为起点算每轮增量，不然之前的花费会再记一遍。没有恢复（新对话、或者以后版本不恢复）时，
+        # 新进程从 0 开始，on_result 里“累计数变小就当成从 0 开始”的规则照样算对
+        old_total = self.cost_offset + self.cost_seen
+        self.model_prev = {}
+        base = await asyncio.to_thread(ledger.restored_cost, self.session_id) if self.session_id else None
+        if base:
+            self.cost_seen = base[0]
+            self.cost_offset = max(0.0, old_total - base[0])     # 记录里没有的（比如强制停止时按估算补记的）
+            ledger.model_deltas(self.model_prev, base[1])
+        else:
+            self.cost_offset = old_total
+            self.cost_seen = 0.0
+
+    def cli_budget_left(self) -> float:
+        """交给 Claude 程序的花费上限：这个对话、这个月、今天剩下的额度里最少的那个（它自己会在到点时停下）。"""
+        left = [self.s["budget"] - (self.cost_offset + self.cost_seen),
+                self.s["monthly_cap"] - ledger.spent_this_cycle()]
+        if self.s.get("daily_cap"):
+            left.append(self.s["daily_cap"] - ledger.spent_today())
+        return max(0.05, min(left))
+
+    async def close_client(self) -> None:
+        async with self.connect_lock:      # 等正在进行的预先启动结束，再关掉
+            await self._close()
+
+    async def _close(self) -> None:
+        client, self.client = self.client, None
+        self.client_params = None
+        if client:
+            try:
+                await asyncio.wait_for(client.disconnect(), 15)
+            except Exception as e:  # noqa: BLE001
+                log(f"disconnect: {e!r}")
+
+    # ---- 页面发来的操作 ----
+    # 换对话的过程中要等好几步（关掉旧的 Claude 程序、读历史）：这段时间标记“正在切换”，
+    # 另一个窗口这时发来的消息不会开始新任务（以前会开始，然后被这边的“清空”抹掉）
+    def forget_goal_model(self) -> None:
+        """你自己换了对话：目标临时换的模型不再带过去，换回原来的（以前新对话还停在目标用的模型上）。"""
+        if self.model_before_goal:
+            self.model, self.model_before_goal = self.model_before_goal, None
+
+    async def new_chat(self, keep_queue: bool = False) -> None:
+        self.switching = True
+        try:
+            await self.close_client()
+            if not keep_queue:
+                self.forget_goal_model()
+            self.reset_state(keep_queue=keep_queue)
+            await self.emit(self.snapshot())
+        finally:
+            self.switching = False
+
+    async def open_session(self, sid: str) -> None:
+        self.switching = True
+        try:
+            await self.close_client()
+            self.forget_goal_model()
+            self.reset_state(sid)
+            self.items, self.plan = await asyncio.to_thread(history_items, sid)
+            info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
+            if info:
+                self.title = session_title(info)
+            self.cost_offset = await asyncio.to_thread(ledger.session_cost, sid)   # 这个对话之前已经花的
+            await self.emit(self.snapshot())
+        finally:
+            self.switching = False
+
+    def start_job(self, coro) -> None:
+        self.busy = True
+        self.task = asyncio.create_task(self._job(coro))
+
+    async def _job(self, coro) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            await self.notice("error", "Agent 程序没有响应，已经强制停下。下一句话会重新连接（对话内容还在）。")
+        except Exception as e:  # noqa: BLE001
+            log(traceback.format_exc())
+            await self.notice("error", explain_exception(e))
+        finally:
+            self.task = None
+            try:
+                await self.after_job()
+            except Exception:  # noqa: BLE001
+                # 收尾本身出了错：至少别让“正在干活”一直卡着（以前卡住以后，发什么都只是排队）
+                log(traceback.format_exc())
+                self.busy = False
+                try:
+                    await self.emit_meta()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def after_job(self) -> None:
+        """一轮结束后的收尾：补记账、目标收尾、换回模型、接着做排队的下一件事。"""
+        if not getattr(self, "result_seen", True) and self.live_cost > 0.0001:
+            # 这一轮没等到结算就断了（强制停止、Claude 程序崩溃）：按实时估算记账，月度上限和对话上限都不会漏算
+            est = round(self.live_cost, 6)
+            self.cost_offset += est
+            await asyncio.to_thread(ledger.record, "gui", self.session_id or "", est, {}, self.model or "")
+            self.live_cost = 0.0
+        g = self.goal
+        if g and g.get("status") == "active" and getattr(self, "goal_in_turn", False):
+            # 没走到结算就结束了（崩溃、强制停止、没设 key）：目标标成停下。
+            # 以前一直显示“进行中”，下一句普通的话也被当成目标来验收，模型也换不回来
+            g["status"], g["reason"] = "stopped", ("被停止了" if self.user_stopped else "出错停下了")
+        if self.user_stopped:
+            self.queue.clear()      # 你点了停止：排着的也不做了（目标花到自己的预算停下不算，后面排着的照常做）
+        self.note_activity()
+        run, self.idle_run = self.idle_run, None
+        if run is not None:
+            await self.idle_report(run)
+        await self.next_in_queue()
+        await self.emit_meta()
+        await self.emit({"op": "sessions_changed"})
+
+    # ---- 闲置压缩（对话放着快 1 小时、缓存快过期时，趁缓存还在先压缩）----
+    def note_activity(self) -> None:
+        """一轮结束：记下时间和这一轮最后一次主对话请求的真实上下文大小；正常的一轮之后才允许闲置时压缩一次。"""
+        self.last_active = time.time()
+        mains = [r for r in self.live_reqs if r.get("who") == "main"]
+        if mains:
+            r = mains[-1]        # 最后一次请求的输入 + 它的回答：下次要重读 / 重写的就是这些
+            self.last_ctx = int(r.get("in", 0) + r.get("cr", 0) + r.get("cw", 0) + r.get("out", 0))
+        if self.turn_kind == "compact":
+            self.last_ctx = (self.compact_post or 0) + PREFIX_TOKENS if self.result_ok else self.last_ctx
+        self.idle_armed = self.turn_kind == "normal" and self.result_ok and bool(self.session_id)
+        self.cache_key = (self.model, self.effort)        # 缓存是用这个模型和思考强度建的
+
+    def idle_candidate(self) -> bool:
+        """不看时间的条件都满足：开着闲置压缩、缓存是 1 小时的、上一轮正常结束、对话内容够长、空闲、没有排队和进行中的目标。"""
+        g = self.goal or {}
+        return bool(self.s.get("idle_compact", True) and self.s.get("cache_1h", True) and not self.short_cache
+                    and self.idle_armed
+                    and not self.busy and not self.queue and not self.switching and self.session_id and self.last_active
+                    and g.get("status") not in ("active", "waiting")
+                    # 之后换过模型或思考强度：缓存接不上，压缩要按全价重读，不划算
+                    and getattr(self, "cache_key", None) == (self.model, self.effort)
+                    and self.last_ctx - PREFIX_TOKENS >= self.s.get("idle_compact_min", 50000))
+
+    def idle_compact_due(self, now: float | None = None) -> bool:
+        if not self.idle_candidate():
+            return False
+        idle = (now or time.time()) - self.last_active
+        if idle >= IDLE_COMPACT_LATEST:       # 错过了（电脑睡着过）：缓存多半已过期，不压了
+            self.idle_armed = False
+            return False
+        return idle >= IDLE_COMPACT_AFTER
+
+    async def idle_tick(self) -> bool:
+        """后台每隔几秒问一次：到时间了就开始闲置压缩。返回是否开始了。"""
+        if not self.idle_compact_due():
+            return False
+        self.idle_armed = False
+        await self.emit_meta()                # 左上角“几点会自动压缩”的提示跟着消失
+        # 到了花费上限（这个月、今天、这个对话）：不为了省钱再花钱，也不在对话里留下“没发出去”之类的提示
+        if ledger.spend_cap_hit(self.s) or self.cost_offset + self.cost_seen >= self.s["budget"]:
+            return False
+        self.idle_run = {"pre": self.last_ctx, "model": self.model}
+        log(f"idle compact: {self.session_id} ctx {self.last_ctx}")
+        self.start_job(self._turn("/compact " + COMPACT_INSTRUCTIONS,
+                                  display="闲置压缩：快 1 小时没动了，趁缓存还在，先把前面的内容总结成要点"))
+        return True
+
+    async def idle_report(self, run: dict) -> None:
+        """闲置压缩做完：说清楚花了多少、回来时大约省多少；失败了也说一声。"""
+        if not self.result_ok or self.compact_post is None:
+            await self.notice("info", "闲置压缩没做成（对话内容没变）。回来接着聊时，第一句话会按 2 倍价把内容重新写进缓存，之后恢复正常。")
+            return
+        # 都按“对话内容”算（不含各对话共用、压缩不掉的系统提示和工具说明）：压缩前取账单上的真实大小
+        before = max(0, (run.get("pre_meta") or run["pre"]) - PREFIX_TOKENS)   # 前后都用 Claude 程序自己数的，口径一致
+        post = self.compact_post
+        p = price_for(run["model"], run["pre"])
+        saved = max(0, before - post) * p[0] * 2.0 / 1e6 if p else 0.0
+        cost = self.last_turn_cost
+        await self.notice("info", f"快 1 小时没动静，缓存快过期了，已自动压缩（对话内容 {before // 1000}K → {max(1, post // 1000)}K token，花了 ${cost:.3f}）。"
+                                  f"回来接着聊时，不用按 2 倍价把整段内容重新写进缓存，第一句话大约少花 ${saved:.2f}。"
+                                  "不想要的话，点右上角的“上下文”关掉闲置压缩。")
+
+    async def next_in_queue(self) -> None:
+        """换回模型，接着做排队的下一件事；没有就空闲下来。“停止目标”之后也调用（排着的目标可能在等它）。"""
+        waiting = bool(self.goal and self.goal.get("status") == "waiting")
+        if self.model_before_goal and not (self.goal and self.goal.get("status") in ("active", "waiting")):
+            prev, self.model_before_goal = self.model_before_goal, None
+            await self.set_model(prev)       # 目标结束了：换回原来的模型（等你回答问题时先不换）
+        # 目标在等你回答问题时，排着的下一个目标先不开始（不然问题没人答，就换到新对话去了）
+        nxt = self.queue.pop(0) if self.queue and not (waiting and self.queue[0].get("goal")) else None
+        chained = bool(nxt and nxt.get("goal"))
+        # 一串排队的目标：每做完一个记一笔（同一个目标只记一次），全部处理完在最后一个对话里贴一条汇总
+        if (chained or self.queue_run is not None) and self.goal and not waiting and not self.goal.get("recorded"):
+            self.goal["recorded"] = True
+            self.queue_run = (self.queue_run or []) + [self.goal_record()]
+        if chained:
+            await self.start_queued_goal(nxt["text"])
+        elif nxt:
+            await self.send(nxt["text"], nxt["files"], nxt.get("display"))     # 先接上下一件事，中间不出现空档
+        else:
+            self.busy = False
+        if self.queue_run and not chained and not self.queue:
+            await self.notice("info", queue_summary(self.queue_run))
+            self.queue_run = None
+
+    async def start_goal(self, text: str, short_cache: bool = False) -> None:
+        self.busy = True        # 先占住：下面要等一下，免得另一个窗口这时也开始一件事
+        self.short_cache = short_cache
+        try:
+            base = await asyncio.to_thread(snapshots.head)       # 验收时列出从这里以来改过的文件
+        except Exception:  # noqa: BLE001
+            base = ""
+        self.goal = {"text": text, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
+                     "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "", "base": base}
+        await self.use_goal_model()
+        await self.emit_meta()
+        if await self.cancelled_before_start("这个目标"):
+            return
+        self.start_job(self._turn(GOAL_PROMPT.format(goal=text), display=f"/goal {text}"))
+
+    async def cancelled_before_start(self, what: str) -> bool:
+        """开始前要准备几秒（存档、切换模式）：这期间你点了停止，就不开始了。
+        以前停止的标记会在这一轮开始时被清掉，照样开始。"""
+        if not self.user_stopped:
+            return False
+        if self.goal and self.goal.get("status") == "active":
+            self.goal["status"], self.goal["reason"] = "stopped", "被停止了，没有开始"
+        if self.planning:
+            await self.exit_plan()
+        await self.notice("info", f"已停止，{what}没有开始。")
+        await self.next_in_queue()            # 换回原来的模型；排着的你点停止时已经清掉了
+        await self.emit_meta()
+        return True
+
+    async def use_goal_model(self) -> None:
+        """设置里给目标单独选了模型（比如省钱用 Sonnet）：目标开始时换过去，做完由 _job 换回来。"""
+        gm = self.s.get("goal_model") or ""
+        if not gm or gm not in MODEL_IDS or gm == self.model:
+            return
+        if self.model_before_goal is None:
+            self.model_before_goal = self.model
+        await self.set_model(gm)
+        await self.notice("info", f"按设置，这个目标用 {MODEL_NAME[gm]} 来做；做完会换回 "
+                                  f"{MODEL_NAME.get(self.model_before_goal, self.model_before_goal)}。")
+
+    async def start_queued_goal(self, text: str) -> None:
+        """排队的目标：上一件事做完后，在新对话里开始。先看花费上限：到了就整队不做，提示留在当前对话里。"""
+        hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+        if hit:
+            dropped = [{"text": text, "goal": True}] + self.queue
+            self.queue.clear()
+            self.busy = False
+            await self.notice("error", f"{hit[1]}。{dropped_note(dropped)}"
+                              + ("可以在设置里调高每月上限。" if hit[0] == "month" else "每日上限明天会自动恢复，也可以在设置里调高。"),
+                              "settings")
+            if self.queue_run:
+                await self.notice("info", queue_summary(self.queue_run))
+                self.queue_run = None
+            return
+        # 换新对话但留着队列和记录（以前先复制再放回：换的这十几秒里别的窗口排进来的被吞掉、取消掉的又回来了）
+        await self.new_chat(keep_queue=True)
+        if self.user_stopped:              # 换对话的时候你点了停止：这个和后面排着的都不做了
+            self.queue.clear()
+            self.busy = False
+            await self.notice("info", f"已停止，排着的目标不再开始（{queue_label({'text': text, 'goal': True})} 也没开始）。")
+            if self.queue_run:
+                await self.notice("info", queue_summary(self.queue_run))
+                self.queue_run = None
+            return
+        more = bool(self.queue)
+        await self.notice("info", "上一件事做完了，按排队在新对话里开始下一个目标（上一个对话在左边的历史列表里）。"
+                          + ("后面还排着目标，这个目标的缓存只保留 5 分钟：做完马上换下一个，用不着保留 1 小时，写缓存便宜三分之一多。"
+                             if more else ""))
+        await self.start_goal(text, short_cache=more)
+
+    def normal_mode(self) -> str:
+        return permission_mode_for(self.s)
+
+    async def start_plan(self, text: str) -> None:
+        """先出方案：Agent 只读文件、想清楚步骤，交给你批准后才开始改文件和运行命令。"""
+        self.busy = True        # 先占住：下面要等 Claude 程序切换模式，免得另一个窗口这时也开始一件事
+        self.short_cache = False
+        self.planning = True
+        self.plan_task = text
+        if self.client:
+            try:
+                await asyncio.wait_for(self.client.set_permission_mode("plan"), 10)
+            except Exception:  # noqa: BLE001
+                await self.close_client()      # 切不过去就重新连接：下一句话会以方案模式启动
+        await self.emit_meta()
+        prompt = (f"{text}\n\n（先不要动手改任何东西：只读需要的文件、想清楚，然后给我一份简洁的中文方案："
+                  "要做哪几步、会产生或修改哪些文件、大概要多久、有什么风险。方案写好后提交给我批准。）")
+        if await self.cancelled_before_start("方案"):
+            return
+        self.start_job(self._turn(prompt, display=f"/plan {text}"))
+
+    async def exit_plan(self) -> None:
+        """退出方案模式：恢复正常（可以改文件、运行命令）。"""
+        if not self.planning:
+            return
+        self.planning = False
+        if self.client:
+            self.bg(self.apply_mode(self.normal_mode()))   # 后台切换，不堵网页的消息通道
+        await self.emit_meta()
+
+    async def resume_goal(self) -> None:
+        """目标停下后（预算用完、卡住、达到次数上限）再给一次机会：重新给一份预算和次数。"""
+        g = self.goal
+        if not g or g["status"] in ("active", "done"):
+            return
+        why = g.get("reason") or ""
+        g.update(status="active", rounds=0, stall=0, last_gap="", reason="")
+        g["budget"] = round(g.get("spent", 0) + self.s["goal_budget"], 4)
+        self.busy = True
+        self.short_cache = False            # 你亲手点的“继续目标”：人在，缓存照常保留 1 小时
+        await self.use_goal_model()
+        await self.emit_meta()
+        self.start_job(self._turn(f"继续完成这个目标：{g['text']}\n上次停下的原因：{why}。先确认还差什么，再接着做，做完自己验证。",
+                                  display="继续目标"))
+
+    async def stop_goal(self) -> None:
+        was_waiting = bool(self.goal and self.goal["status"] == "waiting")
+        if self.goal and self.goal["status"] in ("active", "waiting"):
+            self.goal["status"] = "stopped"
+            self.goal["reason"] = "你手动停止了目标模式"
+        if was_waiting and not self.busy and self.queue:
+            # 排着的目标原本在等这个目标的回答：现在不用等了，马上接着做（以前要等下一轮结束才动）
+            self.busy = True
+            await self.next_in_queue()
+            await self.emit_meta()
+
+    def judge_goal(self, goal: str, last: str, steps: list[str], files: list[str] | None = None) -> dict:
+        """用 Haiku 验收：目标真的完成了吗？files 是程序自己查到的、目标期间新建或改动的文件（真实存在）。"""
+        content = (f"用户的目标：\n{goal}\n\nAI 助手最后的汇报：\n{(last or '（没有文字汇报）')[-4000:]}\n\n"
+                   "最近做过的步骤：\n" + ("\n".join(f"- {s}" for s in steps) or "（没有）")
+                   + "\n\n目标期间新建或改动的文件（程序自动查到的，真实存在）：\n"
+                   + ("\n".join(f"- {f}" for f in files) if files else "（没有文件改动）"))
+        import anthropic
+
+        client = api_client(self.s)
+        args = dict(model="claude-haiku-5-5", max_tokens=2000, system=GOAL_JUDGE_SYSTEM,
+                    messages=[{"role": "user", "content": content}])
+        fmt = {"format": {"type": "json_schema", "schema": GOAL_JUDGE_SCHEMA}}   # 结构化输出：保证是合法 JSON
+        try:  # 验收只要一个结论，不需要“思考”：关掉思考更快更省
+            r = client.messages.create(**args, thinking={"type": "disabled"}, output_config=fmt, timeout=40)
+        except anthropic.BadRequestError:
+            r = client.messages.create(**args, output_config={"effort": "low", **fmt}, timeout=40)
+        cost = (r.usage.input_tokens * 0.10 + r.usage.output_tokens * 0.50) / 1e6
+        ledger.record("goal", self.session_id or "", cost,
+                      {"input": r.usage.input_tokens, "output": r.usage.output_tokens}, "claude-haiku-5-5")
+        text = next((b.text for b in r.content if b.type == "text"), "")
+        m = re.search(r"\{.*\}", text, re.S)
+        data = json.loads(m.group(0)) if m else {}
+        if data.get("status") not in ("done", "continue", "needs_user"):
+            raise ValueError(f"验收结果看不懂：{short(text, 120)}")
+        return data
+
+    async def on_post_tool(self, input_data, tool_use_id, context):
+        """连着调了好几次工具、一句话都没跟用户说：提醒它用一两句话说说进展。
+        做法来自 Anthropic 的 Opus 5.5 提示指南（沉默的时段约少一半，花费没有可测的变化）；每轮最多提醒几次。"""
+        if input_data.get("agent_id"):      # 帮手内部的工具调用不算
+            return {}
+        self.silent_tools += 1
+        if self.silent_tools < PROGRESS_NUDGE_AFTER or self.nudges >= PROGRESS_NUDGE_MAX:
+            return {}
+        self.silent_tools, self.nudges = 0, self.nudges + 1
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": PROGRESS_NUDGE}}
+
+    async def on_stop(self, input_data, tool_use_id, context):
+        """Stop 钩子：Agent 每次想停下来时触发。目标没达成就让它接着干。"""
+        g = self.goal
+        if not g or g["status"] != "active" or self.interrupted:
+            return {}
+        last = input_data.get("last_assistant_message") or next(
+            (it.get("text", "") for it in reversed(self.items) if it.get("kind") == "assistant"), "")
+        steps = [it["desc"] for it in self.items if it.get("kind") == "tool"][-15:]
+        idx = await self.add({"kind": "goal", "status": "checking", "text": "正在验收：目标完成了吗？"})
+        try:
+            files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""))
+            v = await asyncio.to_thread(self.judge_goal, g["text"], last, steps, files)
+        except Exception as e:  # noqa: BLE001
+            log(f"goal judge: {e!r}")
+            g["status"], g["reason"] = "stopped", "验收出错，先停下来了"
+            await self.update(idx, status="stopped", text=f"验收出错（{short(e, 80)}），先停下来。可以再发一次 /goal。")
+            await self.emit_meta()
+            return {}
+        reason = short(v.get("reason") or "", 200)
+        if v["status"] == "done":
+            g["status"], g["reason"] = "done", reason
+            await self.update(idx, status="done", text=f"目标达成：{reason}")
+            await self.emit_meta()
+            return {}
+        spent = g.get("spent", 0) + self.live_cost
+        if v["status"] != "done" and spent >= g.get("budget", 1e9) * 0.9:
+            g["status"], g["reason"] = "budget", f"花到预算了（约 ${spent:.2f} / ${g['budget']:g}）"
+            await self.update(idx, status="stopped", text=f"还没完成（{reason}），但已经花了约 ${spent:.2f}，到预算了，先停下。"
+                                                           "觉得值得继续就点“继续目标”。")
+            await self.emit_meta()
+            return {}
+        if v["status"] == "continue":
+            g["stall"] = g.get("stall", 0) + 1 if similar(reason, g.get("last_gap", "")) else 0
+            g["last_gap"] = reason
+            if g["stall"] >= 2:
+                g["status"], g["reason"] = "stalled", f"连续 3 次都卡在同一件事：{reason}"
+                await self.update(idx, status="stopped", text=f"卡住了：连续 3 次都差同一件事（{reason}）。为了不白花钱先停下。"
+                                                               "补充一点信息，或者把目标改小一点再继续。")
+                await self.emit_meta()
+                return {}
+        if v["status"] == "needs_user":
+            g["status"], g["reason"] = "waiting", reason
+            await self.update(idx, status="needs_user", text=f"需要你回答：{reason}。回复后会自动继续这个目标。")
+            await self.emit_meta()
+            return {}
+        hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s, self.live_cost)
+        if hit:
+            g["status"], g["reason"] = "budget", hit[2]
+            await self.update(idx, status="stopped", text=f"还没完成（{reason}），但{hit[1]}，先停下。"
+                                                           + ("可以在设置里调高每月上限。" if hit[0] == "month"
+                                                              else "明天会自动恢复，也可以在设置里调高每日上限后点“继续目标”。"))
+            await self.emit_meta()
+            return {}
+        if g["rounds"] >= g["max"]:
+            g["status"], g["reason"] = "stopped", f"继续了 {g['max']} 次还没完成"
+            await self.update(idx, status="stopped", text=f"已经继续了 {g['max']} 次还没完成，先停下来：{reason}。"
+                                                           "你可以补充说明，或者把目标拆小一点再发 /goal。")
+            await self.emit_meta()
+            return {}
+        g["rounds"] += 1
+        g["reason"] = reason
+        await self.update(idx, status="continue", text=f"还没完成：{reason}（第 {g['rounds']}/{g['max']} 次继续）")
+        await self.emit_meta()
+        nxt = short(v.get("next") or "", 200)
+        return {"decision": "block",
+                "reason": f"目标还没有完成：{reason}。" + (f"下一步：{nxt}。" if nxt else "")
+                          + "请继续完成它，不要停下来问用户（除非缺少只有用户能提供的信息）；做完后自己验证，并说明怎么验证的。"}
+
+    async def send(self, text: str, files: list[str], display: str | None = None) -> None:
+        """display：对话里显示的字（/review 这类命令发出去的是一长段说明，对话里只显示命令本身）。"""
+        if self.goal and self.goal["status"] == "waiting":
+            self.goal["status"] = "active"      # 你回答了，目标继续
+            await self.emit_meta()
+        self.short_cache = False                # 你自己发的话：人在，缓存保留 1 小时（隔一会儿再问也还在）
+        prompt = text
+        if files:
+            prompt += "\n\n（我上传了这些文件，都在 workspace 里：" + "、".join(files) + "）"
+        self.start_job(self._turn(prompt, display=display or text, files=[Path(f).name for f in files]))
+
+    async def handoff(self) -> None:
+        async def job():
+            await self._turn(HANDOFF_PROMPT, display="请把目前的进度写进 PROGRESS.md，准备交接")
+            if self.result_seen and self.result_ok and not self.interrupted:
+                old_title = self.title
+                await self.close_client()
+                self.reset_state()
+                self.title = self.pending_title = short("接续：" + old_title, 40)
+                await self.emit(self.snapshot())
+                await self._turn(HANDOFF_RESUME, display="接着之前的任务继续（已读取 PROGRESS.md）")
+        self.start_job(job())
+
+    async def compact(self) -> None:
+        self.start_job(self._turn("/compact " + COMPACT_INSTRUCTIONS,
+                                  display="压缩上下文：把前面的内容总结一下，后面每一轮更省钱"))
+
+    async def _turn(self, prompt: str, display: str | None = None, files: list[str] | None = None) -> None:
+        started = time.time()
+        self.turn_started = started
+        self.live_cost = 0.0
+        self.live_streams = {}
+        self.live_reqs = []
+        self.retry_idx = None
+        self.silent_tools = self.nudges = 0
+        self.interrupted = False
+        self.user_stopped = False
+        self.result_seen = False
+        self.result_ok = False
+        self.goal_in_turn = bool(self.goal and self.goal["status"] == "active")
+        self.turn_kind = "compact" if prompt.startswith("/compact") else "normal"
+        self.last_turn_cost = 0.0
+        self.compact_post = None          # 这一轮有没有压缩，看这一轮自己的分界线（不用上一次压缩留下的数）
+        if not prompt.startswith("/compact") and prompt not in (HANDOFF_PROMPT, HANDOFF_RESUME):
+            self.last_turn = (prompt, display, files)
+        if not self.title:
+            self.title = short(display or prompt, 40)
+        if not self.first_display:
+            self.first_display = display or prompt
+        await self.add({"kind": "user", "text": display if display is not None else prompt, "files": files or []})
+        await self.emit_meta()
+        if not self.s["api_key"]:
+            await self.notice("error", "还没有设置 API key。点左下角“设置”，把 key 粘贴进去。", "settings")
+            return
+        blocked = await self.over_limit(prompt)
+        if blocked:
+            dropped = list(self.queue)
+            self.queue.clear()          # 排队的消息也先不发，不然每条都要提示一遍
+            if self.goal_in_turn:       # 刚开始的目标一步也没做：别一直显示“进行中”
+                self.goal["status"], self.goal["reason"] = "stopped", "到了花费上限，没有开始"
+            await self.notice("error", blocked[0] + dropped_note(dropped), blocked[1])
+            await self.emit_meta()
+            return
+        try:
+            await asyncio.to_thread(snapshots.snapshot_user_changes)
+            if self.goal_in_turn and not self.short_cache and any(q.get("goal") for q in self.queue):
+                # 一下子排了好几个目标：第一个刚开始，后面的就排进来了。它做完同样会马上换新对话，
+                # 缓存也只要保留 5 分钟（以前第一个总是 1 小时；实测这样一个目标多花约 $0.2）
+                self.short_cache = True
+            await self.ensure_client()
+            if self.interrupted:          # 连接期间你点了停止
+                await self.notice("info", "已停止。")
+                return
+            await self.client.query(prompt)
+            async for msg in self.client.receive_response():
+                await self.handle(msg, prompt, started)
+        except ResultError as e:
+            if not self.result_seen:
+                await self.notice("error", explain_exception(e))
+            await self.close_client()       # 进程可能已经退出，下一句话重新连接
+        except Exception as e:  # noqa: BLE001
+            log(traceback.format_exc())
+            await self.notice("error", explain_exception(e))
+            await self.close_client()   # 进程可能坏了，下一句话重新连
+        finally:
+            await self.finish_streams()
+            for fut, _ in list(self.pending.values()):
+                if not fut.done():
+                    fut.set_result(None)
+            await self.update_context()
+
+    async def over_limit(self, prompt: str) -> tuple[str, str] | None:
+        """发新消息之前先看花费：到了上限就不发，一分钱也不再花（以前到了上限还能接着发，每句话都会再花一次请求）。"""
+        spent = self.cost_offset + self.cost_seen
+        if spent >= self.s["budget"] and prompt not in (HANDOFF_PROMPT, HANDOFF_RESUME):
+            return (f"这个对话已经花到上限 ${self.s['budget']:g}（约 ${spent:.2f}），为了不超支，这句话没有发出去。"
+                    "点“新对话”继续，或者在设置里调高“单个对话花费上限”。", "new")
+        hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+        if hit:
+            tail = ("可以在设置里调高“每月花费上限”，或者等下个月额度到账。" if hit[0] == "month"
+                    else "明天会自动恢复；着急的话在设置里调高“每日花费上限”。")
+            return f"{hit[1]}，为了不超支，这句话没有发出去。{tail}", "settings"
+        return None
+
+    async def retry(self) -> None:
+        if self.last_turn:
+            prompt, display, files = self.last_turn
+            self.start_job(self._turn(prompt, display=display, files=files))
+
+    async def track_live_cost(self, msg) -> None:
+        """边干边算钱：每次模型请求开始时按输入算一次，输出 token 增加时补上。只是估算，最终以本轮结算为准。"""
+        ev = msg.event or {}
+        key = msg.parent_tool_use_id or "main"
+        kind = ev.get("type")
+        now = time.time()
+        if kind == "message_start":
+            # 一次模型请求开始：记下这次请求的明细（像 OpenRouter 的 Activity：模型、各类 token、首字延迟、速度、花费）
+            m = ev.get("message") or {}
+            u = m.get("usage") or {}
+            cc = u.get("cache_creation") or {}
+            r = {"model": m.get("model") or "", "who": "main" if key == "main" else "helper",
+                 "in": int(u.get("input_tokens", 0) or 0), "cr": int(u.get("cache_read_input_tokens", 0) or 0),
+                 "cw": int(u.get("cache_creation_input_tokens", 0) or 0),
+                 "w1h": cc.get("ephemeral_1h_input_tokens"), "w5m": cc.get("ephemeral_5m_input_tokens"),
+                 "out": int(u.get("output_tokens", 0) or 0), "t0": now, "first": None, "t1": None, "stop": None}
+            r["p"] = price_for(r["model"], r["in"] + r["cw"] + r["cr"])
+            self.live_streams[key] = r
+            self.live_reqs.append(r)
+            self.live_cost += req_cost(r)
+        elif kind == "message_delta":
+            s = self.live_streams.get(key)
+            out = int(((ev.get("usage") or {}).get("output_tokens", 0)) or 0)
+            if s and out > s["out"]:
+                if s["p"]:
+                    self.live_cost += (out - s["out"]) * s["p"][1] / 1e6
+                s["out"] = out
+            if s:
+                s["stop"] = (ev.get("delta") or {}).get("stop_reason") or s["stop"]
+        elif kind == "content_block_delta":
+            s = self.live_streams.get(key)
+            if s and s["first"] is None:
+                s["first"] = now           # 第一个字出来了：首字延迟 = 这时 - 请求开始
+            if s:                          # 已经输出了多少字：中途停止时用来估算输出 token（停止的请求不会报告输出数）
+                d = ev.get("delta") or {}
+                s["chars"] = s.get("chars", 0) + len(d.get("text") or d.get("thinking") or d.get("partial_json") or "")
+            return
+        elif kind == "message_stop":
+            s = self.live_streams.get(key)
+            if s:
+                s["t1"] = now
+            return
+        else:
+            return
+        g = self.goal
+        if g and g["status"] == "active" and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted:
+            g["status"] = "budget"
+            g["reason"] = f"花到预算了（约 ${g.get('spent', 0) + self.live_cost:.2f} / ${g['budget']:g}）"
+            await self.notice("tip", f"目标模式花到预算 ${g['budget']:g} 了，先停下来。觉得值得继续就点顶部的“继续目标”。")
+            self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的目标照常做
+        if time.time() - self.last_live_emit > 1.0:
+            self.last_live_emit = time.time()
+            await self.emit({"op": "live", "cost": round(self.live_cost, 5)})
+
+    async def end_thinking(self) -> None:
+        if self.think_idx is not None:
+            idx, self.think_idx = self.think_idx, None
+            secs = max(1, round(time.time() - self.items[idx].get("started", time.time())))
+            await self.update(idx, streaming=False, seconds=secs)
+
+    async def finish_streams(self) -> None:
+        await self.end_thinking()
+        for idx in self.stream_q:
+            it = self.items[idx]
+            if it.get("text", "").strip():
+                await self.update(idx, html=render_md(it["text"]), streaming=False)
+            else:
+                await self.update(idx, hidden=True, streaming=False)
+        self.stream_q.clear()
+
+    async def on_retry(self, data: dict) -> None:
+        """Claude 程序在自动重试（服务器繁忙 529、限流 429、网络断了）：告诉用户在等什么，而不是干转圈。"""
+        status = data.get("error_status")
+        label, detail = {529: ("Anthropic 服务器繁忙", "过载很常见，一般很快恢复"),
+                         429: ("请求被限流", "发得太快，或者速率、额度到上限了")}.get(
+            status, ("服务器没有响应", "可能是网络或服务器的问题") if data.get("no_response") or status is None
+            else (f"服务器出错（{status}）", "通常是临时的"))
+        secs = max(1, round((data.get("retry_delay_ms") or 0) / 1000))
+        text = (f"{label}（{detail}），{secs} 秒后自动重试（第 {data.get('attempt', '?')}/{data.get('max_retries', '?')} 次）。"
+                "不用管它；等太久可以点停止。")
+        if self.retry_idx is None:
+            self.retry_idx = await self.add({"kind": "notice", "level": "warn", "text": text, "action": None,
+                                             "label": label})
+        else:
+            await self.update(self.retry_idx, text=text, label=label)
+
+    async def retry_recovered(self) -> None:
+        if self.retry_idx is not None:
+            idx, self.retry_idx = self.retry_idx, None
+            await self.update(idx, level="info", text=f"{self.items[idx].get('label', '服务器出了点问题')}，重试后已恢复。")
+
+    async def on_blocked(self, b) -> None:
+        """Claude 程序自己的“智能判断”拦下了一步：本来只在步骤里显示一个小红叉，用户看不出发生了什么。
+        这里用大白话说清楚拦了什么、为什么；能放行的给一个“允许这一步”按钮（官方做法：用户亲口点名这一步就算明确同意），
+        并记到 logs/blocked.log，以后同类拦截多了再有针对性地调教它。"""
+        text = str(b.content)
+        m = re.search(r"Reason:\s*\[([^\]]+)\]", text)
+        rule = m.group(1).strip() if m else ""
+        it = self.items[self.tool_idx[b.tool_use_id]] if b.tool_use_id in self.tool_idx else {}
+        what, cmd = it.get("desc") or "一个操作", it.get("detail") or ""
+        cn = BLOCK_REASONS_CN.get(rule.lower(), "")
+        hard = rule.lower() in HARD_BLOCKS
+        try:
+            with BLOCKED_LOG.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "session": self.session_id,
+                                    "tool": it.get("name"), "what": what, "command": cmd, "rule": rule},
+                                   ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        why = f"（它觉得{cn}）" if cn else f"（规则：{rule}）" if rule else ""
+        shown = cmd or what            # 下面原样完整显示的内容；同意时发出去的也只有这些，不藏任何看不到的字
+        allow = not hard and len(shown) <= 600
+        tail = ("这类操作不能放行，Agent 会换别的办法。" if hard else
+                "Agent 会先换别的办法；如果下面这一步正是你要它做的，看清楚后点按钮让它重试。" if allow else
+                "这一步内容太长，为了安全不提供一键放行；确实需要的话，看清楚后自己在输入框里说明。")
+        await self.add({"kind": "notice", "level": "warn", "text": f"智能判断拦下了一步{why}。{tail}",
+                        "block_cmd": shown, "action": "allow_blocked" if allow else None, "used": False,
+                        "retry_text": f"我确认要执行刚才被智能判断拦下的这一步：{shown}。这正是我要的，请重试。"
+                                      if allow else ""})
+
+    async def mark_block_retried(self, text: str) -> None:
+        """“允许这一步”只能用一次：发出去以后按钮变灰（刷新页面、断线重连后也一样），不会重复排队。"""
+        for i, it in enumerate(self.items):
+            if it.get("kind") == "notice" and it.get("retry_text") and it["retry_text"] == text and not it.get("used"):
+                await self.update(i, used=True)
+
+    async def handle(self, msg, prompt: str, started: float) -> None:
+        if isinstance(msg, StreamEvent):
+            if self.retry_idx is not None:
+                await self.retry_recovered()
+            await self.track_live_cost(msg)
+            if msg.parent_tool_use_id:
+                return
+            ev = msg.event or {}
+            kind = ev.get("type")
+            block_type = (ev.get("content_block") or {}).get("type")
+            delta_type = (ev.get("delta") or {}).get("type")
+            if kind == "content_block_start" and block_type == "thinking":
+                await self.end_thinking()
+                self.think_idx = await self.add({"kind": "thinking", "text": "", "streaming": True,
+                                                 "started": time.time()})
+            elif kind == "content_block_delta" and delta_type == "thinking_delta" and self.think_idx is not None:
+                piece = ev["delta"].get("thinking", "")
+                if piece:
+                    self.items[self.think_idx]["text"] += piece
+                    await self.emit({"op": "delta", "idx": self.think_idx, "text": piece})
+            elif kind in ("content_block_stop", "message_stop"):
+                await self.end_thinking()
+            elif kind == "content_block_start" and block_type == "text":
+                self.stream_q.append(await self.add({"kind": "assistant", "text": "", "html": "", "streaming": True}))
+            elif kind == "content_block_delta" and delta_type == "text_delta":
+                piece = ev["delta"].get("text", "")
+                if not self.stream_q:
+                    self.stream_q.append(await self.add({"kind": "assistant", "text": "", "html": "", "streaming": True}))
+                idx = self.stream_q[-1]
+                self.items[idx]["text"] += piece
+                await self.emit({"op": "delta", "idx": idx, "text": piece})
+            return
+
+        if isinstance(msg, SystemMessage):
+            data = msg.data or {}
+            if msg.subtype == "init" and data.get("session_id"):
+                self.session_id = data["session_id"]
+                await self.emit_meta()
+            elif msg.subtype == "api_retry":
+                await self.on_retry(data)
+            elif msg.subtype == "compact_boundary":
+                meta = data.get("compact_metadata") or {}
+                pre, post = meta.get("pre_tokens"), meta.get("post_tokens")
+                sizes = f"（{pre // 1000}K → {max(1, post // 1000)}K token）" if isinstance(pre, int) and isinstance(post, int) else ""
+                self.compact_post = post if isinstance(post, int) else None
+                if self.idle_run is not None:
+                    self.idle_run["pre_meta"] = pre if isinstance(pre, int) else None   # 闲置压缩：做完再一起说明
+                elif meta.get("trigger") == "manual":
+                    await self.notice("info", f"已压缩上下文{sizes}：前面的内容总结成了要点，后面每一轮更省钱。")
+                else:
+                    await self.notice("info", f"对话比较长了，已经自动压缩了早期内容{sizes}，后面每一轮更省钱。")
+            return
+
+        if isinstance(msg, AssistantMessage):
+            nested = msg.parent_tool_use_id is not None
+            if msg.error and not nested:
+                # Claude 程序自己生成的英文报错（“Invalid API key”之类，不是模型的回答）：
+                # 这一轮结束时会用中文说明原因和怎么办，这里不再重复显示英文原文
+                return
+            for b in msg.content:
+                if isinstance(b, TextBlock) and not nested:
+                    if not b.text.strip():
+                        if self.stream_q:
+                            await self.update(self.stream_q.pop(0), hidden=True, streaming=False)
+                        continue
+                    self.silent_tools = 0          # 跟用户说过话了，重新数
+                    if self.stream_q:
+                        await self.update(self.stream_q.pop(0), text=b.text, html=render_md(b.text), streaming=False)
+                    else:
+                        await self.add({"kind": "assistant", "text": b.text, "html": render_md(b.text),
+                                        "streaming": False})
+                elif isinstance(b, ToolUseBlock):
+                    if not nested and b.name == "TaskCreate":
+                        inp = b.input or {}
+                        self.task_pending[b.id] = {"subject": str(inp.get("subject") or inp.get("description") or "")[:120],
+                                                   "active": str(inp.get("activeForm") or "")[:120]}
+                    elif not nested and b.name == "TaskUpdate":
+                        plan_on_update(self.plan, b.input or {})
+                        await self.emit_meta()
+                    desc = describe_tool(b)
+                    if desc:
+                        detail = (b.input or {}).get("command") if b.name in ("Bash", "PowerShell") else None
+                        self.tool_idx[b.id] = await self.add({
+                            "kind": "tool", "id": b.id, "name": b.name, "desc": desc, "detail": detail,
+                            "nested": nested, "status": "running"})
+            return
+
+        if isinstance(msg, UserMessage):
+            for b in msg.content if isinstance(msg.content, list) else []:
+                if isinstance(b, ToolResultBlock) and b.is_error and "auto mode classifier" in str(b.content):
+                    await self.on_blocked(b)
+                if isinstance(b, ToolResultBlock) and b.tool_use_id in self.task_pending:
+                    plan_on_create(self.plan, self.task_pending, b.tool_use_id, b.content)
+                    await self.emit_meta()
+                if isinstance(b, ToolResultBlock) and b.tool_use_id in self.tool_idx:
+                    await self.update(self.tool_idx[b.tool_use_id], status="error" if b.is_error else "ok")
+            return
+
+        if isinstance(msg, ResultMessage):
+            await self.on_result(msg, prompt, started)
+
+    async def on_result(self, msg: ResultMessage, prompt: str, started: float) -> None:
+        self.result_seen = True
+        total = msg.total_cost_usd or 0.0
+        delta = total - self.cost_seen if total >= self.cost_seen else total
+        self.cost_seen = total
+        self.last_turn_cost = delta
+        self.session_id = msg.session_id or self.session_id
+        if self.session_id:
+            LAST_SESSION.write_text(self.session_id, encoding="utf-8")
+        self.result_ok = msg.subtype == "success" and not msg.is_error
+        if STOP_NOTICES.get(msg.stop_reason or ""):
+            await self.notice("tip", STOP_NOTICES[msg.stop_reason])
+        if self.goal and getattr(self, "goal_in_turn", False):
+            self.goal["spent"] = round(self.goal.get("spent", 0) + delta, 5)
+        deltas = ledger.model_deltas(self.model_prev, msg.model_usage)
+        turn_usage = ledger.sum_deltas(deltas)
+        ledger.record_models("gui", self.session_id or "", deltas, fallback_cost=delta)
+        if self.interrupted:
+            # 你点了停止：被打断的那次请求 Claude 程序不算进累计花费，但 API 照样收钱。按实时数据补记，花费上限才不会少算
+            lost = round(unfinished_cost(self.live_reqs), 6)
+            if lost > 0.00005:
+                ledger.record("gui", self.session_id or "", lost, {}, self.model or "")   # 模型栏只写模型名（用量页按它分组）
+                self.cost_offset += lost
+                delta += lost
+                if self.goal and getattr(self, "goal_in_turn", False):
+                    self.goal["spent"] = round(self.goal.get("spent", 0) + lost, 5)
+
+        self.turn += 1
+        changed = await asyncio.to_thread(snapshots.snapshot_agent_turn, self.turn, prompt)
+        commit, files = "", []
+        if changed:
+            commit = await asyncio.to_thread(snapshots.head)
+            files = await asyncio.to_thread(snapshots.commit_changes, commit)
+        for i, it in enumerate(self.items):
+            if it.get("kind") == "turn" and it.get("can_undo"):
+                await self.update(i, can_undo=False)
+        await self.add({
+            "kind": "turn", "cost": round(delta, 5), "total": round(self.cost_offset + total, 4),
+            "budget": self.s["budget"],
+            "cache_hit": ledger.cache_hit_rate(turn_usage), "seconds": round(time.time() - started),
+            "changed": changed, "can_undo": changed, "commit": commit, "files": files[:40],
+            "files_total": len(files), "models": {m: round(d["cost"], 5) for m, d in deltas.items()},
+            "tokens": turn_usage, "reqs": req_report(self.live_reqs)})
+        if self.turn == 1 and self.session_id and not msg.is_error:
+            if self.pending_title:
+                title, self.pending_title = self.pending_title, None
+                self.bg(self.apply_title(self.session_id, title))
+            elif not self.resumed:
+                self.bg(self.auto_title(self.session_id, self.first_display or prompt))
+        if self.goal and self.goal["status"] == "active" and getattr(self, "goal_in_turn", False):
+            # 这一轮结束时目标还是“进行中”，说明最后一次停下没有经过验收（被停止、出错，或者连续继续的次数到上限）
+            self.goal["status"] = "stopped"
+            self.goal["reason"] = ("被停止了" if self.interrupted else "出错停下了" if msg.is_error
+                                   else "连续继续的次数到上限了")
+            await self.emit_meta()
+        if msg.is_error or msg.subtype != "success":
+            if self.interrupted:
+                await self.notice("info", "已停止。")
+            else:
+                hit = (await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+                       if msg.subtype == "error_max_budget_usd" else None)     # 是哪个上限到了：说清楚
+                text, action = explain_result(msg, self.s["budget"], hit)
+                await self.notice("error", text, action)
+
+    async def auto_title(self, sid: str, text: str) -> None:
+        """用最便宜的 Haiku 给新对话起个标题（每次不到 0.01 美分）。"""
+        def gen() -> str:
+            r = api_client(self.s).messages.create(
+                model="claude-haiku-5-5", max_tokens=60, output_config={"effort": "low"},
+                messages=[{"role": "user", "content": TITLE_PROMPT + text[:2000]}])
+            cost = (r.usage.input_tokens * 0.10 + r.usage.output_tokens * 0.50) / 1e6
+            ledger.record("title", sid, cost, {"input": r.usage.input_tokens, "output": r.usage.output_tokens},
+                          "claude-haiku-5-5")
+            return next((b.text for b in r.content if b.type == "text"), "")
+        try:
+            title = await asyncio.to_thread(gen)
+        except Exception as e:  # noqa: BLE001
+            log(f"auto title: {e!r}")
+            return
+        title = re.sub(r"[\"“”‘’「」《》\n]", "", title).strip(" 。.：:")[:24]
+        if title:
+            await self.apply_title(sid, title)
+
+    async def apply_title(self, sid: str, title: str) -> None:
+        try:
+            await asyncio.to_thread(rename_session, sid, title, str(WORKSPACE))
+        except Exception as e:  # noqa: BLE001
+            log(f"rename: {e!r}")
+            return
+        if sid == self.session_id:
+            self.title = title
+            await self.emit_meta()
+        await self.emit({"op": "sessions_changed"})
+
+    async def update_context(self) -> None:
+        if not self.client:
+            return
+        try:
+            cu = await asyncio.wait_for(self.client.get_context_usage(), 10)
+        except Exception:  # noqa: BLE001
+            return
+        self.context_tokens = int(cu.get("totalTokens", 0) or 0)
+        # 目标模式自己跑完的那一轮不提醒“换件事开新对话”：排着的下一个目标本来就在新对话里做，提示只是噪音（实测）。
+        # 你接着在这个对话里说话时，下一轮照样会提醒
+        if self.context_tokens > CONTEXT_NUDGE_TOKENS and not self.nudged and not getattr(self, "goal_in_turn", False):
+            self.nudged = True
+            await self.notice(
+                "tip", f"这个对话已经占用约 {self.context_tokens // 1000}K token 的上下文。每次请求都要把它们重读一遍："
+                       "缓存只是打折（约 5% 价），内容越长，折后也越贵。同一件事接着做没关系；换一件事时，建议交接后开新对话。", "handoff")
+
+    # ---- 权限：运行命令前问你 ----
+    async def can_use_tool(self, tool_name: str, input_data: dict, context):
+        if tool_name == "AskUserQuestion":
+            return await self.ask_questions(input_data)
+        if tool_name == "ExitPlanMode":
+            return await self.review_plan(input_data)
+        is_cmd = tool_name in ("Bash", "PowerShell")
+        if is_cmd and command_policy(input_data.get("command", ""))[0] == "allow":
+            return PermissionResultAllow(updated_input=input_data)
+        target = None if is_cmd else (input_data.get("file_path") or input_data.get("url")
+                                      or input_data.get("path") or short(input_data, 300))
+        decision = await self.wait_for_user({
+            "kind": "approval", "tool": tool_name, "is_cmd": is_cmd, "command": input_data.get("command"),
+            "purpose": input_data.get("description"), "target": target, "status": "pending"})
+        rid, idx, answer = decision
+        choice = (answer or {}).get("choice")
+        reason = ((answer or {}).get("reason") or "").strip()
+        if choice == "bypass":
+            # 卡片上点了“改成全部放行”：记成以后的默认，并通过这次的答复让 Claude 程序马上切过去
+            # （不在这里调 set_permission_mode：它正等着这次答复，同一时刻再发控制请求容易卡住）
+            await self.update(idx, status="allowed_bypass")
+            await self.set_approval("bypass", live=False)
+            if self.planning:       # 方案模式里不切：不然会悄悄跳出方案模式、没批准就开始动手；批准方案后自然按全部放行
+                return PermissionResultAllow(updated_input=input_data)
+            return PermissionResultAllow(updated_input=input_data, updated_permissions=[
+                PermissionUpdate(type="setMode", mode=self.normal_mode(), destination="session")])
+        if choice == "yes":
+            await self.update(idx, status="allowed")
+            return PermissionResultAllow(updated_input=input_data)
+        await self.update(idx, status="denied", reason=reason)
+        return PermissionResultDeny(
+            message="用户拒绝了这个操作。" + (f"用户的话：{reason}" if reason else "请换一种不需要它的方法，或者先问用户。"))
+
+    async def review_plan(self, input_data: dict):
+        plan_text = str(input_data.get("plan") or "（Agent 没有写出方案内容）")
+        _, idx, answer = await self.wait_for_user({"kind": "plan_review", "html": render_md(plan_text),
+                                                   "text": plan_text, "status": "pending"})
+        choice = (answer or {}).get("choice")
+        reason = ((answer or {}).get("reason") or "").strip()
+        if choice == "approve":
+            self.planning = False
+            await self.update(idx, status="approved")
+            task = getattr(self, "plan_task", "")
+            if task and not (self.goal and self.goal["status"] in ("active", "waiting")):
+                # 方案和目标联动：批准后自动进入目标模式，做完由验收员检查，没做完会接着干
+                self.goal = {"text": task, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
+                             "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "",
+                             "base": await asyncio.to_thread(snapshots.head)}
+                self.goal_in_turn = True
+            await self.emit_meta()
+            return PermissionResultAllow(updated_input=input_data, updated_permissions=[
+                PermissionUpdate(type="setMode", mode=self.normal_mode(), destination="session")])
+        if choice == "revise" and reason:
+            await self.update(idx, status="revise", reason=reason)
+            return PermissionResultDeny(message=f"用户希望修改方案：{reason}。请按这个意见改好方案，再提交给用户批准。")
+        self.planning = False
+        await self.update(idx, status="cancelled")
+        await self.emit_meta()
+        if self.client:
+            # 放到后台切换：这里正处在“等你答复”的回调里，同步切换可能卡住整轮
+            self.bg(self.apply_mode(self.normal_mode()))
+        return PermissionResultDeny(message="用户取消了这个方案。不要执行，简短确认一句就停下。", interrupt=False)
+
+    async def ask_questions(self, input_data: dict):
+        questions = input_data.get("questions", [])
+        _, idx, answer = await self.wait_for_user({"kind": "question", "questions": questions, "status": "pending"})
+        answers = (answer or {}).get("answers")
+        if not answers:
+            await self.update(idx, status="skipped")
+            return PermissionResultDeny(message="用户跳过了这个问题，请按你认为最合理的方式继续，并说明你的假设。")
+        await self.update(idx, status="answered", answers=answers)
+        return PermissionResultAllow(updated_input={"questions": questions, "answers": answers})
+
+    async def wait_for_user(self, item: dict) -> tuple[str, int, dict | None]:
+        rid = secrets.token_hex(6)
+        item["id"] = rid
+        fut = asyncio.get_running_loop().create_future()
+        idx = await self.add(item)
+        self.pending[rid] = (fut, idx)
+        try:
+            return rid, idx, await fut
+        finally:
+            self.pending.pop(rid, None)
+
+    def resolve(self, rid: str, payload: dict | None) -> bool:
+        entry = self.pending.get(rid)
+        if entry and not entry[0].done():
+            entry[0].set_result(payload)
+            return True
+        return False
+
+    async def stop(self, user: bool = True) -> None:
+        """user：你点的停止（排着的也一起不做了）；目标花到自己的预算由程序停下时传 False，排着的照常接着做。"""
+        if not self.busy:
+            return
+        self.interrupted = True
+        if user:
+            self.user_stopped = True
+            self.queue.clear()
+        for fut, _ in list(self.pending.values()):
+            if not fut.done():
+                fut.set_result(None)
+        if self.client:
+            try:
+                await asyncio.wait_for(self.client.interrupt(), 10)
+            except Exception as e:  # noqa: BLE001
+                log(f"interrupt: {e!r}")
+        task = self.task
+
+        async def force():
+            await asyncio.sleep(15)
+            if task is not None and self.task is task and not task.done():
+                log("force stop: agent did not react to interrupt")
+                task.cancel()
+                await self.close_client()
+        self.bg(force())
+
+    async def set_model(self, model: str, user: bool = False) -> None:
+        """user：你自己选的模型（菜单、设置）——以你的为准，目标做完也不再换回别的。"""
+        if user:
+            self.model_before_goal = None
+        self.model = model
+        if self.client:
+            try:
+                await self.client.set_model(model)
+            except Exception:  # noqa: BLE001
+                await self.close_client()   # 下一句话用新模型重新连接
+        await self.emit_meta()
+
+    async def set_approval(self, mode: str, live: bool = True) -> None:
+        """命令审批两档，马上生效，并记成以后的默认：auto 智能判断 / bypass 全部放行。
+        危险命令、读密钥、改程序文件不管哪一档都会被拦下（钩子里执行）。
+        live=False：调用方会自己让 Claude 程序切换（审批卡片的答复里带上 setMode）。"""
+        if mode in ("auto", "bypass") and mode != self.s["approval_mode"]:
+            update_env({"APPROVAL_MODE": mode})
+            self.s["approval_mode"] = mode
+            if self.client and not self.planning:
+                if live:
+                    self.bg(self.apply_mode(self.normal_mode()))
+                else:
+                    self.client_params = self.params_with_approval()
+        await self.emit_meta()
+
+    async def apply_mode(self, mode: str) -> None:
+        """让 Claude 程序切换审批模式：放在后台、最多等 10 秒，不占住网页的消息通道
+        （审批卡片正在等你时切换，Claude 程序可能顾不上回应；以前会把“允许”“停止”都堵住）。
+        超时就等下一句话用新设置重新连接。"""
+        client = self.client
+        if not client:
+            return
+        try:
+            await asyncio.wait_for(client.set_permission_mode(mode), 10)
+            if client is self.client:
+                self.client_params = self.params_with_approval()
+        except Exception as e:  # noqa: BLE001
+            log(f"set_permission_mode({mode}): {e!r}")
+            if client is self.client:
+                self.client_params = None      # 和想要的设置对不上：下一句话会重新连接
+
+    async def set_effort(self, effort: str) -> None:
+        """思考强度不能在进程运行中修改：断开后，下一句话用新强度接着同一个对话。"""
+        self.effort = effort
+        if self.client:
+            await self.close_client()
+        await self.emit_meta()
+
+    async def undo(self, idx: int, ws) -> None:
+        result = await asyncio.to_thread(snapshots.undo_last_agent_turn)
+        if result.startswith("已撤销") and 0 <= idx < len(self.items):
+            await self.update(idx, can_undo=False, undone=True)
+            await self.toast(ws, "已撤销这一轮的文件改动", "ok")
+        else:
+            await self.toast(ws, result, "error")
+
+
+RUNNER: Runner | None = None
+
+
+# ---------------------------------------------------------------------------
+# 历史对话
+# ---------------------------------------------------------------------------
+
+def session_title(info) -> str:
+    raw = info.custom_title or info.summary or info.first_prompt or "新对话"
+    return short(raw.replace("\n", " "), 60)
+
+
+def list_sessions_json() -> list[dict]:
+    out = []
+    for info in list_sessions(directory=str(WORKSPACE), limit=300):
+        if info.tag == HIDDEN_TAG or not (info.first_prompt or info.custom_title or info.summary):
+            continue
+        out.append({"id": info.session_id, "title": session_title(info), "updated": info.last_modified,
+                    "pinned": info.tag == "pinned"})
+    return out
+
+
+def history_items(sid: str) -> tuple[list[dict], dict]:
+    """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。"""
+    items: list[dict] = []
+    tool_idx: dict[str, int] = {}
+    plan: dict[str, dict] = {}
+    task_pending: dict[str, dict] = {}
+    try:
+        msgs = get_session_messages(sid, directory=str(WORKSPACE))
+    except Exception as e:  # noqa: BLE001
+        log(f"history {sid}: {e!r}")
+        return [{"kind": "notice", "level": "error", "text": "读取这个对话的记录失败了。", "action": None}], {}
+    for m in msgs:
+        content = (m.message or {}).get("content")
+        if m.type == "user":
+            if isinstance(content, str):
+                text = clean_user_text(content)
+            else:
+                texts = []
+                for b in content or []:
+                    if b.get("type") == "tool_result":
+                        if b.get("tool_use_id") in task_pending:
+                            plan_on_create(plan, task_pending, b.get("tool_use_id"), b.get("content"))
+                        i = tool_idx.get(b.get("tool_use_id"))
+                        if i is not None:
+                            items[i]["status"] = "error" if b.get("is_error") else "ok"
+                    elif b.get("type") == "text":
+                        texts.append(clean_user_text(b.get("text", "")))
+                text = "\n".join(t for t in texts if t)
+            if text:
+                items.append({"kind": "user", "text": text, "files": []})
+        elif m.type == "assistant" and isinstance(content, list):
+            for b in content:
+                if b.get("type") == "text" and (b.get("text") or "").strip():
+                    items.append({"kind": "assistant", "text": b["text"], "html": render_md(b["text"]),
+                                  "streaming": False})
+                elif b.get("type") == "thinking" and (b.get("thinking") or "").strip():
+                    items.append({"kind": "thinking", "text": b["thinking"], "streaming": False})
+                elif b.get("type") == "tool_use":
+                    block = ToolUseBlock(id=b.get("id", ""), name=b.get("name", ""), input=b.get("input") or {})
+                    if block.name == "TaskCreate":
+                        task_pending[block.id] = {"subject": str(block.input.get("subject") or "")[:120],
+                                                  "active": str(block.input.get("activeForm") or "")[:120]}
+                    elif block.name == "TaskUpdate":
+                        plan_on_update(plan, block.input)
+                    desc = describe_tool(block)
+                    if desc:
+                        tool_idx[block.id] = len(items)
+                        items.append({"kind": "tool", "id": block.id, "name": block.name, "desc": desc,
+                                      "detail": None, "nested": False, "status": "ok"})
+    return items, plan
+
+
+# ---------------------------------------------------------------------------
+# 设置（写回 .env）
+# ---------------------------------------------------------------------------
+
+def env_quote(v: str) -> str:
+    """写进 .env 的值：带 # $ 空格 引号的要加引号，不然读回来会被截断或展开
+    （比如文件夹叫“项目 #2”，以前读回来只剩“项目”，会悄悄打开另一个文件夹）。单引号里的内容原样保留。"""
+    v = str(v)
+    if not re.search(r"[#$\s'\"]", v):
+        return v
+    if "'" not in v:
+        return f"'{v}'"
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def update_env(changes: dict[str, str]) -> None:
+    lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines() if ENV_FILE.exists() else []
+    done = set()
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*([A-Z_][A-Z0-9_]*)\s*=", line)
+        if m and m.group(1) in changes:
+            lines[i] = f"{m.group(1)}={env_quote(changes[m.group(1)])}"
+            done.add(m.group(1))
+    for k, v in changes.items():
+        if k not in done:
+            lines.append(f"{k}={env_quote(v)}")
+    tmp = ENV_FILE.with_name(".env.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, ENV_FILE)
+
+
+def settings_json(s: dict) -> dict:
+    return {
+        "main_model": s["main_model"], "main_effort": s["main_effort"], "approval_mode": s["approval_mode"],
+        "budget": s["budget"], "browser": s["browser"], "goal_budget": s["goal_budget"], "monthly_cap": s["monthly_cap"],
+        "daily_cap": s.get("daily_cap") or 0, "goal_model": s.get("goal_model") or "",
+        "key_masked": mask(s["api_key"]) if s["api_key"] else "",
+        "key_expires": os.environ.get("KEY_EXPIRES", "").strip(), "models": MODELS, "efforts": EFFORTS,
+        "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
+        "memory": MEMORY_FILE.read_text(encoding="utf-8") if MEMORY_FILE.exists() else "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 文件
+# ---------------------------------------------------------------------------
+
+def inside_workspace(rel: str) -> Path | None:
+    try:
+        p = (WORKSPACE / rel).resolve()
+        p.relative_to(WORKSPACE.resolve())
+        return p
+    except (ValueError, OSError):
+        return None
+
+
+def upload_name(name: str) -> str:
+    """上传时的文件名：有的程序（还有浏览器遇到引号、换行时）会把文件名写成 %E6%B0%B4 这样的编码，还原成原来的字。
+    还原不了（不是合法的 UTF-8）就照原样用。"""
+    if re.search(r"%[0-9A-Fa-f]{2}", name or ""):
+        try:
+            return urllib.parse.unquote(name, errors="strict")
+        except UnicodeDecodeError:
+            return name
+    return name
+
+
+def safe_name(name: str) -> str:
+    name = Path(name.replace("\\", "/")).name
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return (name or "文件")[:120]
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    p = folder / name
+    stem, suffix, n = p.stem, p.suffix, 2
+    while p.exists():
+        p = folder / f"{stem} ({n}){suffix}"
+        n += 1
+    return p
+
+
+def list_files_json() -> list[dict]:
+    groups = []
+    for label, base in (("Agent 做好的文件", OUTPUT), ("你上传的文件", UPLOADS)):
+        files = []
+        if base.exists():
+            found = [p for p in base.rglob("*")
+                     if p.is_file() and not any(x.startswith(".") for x in p.relative_to(base).parts)]
+            found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            for p in found[:300]:
+                st = p.stat()
+                files.append({"name": p.relative_to(base).as_posix(), "path": p.relative_to(WORKSPACE).as_posix(),
+                              "size": st.st_size, "mtime": int(st.st_mtime * 1000)})
+        groups.append({"label": label, "dir": base.relative_to(WORKSPACE).as_posix(), "files": files})
+    return groups
+
+
+# ---------------------------------------------------------------------------
+# 网页接口
+# ---------------------------------------------------------------------------
+
+def allowed_hosts() -> set[str]:
+    return {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+
+
+def ok(**data) -> web.Response:
+    return web.json_response({"ok": True, **data}, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+def fail(msg: str, status: int = 400) -> web.Response:
+    return web.json_response({"ok": False, "error": msg}, status=status,
+                             dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+@web.middleware
+async def guard(request: web.Request, handler):
+    # 只接受本机地址访问，并且接口必须带启动时生成的口令，防止别的网页偷偷调用
+    if request.headers.get("Host", "") not in allowed_hosts():
+        raise web.HTTPForbidden(text="forbidden")
+    if request.path.startswith("/api/") and request.headers.get("X-Token") != TOKEN:
+        return fail("无权访问", 403)
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        log(traceback.format_exc())
+        return fail(f"出错了：{short(e, 200)}", 500)
+
+
+LAUNCH_CODES: dict[str, float] = {}     # 一次性开窗口码 → 过期时间
+PAGE_COOKIE = "gk"
+
+
+def new_launch_code() -> str:
+    """开窗口时带上的一次性码：用一次就作废、2 分钟内有效。页面用它换一个脚本读不到的 cookie。
+    （不把固定口令放进网址：窗口的启动命令行别的程序也看得到）"""
+    now = time.time()
+    for k in [k for k, t in LAUNCH_CODES.items() if t < now]:
+        LAUNCH_CODES.pop(k, None)
+    code = secrets.token_urlsafe(18)
+    LAUNCH_CODES[code] = now + 120
+    return code
+
+
+FORBIDDEN_PAGE = ("<!doctype html><meta charset='utf-8'><title>Claude 助手</title>"
+                  "<body style='font:15px system-ui;padding:40px;line-height:1.8'>"
+                  "<h3>请从桌面快捷方式「Claude 助手」或 gui.bat 打开</h3>"
+                  "<p>这个页面只给助手自己的窗口用（防止别的程序冒充你操作）。</p></body>")
+
+
+async def index(request: web.Request) -> web.Response:
+    # 只有助手自己开的窗口能打开页面：第一次带一次性码换 cookie，之后靠 cookie。
+    # 以前任何能访问本机的程序（包括 Agent 自己跑的 curl）都能拿到页面里的口令，进而自己批准自己、改花费上限
+    code = request.query.get("k", "")
+    if code and LAUNCH_CODES.pop(code, 0) > time.time():
+        resp = web.HTTPFound("/")
+        resp.set_cookie(PAGE_COOKIE, TOKEN, httponly=True, samesite="Strict", path="/")
+        raise resp
+    if not secrets.compare_digest(request.cookies.get(PAGE_COOKIE, ""), TOKEN):
+        return web.Response(text=FORBIDDEN_PAGE, content_type="text/html", status=403,
+                            headers={"Cache-Control": "no-store"})
+    html = (GUI_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace("__TOKEN__", TOKEN).replace("__V__", STARTED)
+    # 页面只加载自己的东西：模型回答里就算混进了网络图片或外部脚本，浏览器也不会去请求
+    csp = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+           "script-src 'self'; "    # 不允许任何内联脚本、onclick= 和 javascript: 链接：混进页面的东西也执行不了
+           f"connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; "
+           "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    return web.Response(text=html, content_type="text/html",
+                        headers={"Cache-Control": "no-store", "Content-Security-Policy": csp})
+
+
+async def api_ping(request):
+    return ok(pid=os.getpid())
+
+
+async def api_launch_code(request):
+    """第二次双击图标时，新开的启动程序用它要一个一次性开窗口码（要先有口令，口令只存在程序自己的文件夹里）。"""
+    return ok(code=new_launch_code())
+
+
+async def api_sessions(request):
+    return ok(sessions=await asyncio.to_thread(list_sessions_json))
+
+
+async def api_rename(request):
+    sid = request.match_info["sid"]
+    title = " ".join(str((await request.json()).get("title", "")).split())[:80]
+    if not title:
+        return fail("名字不能为空")
+    await asyncio.to_thread(rename_session, sid, title, str(WORKSPACE))
+    if sid == RUNNER.session_id:
+        RUNNER.title = title
+        await RUNNER.emit_meta()
+    return ok()
+
+
+async def api_delete(request):
+    sid = request.match_info["sid"]
+    if sid == RUNNER.session_id:
+        if RUNNER.busy:
+            return fail("这个对话正在进行中，先点停止再删除")
+        await RUNNER.new_chat()
+    await asyncio.to_thread(delete_session, sid, str(WORKSPACE))
+    return ok()
+
+
+async def api_files(request):
+    return ok(groups=await asyncio.to_thread(list_files_json), workspace=str(WORKSPACE))
+
+
+# 可以直接用默认程序打开的文件类型（文档、表格、图片、网页、音视频等）
+# 点一下就直接打开的文件类型。旧版 Office（.doc .xls .ppt）和 .rtf 可能带宏或嵌入对象，不在这里：只在文件夹里选中，由你决定
+SAFE_OPEN = {
+    ".txt", ".md", ".csv", ".tsv", ".json", ".log", ".xml", ".yaml", ".yml", ".ini",
+    ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".tif", ".tiff",
+    ".html", ".htm", ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".mkv", ".zip", ".7z",
+}
+
+
+def find_in_workspace(name: str) -> Path | None:
+    """回答里只写了文件名（没写文件夹）时，按 output → uploads → 整个工作文件夹的顺序找。
+    按文件名精确比较（不当通配符），跳过依赖包这类大文件夹，最多看 2 万个文件：你自己选的大文件夹里也不会卡住。"""
+    skip = {".git", "node_modules", ".claude", "__pycache__", ".venv", "venv", "dist", "build", ".next", ".cache"}
+    target, seen = name.lower(), 0
+    for base in (OUTPUT, UPLOADS, WORKSPACE):
+        if not base.exists():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".venv")]
+            for f in filenames:
+                if f.lower() == target:
+                    return Path(dirpath) / f
+            seen += len(filenames)
+            if seen > 20000:
+                return None
+    return None
+
+
+async def api_open(request):
+    data = await request.json()
+    raw = str(data.get("path", "")).strip()
+    if raw in ("output", "uploads"):            # 你自己的文件夹里这两个子文件夹用到时才建：点“打开”时先建好
+        (WORKSPACE / raw).mkdir(parents=True, exist_ok=True)
+    p = inside_workspace(raw)
+    if (not p or not p.exists()) and raw and "/" not in raw and "\\" not in raw:
+        p = await asyncio.to_thread(find_in_workspace, raw)
+    if not p or not p.exists():
+        return fail(f"在工作文件夹里找不到“{short(raw, 60)}”")
+    if p.is_file() and not data.get("reveal") and p.suffix.lower() not in SAFE_OPEN:
+        # .bat / .vbs / .py / .exe 这类文件双击会直接运行：只在文件夹里显示，由你决定
+        subprocess.Popen(["explorer", "/select,", str(p)])
+        return ok(note="这类文件双击会直接运行程序，为了安全只在文件夹里帮你选中它。")
+    if data.get("reveal") and p.is_file():
+        subprocess.Popen(["explorer", "/select,", str(p)])
+    else:
+        os.startfile(str(p))  # noqa: S606  用系统默认程序打开
+    return ok()
+
+
+async def api_upload(request):
+    UPLOADS.mkdir(parents=True, exist_ok=True)
+    reader = await request.multipart()
+    saved = []
+    while (part := await reader.next()) is not None:
+        if not getattr(part, "filename", None):
+            continue
+        dest = unique_path(UPLOADS, safe_name(upload_name(part.filename)))
+        size = 0
+        try:
+            f = dest.open("xb")              # 同名文件同时上传也不会互相覆盖
+        except FileExistsError:
+            dest = unique_path(UPLOADS, f"{dest.stem}-{secrets.token_hex(2)}{dest.suffix}")
+            f = dest.open("xb")
+        with f:
+            while chunk := await part.read_chunk(1 << 16):
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    f.close()
+                    dest.unlink(missing_ok=True)
+                    return fail(f"{part.filename} 超过 50MB，太大了")
+                f.write(chunk)
+        saved.append({"name": dest.name, "path": dest.relative_to(WORKSPACE).as_posix(), "size": size})
+    return ok(files=saved)
+
+
+async def api_get_settings(request):
+    return ok(settings=settings_json(RUNNER.s))
+
+
+async def api_save_settings(request):
+    d = await request.json()
+    model, effort = d.get("main_model"), d.get("main_effort")
+    mode = d.get("approval_mode")
+    try:
+        budget = float(d.get("budget"))
+        goal_budget = float(d.get("goal_budget", RUNNER.s["goal_budget"]))
+        monthly_cap = float(d.get("monthly_cap", RUNNER.s["monthly_cap"]))
+        if "daily_cap" in d and d["daily_cap"] in (None, ""):
+            return fail("每日花费上限不能留空：不想限制就填 0")      # 以前留空会被当成 0（不限）悄悄存下
+        daily_cap = float(d.get("daily_cap", RUNNER.s.get("daily_cap") or 0))
+    except (TypeError, ValueError):
+        return fail("花费上限要填数字")
+    if not 0.1 <= goal_budget <= 100:
+        return fail("目标预算要在 $0.1 到 $100 之间")
+    if not 1 <= monthly_cap <= 10000:
+        return fail("每月花费上限要在 $1 到 $10000 之间")
+    if daily_cap and not 0.5 <= daily_cap <= monthly_cap:
+        return fail(f"每日花费上限要在 $0.5 到每月上限 ${monthly_cap:g} 之间（填 0 表示不限）")
+    goal_model = str(d.get("goal_model", RUNNER.s.get("goal_model") or "") or "")
+    if goal_model and goal_model not in MODEL_IDS:
+        return fail("目标模式的模型不对，请重新选一下")
+    if goal_budget > budget:
+        return fail(f"目标预算（${goal_budget:g}）不能超过单个对话花费上限（${budget:g}）：超过的部分会被对话上限先拦下，设了也没用")
+    if model not in MODEL_IDS or effort not in EFFORTS or mode not in ("auto", "bypass") or not 0.5 <= budget <= 200:
+        return fail("设置的值不对，请检查一下")
+    update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
+                "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if d.get("browser") else "0",
+                "ENABLE_DOCS_MCP": "1" if d.get("docs_mcp") else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
+                "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model})
+    RUNNER.s = load_settings()
+    if not RUNNER.busy:
+        await RUNNER.set_model(model, user=True)
+        if RUNNER.effort != effort:
+            await RUNNER.set_effort(effort)
+    await RUNNER.emit_meta()
+    return ok(note="已保存。模型马上生效，其余设置从下一个新对话开始生效。")
+
+
+async def api_memory(request):
+    text = str((await request.json()).get("text", ""))
+    if len(text) > 20000:
+        return fail("偏好写得太长了（这个文件每次对话都会发送，越短越省钱）")
+    MEMORY_FILE.write_text(text.rstrip() + "\n", encoding="utf-8")
+    return ok(note="已保存。从下一个新对话开始生效。")
+
+
+async def api_diff(request):
+    commit = request.query.get("commit", "")
+    path = request.query.get("path", "")
+    if not re.fullmatch(r"[0-9a-f]{4,40}", commit) or not inside_workspace(path):
+        return fail("参数不对")
+    text = await asyncio.to_thread(snapshots.commit_diff, commit, path)
+    return ok(diff=text[:200_000], truncated=len(text) > 200_000)
+
+
+async def api_calibrate(request):
+    """按网页上显示的剩余额度校准本机账本。"""
+    d = await request.json()
+    credit = ledger.monthly_credit()
+    try:
+        remaining = float(d.get("remaining"))
+    except (TypeError, ValueError):
+        return fail("请填网页上显示的剩余额度（数字，比如 179.19）")
+    if not 0 <= remaining <= credit:
+        return fail(f"剩余额度应该在 $0 到每月额度 ${credit:g} 之间")
+    diff = await asyncio.to_thread(ledger.calibrate, round(credit - remaining, 6))
+    _cycle_cache["v"] = None
+    await RUNNER.emit_meta()
+    return ok(diff=round(diff, 4), spent=round(credit - remaining, 4))
+
+
+async def api_usage(request):
+    days = {"7d": 7, "30d": 30, "all": None}.get(request.query.get("range", "cycle"), "cycle")
+    titles = {}
+    try:
+        titles = {x["id"]: x["title"] for x in await asyncio.to_thread(list_sessions_json)}
+    except Exception as e:  # noqa: BLE001
+        log(f"usage titles: {e!r}")
+    return ok(usage=await asyncio.to_thread(ledger.usage_report, days, titles))
+
+
+def all_session_titles() -> dict:
+    """所有文件夹里的对话标题（请求明细要用：帮手、换过文件夹的对话也要认得出来）。“后台对话”是程序自己开的。"""
+    out = {}
+    for info in list_sessions(limit=3000):
+        has_text = info.first_prompt or info.custom_title or info.summary
+        out[info.session_id] = {"title": session_title(info) if has_text else "", "hidden": info.tag == HIDDEN_TAG}
+    return out
+
+
+def activity_start(rng: str) -> float | None:
+    """请求明细的时间范围 → 起点（秒）。"""
+    now = dt.datetime.now()
+    if rng == "today":
+        return dt.datetime.combine(now.date(), dt.time()).timestamp()
+    if rng in ("7d", "30d"):                 # 和用量页一样按日历天算（含今天），两边的“近 7 天”是同一段
+        return dt.datetime.combine(now.date() - dt.timedelta(days=int(rng[:-1]) - 1), dt.time()).timestamp()
+    if rng == "cycle":
+        return dt.datetime.combine(ledger.cycle_start(), dt.time()).timestamp()
+    return None
+
+
+async def api_activity(request):
+    q = request.query
+    try:
+        offset, limit = int(q.get("offset", 0)), int(q.get("limit", 50))
+    except ValueError:
+        return fail("参数不对")
+    titles = {}
+    try:
+        titles = await asyncio.to_thread(all_session_titles)
+    except Exception as e:  # noqa: BLE001
+        log(f"activity titles: {e!r}")
+    data = await asyncio.to_thread(activity.query, activity_start(q.get("range", "today")), q.get("model", ""),
+                                   q.get("who", ""), q.get("sid", ""), q.get("kind", ""), offset, limit, titles)
+    data["current"] = RUNNER.session_id if RUNNER else None
+    return ok(**data)
+
+
+async def api_pin(request):
+    sid = request.match_info["sid"]
+    pinned = bool((await request.json()).get("pinned"))
+    await asyncio.to_thread(tag_session, sid, "pinned" if pinned else None, str(WORKSPACE))
+    return ok()
+
+
+def load_shortcuts() -> list[dict]:
+    try:
+        data = json.loads(SHORTCUTS_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return DEFAULT_SHORTCUTS
+
+
+async def api_get_shortcuts(request):
+    return ok(items=load_shortcuts())
+
+
+async def api_save_shortcuts(request):
+    items = (await request.json()).get("items")
+    if not isinstance(items, list) or len(items) > 60:
+        return fail("最多 60 条快捷指令")
+    clean = []
+    for x in items:
+        name = " ".join(str(x.get("name", "")).split())[:20]
+        text = str(x.get("text", ""))[:4000]
+        if name and text.strip():
+            clean.append({"name": name, "text": text})
+    SHORTCUTS_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=1), encoding="utf-8")
+    return ok(items=clean)
+
+
+def export_markdown(r: "Runner") -> str:
+    lines = [f"# {r.title or '对话记录'}", "", f"导出时间：{dt.datetime.now():%Y-%m-%d %H:%M}", ""]
+    for it in r.items:
+        k = it.get("kind")
+        if k == "user":
+            files = "（附件：" + "、".join(it["files"]) + "）" if it.get("files") else ""
+            lines += ["## 你", "", it.get("text", "") + files, ""]
+        elif k == "assistant" and not it.get("hidden") and it.get("text", "").strip():
+            lines += ["## Claude", "", it["text"], ""]
+        elif k == "tool":
+            lines += [f"> 步骤：{it.get('desc', '')}", ""]
+        elif k == "turn":
+            lines += [f"<sub>本轮 ${it.get('cost', 0):.4f}</sub>", ""]
+    return "\n".join(lines)
+
+
+async def api_export(request):
+    if not RUNNER.items:
+        return fail("这个对话还是空的")
+    name = safe_name(f"对话记录-{RUNNER.title or '未命名'}-{dt.datetime.now():%m%d-%H%M}.md")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    dest = unique_path(OUTPUT, name)
+    dest.write_text(export_markdown(RUNNER), encoding="utf-8")
+    return ok(path=dest.relative_to(WORKSPACE).as_posix())
+
+
+# ---- 工作文件夹：最近用过的、弹出系统的“选择文件夹”、切换（切换后程序自动重启几秒）----
+def workspace_json() -> dict:
+    recent = []
+    for r in load_workspaces().get("recent", []):
+        if isinstance(r, dict) and r.get("path"):
+            p = Path(r["path"])
+            recent.append({"path": str(p), "name": p.name, "snap": bool(r.get("snap")),
+                           "ok": workspace_problem(p) is None, "current": CUSTOM_WS and p == WORKSPACE})
+    return {"path": str(WORKSPACE), "name": WS_NAME, "custom": CUSTOM_WS, "home": str(HOME_WS),
+            "snap": snapshots.available(), "recent": recent, "note": WORKSPACE_NOTE}
+
+
+async def api_workspaces(request):
+    return ok(**workspace_json())
+
+
+def pick_folder_dialog(initial: str) -> str:
+    """弹出 Windows 自己的“选择文件夹”窗口（tkinter 在后台线程里开，用完就关）。"""
+    import tkinter
+    from tkinter import filedialog
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        return filedialog.askdirectory(parent=root, initialdir=initial, mustexist=True,
+                                       title="选择让 Agent 干活的文件夹") or ""
+    finally:
+        root.destroy()
+
+
+async def api_workspace_pick(request):
+    try:
+        path = await asyncio.to_thread(pick_folder_dialog, str(WORKSPACE if CUSTOM_WS else Path.home()))
+    except Exception as e:  # noqa: BLE001
+        log(f"folder dialog: {e!r}")
+        return fail("打不开选择文件夹的窗口，可以直接粘贴文件夹路径")
+    if not path:
+        return ok(path="")
+    why = workspace_problem(Path(path))
+    return ok(path=str(Path(path)), problem=why or "")
+
+
+async def api_switch_workspace(request):
+    d = await request.json()
+    raw = str(d.get("path") or "").strip().strip('"')
+    target = HOME_WS if d.get("home") or not raw else Path(raw)
+    why = workspace_problem(target)
+    if why:
+        return fail(why)
+    target = Path(os.path.expandvars(str(target))).expanduser().resolve()
+    if target == WORKSPACE.resolve():
+        return fail("现在用的就是这个文件夹")
+    if RUNNER.busy or RUNNER.queue:
+        return fail("Agent 正在干活，等它做完再换文件夹")
+    custom = target != HOME_WS.resolve()
+    snap = True
+    if custom:
+        snap = await asyncio.to_thread(folder_fits_snapshots, target)
+        remember_workspace(target, snap)
+    update_env({"WORKSPACE_DIR": str(target) if custom else ""})
+    log(f"switch workspace -> {target}")
+    RESTART.set()
+    return ok(name=target.name if custom else "workspace（默认）", snap=snap)
+
+
+async def api_rewrite(request):
+    """用 Haiku 把你的提示词改写得更清楚（每次不到 0.01 美分）。不会自动发送，改完放回输入框给你确认。"""
+    text = str((await request.json()).get("text", "")).strip()
+    if not text:
+        return fail("先在输入框里写点什么")
+    if len(text) > 8000:
+        return fail("太长了，这么长的内容直接发就好")
+    if not RUNNER.s["api_key"]:
+        return fail("还没有设置 API key")
+
+    def run() -> tuple[str, float]:
+        r = api_client(RUNNER.s).messages.create(
+            model="claude-haiku-5-5", max_tokens=1500, output_config={"effort": "low"},
+            system=REWRITE_SYSTEM, messages=[{"role": "user", "content": text}])
+        cost = (r.usage.input_tokens * 0.10 + r.usage.output_tokens * 0.50) / 1e6
+        ledger.record("rewrite", RUNNER.session_id or "", cost,
+                      {"input": r.usage.input_tokens, "output": r.usage.output_tokens}, "claude-haiku-5-5")
+        return next((b.text for b in r.content if b.type == "text"), "").strip(), cost
+
+    try:
+        new, cost = await asyncio.to_thread(run)
+    except Exception as e:  # noqa: BLE001
+        log(f"rewrite: {e!r}")
+        return fail(f"优化失败：{short(e, 150)}")
+    if not new:
+        return fail("没有得到改写结果，原文保持不变")
+    return ok(text=new, cost=cost)
+
+
+def clipboard_image_bytes() -> bytes | None:
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grabclipboard()
+    except Exception:  # noqa: BLE001
+        return None
+    if img is None or isinstance(img, list):
+        return None
+    import io
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+async def api_screenshot(request):
+    """截图提问：打开 Windows 自带的截图工具，你框选后图片进剪贴板，这里等着取出来存到 uploads。"""
+    import ctypes
+
+    seq = ctypes.windll.user32.GetClipboardSequenceNumber
+    before = seq()
+    RUNNER.shot_cancel = False
+    if (await request.json()).get("launch", True):
+        try:
+            os.startfile("ms-screenclip:")  # noqa: S606
+        except OSError as e:
+            return fail(f"打不开截图工具：{e}")
+    for _ in range(180):             # 最多等 90 秒
+        await asyncio.sleep(0.5)
+        if RUNNER.shot_cancel:
+            return fail("已取消截图")
+        if seq() == before:
+            continue
+        before = seq()
+        now = await asyncio.to_thread(clipboard_image_bytes)
+        if now:
+            UPLOADS.mkdir(parents=True, exist_ok=True)
+            dest = unique_path(UPLOADS, f"截图-{dt.datetime.now():%m%d-%H%M%S}.png")
+            dest.write_bytes(now)
+            return ok(name=dest.name, path=dest.relative_to(WORKSPACE).as_posix())
+    return fail("没等到截图（90 秒内没有截）。可以再点一次。")
+
+
+async def api_screenshot_cancel(request):
+    RUNNER.shot_cancel = True
+    return ok()
+
+
+async def api_set_key(request):
+    import anthropic
+
+    d = await request.json()
+    key = str(d.get("key", "")).strip().strip('"').strip("'")
+    if not key.startswith("sk-ant-") or len(key) < 40 or any(c.isspace() for c in key):
+        return fail("格式不对：key 应该以 sk-ant- 开头，中间没有空格。复制的时候别漏了字符。")
+    ws_id = RUNNER.s.get("workspace_id") or ""
+
+    def check() -> int:
+        c = anthropic.Anthropic(api_key=key, max_retries=1,
+                                default_headers={"anthropic-workspace-id": ws_id} if ws_id else None)
+        return len(list(c.models.list()))
+
+    try:
+        await asyncio.to_thread(check)
+    except anthropic.AuthenticationError:
+        return fail("这个 key 无效（可能复制不完整、已删除或已过期）。")
+    except anthropic.APIConnectionError:
+        return fail("连不上 Anthropic 服务器，检查一下网络或代理。")
+    except anthropic.APIStatusError as e:
+        return fail(WORKSPACE_HELP if is_workspace_error(str(e)) else f"验证失败：{short(e, 200)}")
+    days = d.get("days")
+    expires = (dt.date.today() + dt.timedelta(days=int(days))).isoformat() if days else ""
+    update_env({"ANTHROPIC_API_KEY": key, "KEY_EXPIRES": expires})
+    RUNNER.s = load_settings()
+    if not RUNNER.busy:
+        await RUNNER.close_client()   # 下一句话用新 key 重新连接
+    await RUNNER.emit_meta()
+    return ok(masked=mask(key), expires=expires)
+
+
+async def ws_handler(request: web.Request):
+    origin = request.headers.get("Origin")
+    if request.query.get("t") != TOKEN or (origin and origin not in {f"http://{h}" for h in allowed_hosts()}):
+        raise web.HTTPForbidden(text="forbidden")
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8 * 1024 * 1024)
+    await ws.prepare(request)
+    RUNNER.clients.add(ws)
+    WATCH.touch(True)
+    await RUNNER.emit(RUNNER.snapshot(), only=ws)
+    try:
+        async for m in ws:
+            if m.type == WSMsgType.TEXT:
+                try:
+                    await on_ws_message(ws, json.loads(m.data))
+                except Exception as e:  # noqa: BLE001
+                    log(traceback.format_exc())
+                    await RUNNER.toast(ws, explain_exception(e), "error")
+    finally:
+        RUNNER.clients.discard(ws)
+        WATCH.touch()
+    return ws
+
+
+async def on_ws_message(ws, m: dict) -> None:
+    r, kind = RUNNER, m.get("type")
+    if kind == "approve":
+        r.resolve(str(m.get("id")), {"choice": m.get("choice"), "reason": m.get("reason", "")})
+        return
+    if kind == "answer":
+        r.resolve(str(m.get("id")), {"answers": m.get("answers")} if m.get("answers") else None)
+        return
+    if kind == "stop":
+        await r.stop()
+        return
+    if kind == "ping":
+        return
+    if kind == "plan_exit":
+        await r.exit_plan()
+        return
+    if kind == "goal_resume":
+        if r.busy:
+            await r.toast(ws, "Agent 正在干活，等它做完再继续目标", "error")
+        else:
+            r.user_stopped = r.interrupted = False
+            await r.resume_goal()
+        return
+    if kind == "goal_stop":
+        await r.stop_goal()
+        return
+    if kind == "warm":
+        r.bg(r.warm())
+        return
+    if kind == "unqueue":
+        i, shown = int(m.get("idx", -1)), str(m.get("text") or "")
+        labels = [queue_label(q) for q in r.queue]
+        if shown and not (0 <= i < len(labels) and labels[i] == shown):
+            i = labels.index(shown) if shown in labels else -1   # 前面那条刚发出去、位置变了：按内容找
+        if 0 <= i < len(r.queue):
+            r.queue.pop(i)
+            await r.emit_meta()
+        return
+    if kind == "send":
+        await r.mark_block_retried(str(m.get("text", "")).strip())
+    display = short(str(m.get("display") or ""), 200) or None    # /review 这类命令：对话里只显示命令本身
+    if kind == "send" and r.busy:
+        text = str(m.get("text", "")).strip()
+        files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
+        if text or files:
+            r.queue.append({"text": text or "请看一下我上传的文件。", "files": files, "display": display})
+            await r.emit_meta()
+            await r.toast(ws, "已排队：当前任务做完后自动发送", "ok")
+        return
+    if kind == "goal" and r.busy:
+        # 目标也能排队：一个做完接着下一个，每个在新对话里做（各管各的，不背着上一段的上下文，省钱）
+        text = str(m.get("text", "")).strip()
+        if text:
+            r.queue.append({"text": text, "files": [], "goal": True})
+            await r.emit_meta()
+            await r.toast(ws, "已排队：当前任务做完后，在新对话里开始这个目标", "ok")
+        return
+    if kind == "approval" and m.get("mode") in ("auto", "bypass"):
+        await r.set_approval(m["mode"])
+        return
+    # 上下文大小、闲置压缩开关只是改设置：正在干活时也能改，下一句话（重新连接时）生效
+    if kind == "context_size":
+        try:
+            v = int(m.get("value") or 0)
+        except (TypeError, ValueError):
+            v = 0
+        if v not in CONTEXT_SIZES:
+            await r.toast(ws, "上下文大小不对", "error")
+            return
+        update_env({"COMPACT_AT_TOKENS": str(v)})
+        r.s = load_settings()           # 下一句话按新上限重新连接（接着同一个对话）
+        await r.emit_meta()
+        return
+    if kind == "idle_compact":
+        update_env({"IDLE_COMPACT": "1" if m.get("on") else "0"})
+        r.s = load_settings()
+        await r.emit_meta()
+        return
+    if RESTART.is_set():
+        await r.toast(ws, "正在切换工作文件夹，几秒后自动刷新。", "error")
+        return
+    if r.switching:
+        await r.toast(ws, "正在切换对话，稍等一下再试。", "error")
+        return
+    if r.busy:
+        await r.toast(ws, "Agent 正在干活，等它做完，或者先点停止。", "error")
+        return
+    r.user_stopped = r.interrupted = False      # 你开始一件新事：上一次停止留下的标记清掉（准备期间再点停止才算数）
+    if kind == "send":
+        text = str(m.get("text", "")).strip()
+        files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
+        if text or files:
+            await r.send(text or "请看一下我上传的文件。", files, display)
+    elif kind == "new":
+        await r.new_chat()
+    elif kind == "open":
+        await r.open_session(str(m.get("id")))
+    elif kind == "model" and m.get("model") in MODEL_IDS:
+        await r.set_model(m["model"], user=True)
+    elif kind == "effort" and m.get("effort") in EFFORTS:
+        await r.set_effort(m["effort"])
+    elif kind == "undo":
+        await r.undo(int(m.get("idx", -1)), ws)
+    elif kind == "handoff":
+        await r.handoff()
+    elif kind == "plan":
+        text = str(m.get("text", "")).strip()
+        if text:
+            await r.start_plan(text)
+    elif kind == "goal":
+        text = str(m.get("text", "")).strip()
+        if text:
+            await r.start_goal(text)
+    elif kind == "retry":
+        await r.retry()
+    elif kind == "compact":
+        if r.client:
+            await r.compact()
+        else:
+            await r.toast(ws, "这个对话还没开始，或者已经很短了，不需要压缩。")
+
+
+
+def make_app() -> web.Application:
+    app = web.Application(middlewares=[guard], client_max_size=MAX_UPLOAD + 1024 * 1024)
+    app.router.add_get("/", index)
+    app.router.add_static("/static/", GUI_DIR)
+    app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/api/ping", api_ping)
+    app.router.add_post("/api/launch-code", api_launch_code)
+    app.router.add_get("/api/sessions", api_sessions)
+    app.router.add_post("/api/sessions/{sid}/rename", api_rename)
+    app.router.add_post("/api/sessions/{sid}/delete", api_delete)
+    app.router.add_get("/api/files", api_files)
+    app.router.add_post("/api/open", api_open)
+    app.router.add_post("/api/upload", api_upload)
+    app.router.add_get("/api/settings", api_get_settings)
+    app.router.add_post("/api/settings", api_save_settings)
+    app.router.add_post("/api/key", api_set_key)
+    app.router.add_post("/api/memory", api_memory)
+    app.router.add_get("/api/diff", api_diff)
+    app.router.add_get("/api/usage", api_usage)
+    app.router.add_get("/api/activity", api_activity)
+    app.router.add_post("/api/calibrate", api_calibrate)
+    app.router.add_post("/api/sessions/{sid}/pin", api_pin)
+    app.router.add_get("/api/shortcuts", api_get_shortcuts)
+    app.router.add_post("/api/shortcuts", api_save_shortcuts)
+    app.router.add_post("/api/export", api_export)
+    app.router.add_post("/api/rewrite", api_rewrite)
+    app.router.add_post("/api/screenshot", api_screenshot)
+    app.router.add_post("/api/screenshot/cancel", api_screenshot_cancel)
+    app.router.add_get("/api/workspaces", api_workspaces)
+    app.router.add_post("/api/workspace/pick", api_workspace_pick)
+    app.router.add_post("/api/workspace", api_switch_workspace)
+    return app
+
+
+# ---------------------------------------------------------------------------
+# 窗口和生命周期
+# ---------------------------------------------------------------------------
+
+class Watch:
+    """没有窗口连着一段时间后自动退出，避免后台服务一直挂着。"""
+
+    def __init__(self) -> None:
+        self.last = time.time()
+        self.had_client = False
+
+    def touch(self, connected: bool = False) -> None:
+        self.last = time.time()
+        self.had_client = self.had_client or connected
+
+
+WATCH = Watch()
+
+
+def find_browser() -> str | None:
+    candidates = []
+    for env in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(Path(base) / "Microsoft/Edge/Application/msedge.exe")
+            candidates.append(Path(base) / "Google/Chrome/Application/chrome.exe")
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return shutil.which("msedge") or shutil.which("chrome")
+
+
+def open_window(port: int, code: str | None = None):
+    """code：一次性开窗口码。本进程就是后台时自己生成；后台已经在跑时，向它要一个（见 main）。"""
+    url = f"http://127.0.0.1:{port}/?k={code or new_launch_code()}"
+    exe = find_browser()
+    if exe:
+        try:
+            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={WINDOW_PROFILE}",
+                                     "--window-size=1320,880", "--no-first-run", "--no-default-browser-check",
+                                     "--disable-features=Translate", "--lang=zh-CN"])
+        except OSError as e:
+            log(f"open window: {e!r}")
+    webbrowser.open(url)
+    return None
+
+
+def running_server() -> dict | None:
+    try:
+        info = json.loads(SERVER_FILE.read_text(encoding="utf-8"))
+        req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/api/ping", headers={"X-Token": info["token"]})
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return info if resp.status == 200 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pick_port(wait: bool = False) -> int:
+    """wait：换工作文件夹后重启时，等旧进程把端口让出来（最多 15 秒），已经打开的窗口才能连回同一个地址。"""
+    deadline = time.time() + (15 if wait else 0)
+    while True:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", PREFERRED_PORT))
+                return PREFERRED_PORT
+            except OSError:
+                pass
+        if time.time() >= deadline:
+            break
+        time.sleep(0.3)
+    with socket.socket() as sock:
+        try:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+        except OSError:
+            raise RuntimeError("找不到可用的端口") from None
+
+
+async def serve(no_window: bool) -> None:
+    global RUNNER
+    RUNNER = Runner()
+    app = make_app()
+    web_runner = web.AppRunner(app, access_log=None)
+    await web_runner.setup()
+    await web.TCPSite(web_runner, "127.0.0.1", PORT).start()
+    SERVER_FILE.write_text(json.dumps({"port": PORT, "token": TOKEN, "pid": os.getpid()}), encoding="utf-8")
+    log(f"started on {PORT}" + (f" in {WORKSPACE}" if CUSTOM_WS else ""))
+    window = None if no_window else open_window(PORT)
+    awake, ledger_seen = False, ledger.stamp()
+    try:
+        while True:
+            await asyncio.sleep(2)
+            if RUNNER.busy != awake:            # 干活期间不让电脑自动睡眠（过夜跑排队的目标），干完恢复
+                awake = RUNNER.busy
+                keep_awake(awake)
+            if RUNNER.clients and (st := ledger.stamp()) != ledger_seen:
+                # 账本变了（包括命令行版、批量处理、别的进程花的钱）：左下角马上跟着更新（以前只在这个窗口自己干活时才刷新）
+                ledger_seen = st
+                _cycle_cache["v"] = None
+                await RUNNER.emit_meta()
+            if RESTART.is_set():                # 换了工作文件夹：退出，由新进程接着服务
+                break
+            try:
+                await RUNNER.idle_tick()        # 对话放着快 1 小时：趁缓存还在先压缩（只在窗口开着时）
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+            if RUNNER.clients:
+                WATCH.touch(True)
+                continue
+            idle = time.time() - WATCH.last
+            # 还在干活、或者还有排着的目标时关了窗口：后台接着做完（以前只等 10 分钟就退出，排队的目标全没了）。
+            # 目标都有预算、次数和每日上限兜底，不会无限跑；再加一个 12 小时的保险
+            if (RUNNER.busy or RUNNER.queue) and idle < BUSY_GRACE:
+                continue
+            if window is not None and window.poll() is not None and WATCH.had_client and idle > 8:
+                break
+            if idle > (90 if WATCH.had_client else 240):
+                break
+    finally:
+        log("stopping")
+        if RESTART.is_set():
+            # 先叫新进程起来（它会等端口让出来），再主动关掉网页的连接：不然要等连接超时，换文件夹得半分钟
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--no-window", "--restart"],
+                             cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for ws in list(RUNNER.clients):
+            try:
+                await ws.close(code=1012, message=b"restart")    # 1012：服务重启，网页会自动重连
+            except Exception:  # noqa: BLE001
+                pass
+        await RUNNER.stop()
+        await RUNNER.close_client()
+        await web_runner.cleanup()
+        try:
+            if json.loads(SERVER_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                SERVER_FILE.unlink()
+        except (OSError, ValueError):
+            pass
+
+
+BUSY_GRACE = 12 * 3600          # 关了窗口以后，后台最多再接着干多久（秒）
+
+
+def keep_awake(on: bool) -> None:
+    """干活时请 Windows 别自动睡眠（屏幕照常可以关）；没活了撤销。进程退出时 Windows 也会自动撤销。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception as e:  # noqa: BLE001
+        log(f"keep awake: {e!r}")
+
+
+def message_box(text: str) -> None:
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, text, "Claude 助手", 0x10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def hide_child_consoles() -> None:
+    """用 pythonw 启动时没有控制台，子程序（git、Agent 程序、PowerShell）会各自弹出黑窗口。
+    这里先建一个隐藏的控制台，子程序都用它，就不会闪窗口了。"""
+    if os.name != "nt" or not sys.executable.lower().endswith("pythonw.exe"):
+        return
+    try:
+        import ctypes
+        k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+        if not k32.GetConsoleWindow() and k32.AllocConsole():
+            u32.ShowWindow(k32.GetConsoleWindow(), 0)
+    except Exception as e:  # noqa: BLE001
+        log(f"hide console: {e!r}")
+
+
+def main() -> None:
+    global PORT
+    no_window = "--no-window" in sys.argv
+    try:
+        info = running_server()
+        if info and not no_window:
+            # 已经开着：向正在运行的后台要一个一次性开窗口码，再开一个窗口
+            req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/api/launch-code", method="POST",
+                                         headers={"X-Token": info["token"]})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                open_window(info["port"], json.loads(resp.read())["code"])
+            return
+        hide_child_consoles()
+        snapshots.ensure_repo()
+        if not CUSTOM_WS:
+            UPLOADS.mkdir(parents=True, exist_ok=True)   # 你自己选的文件夹里，上传时才建
+        PORT = pick_port(wait="--restart" in sys.argv)
+        if "--restart" in sys.argv and PORT != PREFERRED_PORT:
+            no_window = False      # 换文件夹重启后没拿回原来的端口：旧窗口连不上了，开个新窗口
+        asyncio.run(serve(no_window))
+    except KeyboardInterrupt:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log(traceback.format_exc())
+        message_box(f"Claude 助手启动失败：\n{short(e, 300)}\n\n详细信息在 logs\\gui.log")
+
+
+if __name__ == "__main__":
+    main()

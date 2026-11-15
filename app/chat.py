@@ -1,0 +1,482 @@
+"""和 Agent 对话。双击 chat.bat 启动，输入 /help 查看命令。
+
+也可以一次性执行一个任务后退出：  chat.bat 帮我把 output 里的表格汇总一下
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ledger  # noqa: E402
+import snapshots  # noqa: E402
+from common import (CLAUDE_HOME, LOGS, WORKSPACE, api_error_help, build_options,  # noqa: E402
+                    command_policy, load_settings, require_api_key)
+
+from claude_agent_sdk import (  # noqa: E402
+    AssistantMessage,
+    ClaudeSDKClient,
+    CLINotFoundError,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ProcessError,
+    ResultError,
+    ResultMessage,
+    SystemMessage,
+    TextBlock,
+    ToolUseBlock,
+)
+
+LAST_SESSION = CLAUDE_HOME / "last_session.txt"
+STDERR_LOG = LOGS / "cli-stderr.log"
+HANDOFF_FILE = "PROGRESS.md"
+CONTEXT_NUDGE_TOKENS = 120_000
+MODEL_ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+
+NO_COLOR = bool(os.environ.get("NO_COLOR"))
+GRAY, CYAN, YELLOW, RED, RESET = ("", "", "", "", "") if NO_COLOR else (
+    "\033[90m", "\033[96m", "\033[93m", "\033[91m", "\033[0m")
+
+HELP = f"""
+命令（在“你>”后面输入）：
+  /help          显示这份说明
+  /new           开始新对话（清空记忆。最省钱的习惯：一件事一个对话）
+  /handoff       让 agent 把进度写进 {HANDOFF_FILE}，再开新对话接着干（长任务省钱）
+  /resume        接着上一次关掉的对话继续
+  /model 名字    换主模型：opus / sonnet / haiku（只影响当前对话）
+  /cost          查看花费
+  /context       查看当前对话占用了多少上下文
+  /undo          撤销 agent 最近一轮对文件的改动
+  /history       查看自动存档记录
+  /paste         粘贴多行文字（粘完后单独一行输入 /end）
+  /exit          退出
+小技巧：把文件放进 workspace 文件夹，然后直接说“帮我看看 xxx.xlsx”。
+""".rstrip()
+
+HANDOFF_PROMPT = f"""请把当前任务的进度写进 {HANDOFF_FILE}（覆盖旧内容，60 行以内），用这五个标题：
+## 目标
+## 用户的要求和偏好
+## 已经发现的重要信息
+## 已完成 / 还没完成
+## 相关文件
+只写接手的人需要知道的内容。写完只回复“已写好”。"""
+
+HANDOFF_RESUME = f"接着之前的任务继续。先读 {HANDOFF_FILE}，用三句话总结目前进度和你建议的下一步，等我确认再动手。"
+
+
+class SessionState:
+    def __init__(self) -> None:
+        self.session_id: str | None = None
+        self.cost_seen = 0.0          # SDK 报告的本会话累计花费
+        self.model_prev: dict = {}    # SDK 报告的按模型累计用量（用来算每轮增量）
+        self.turn = 0
+        self.allow_all_commands = False
+        self.nudged = False
+
+
+STATE = SessionState()
+S: dict = {}
+
+
+# ---------------------------------------------------------------------------
+# 小工具
+# ---------------------------------------------------------------------------
+
+async def ask(prompt: str) -> str:
+    return (await asyncio.to_thread(input, prompt)).strip()
+
+
+def short(v, n: int = 160) -> str:
+    s = " ".join(str(v).split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def rel(path) -> str:
+    if not path:
+        return "?"
+    try:
+        return str(Path(path).resolve().relative_to(WORKSPACE.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def log_stderr(line: str) -> None:
+    with STDERR_LOG.open("a", encoding="utf-8") as f:
+        f.write(line.rstrip() + "\n")
+
+
+# ---------------------------------------------------------------------------
+# 权限：运行命令前问你
+# ---------------------------------------------------------------------------
+
+async def answer_questions(input_data: dict) -> PermissionResultAllow:
+    """Agent 主动提问（选择题）时，在终端里显示选项并收集回答。"""
+    answers = {}
+    for q in input_data.get("questions", []):
+        print(f"\n{YELLOW}  ? {q.get('question', '')}{RESET}")
+        options = q.get("options", [])
+        for i, opt in enumerate(options, 1):
+            print(f"    {i}. {opt.get('label', '')}  {GRAY}{opt.get('description', '')}{RESET}")
+        tip = "输入编号（多选用逗号隔开），或直接打字回答" if q.get("multiSelect") else "输入编号，或直接打字回答"
+        reply = await ask(f"    {tip}> ")
+        try:
+            idx = [int(x.strip()) - 1 for x in reply.replace("，", ",").split(",")]
+            labels = [options[i]["label"] for i in idx if 0 <= i < len(options)]
+            answers[q.get("question", "")] = ", ".join(labels) if labels else reply
+        except ValueError:
+            answers[q.get("question", "")] = reply
+    return PermissionResultAllow(updated_input={"questions": input_data.get("questions", []), "answers": answers})
+
+
+async def can_use_tool(tool_name: str, input_data: dict, context):
+    if tool_name == "AskUserQuestion":
+        return await answer_questions(input_data)
+
+    is_cmd = tool_name in ("Bash", "PowerShell")
+    if is_cmd and (STATE.allow_all_commands or command_policy(input_data.get("command", ""))[0] == "allow"):
+        return PermissionResultAllow(updated_input=input_data)
+
+    print()
+    if is_cmd:
+        print(f"{YELLOW}  ┌ Agent 想运行一条命令{RESET}")
+        if input_data.get("description"):
+            print(f"  │ 用途：{input_data['description']}")
+        print(f"  │ 命令：{input_data.get('command', '')}")
+        hint = "y=允许   a=这次对话的命令都允许   n=拒绝（可在 n 后空格写原因）"
+    else:
+        target = input_data.get("file_path") or input_data.get("url") or input_data.get("path") or short(input_data, 200)
+        print(f"{YELLOW}  ┌ Agent 想使用 {tool_name}{RESET}")
+        print(f"  │ 对象：{target}")
+        hint = "y=允许   n=拒绝（可在 n 后空格写原因）"
+    ans = await ask(f"  └ {hint}\n    你的选择> ")
+
+    first, _, rest = ans.partition(" ")
+    f = first.lower()
+    if f in ("y", "yes", "ok", "是", "好", "允许"):
+        return PermissionResultAllow(updated_input=input_data)
+    if f == "a" and is_cmd:
+        STATE.allow_all_commands = True
+        print(f"{GRAY}  （这次对话后面的命令不再询问，/new 后恢复询问）{RESET}")
+        return PermissionResultAllow(updated_input=input_data)
+    reason = rest.strip() if f in ("n", "no", "不", "否", "拒绝") else ans
+    return PermissionResultDeny(
+        message="用户拒绝了这个操作。" + (f"用户的话：{reason}" if reason else "请换一种不需要它的方法，或者先问用户。")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 显示 agent 的输出
+# ---------------------------------------------------------------------------
+
+def describe_tool(b: ToolUseBlock) -> str | None:
+    n, i = b.name, (b.input or {})
+    if n == "Agent":
+        return f"交给帮手「{i.get('subagent_type', '?')}」：{short(i.get('description', ''), 80)}"
+    if n == "Read":
+        return f"读取 {rel(i.get('file_path'))}"
+    if n == "Write":
+        return f"写入 {rel(i.get('file_path'))}"
+    if n == "Edit":
+        return f"修改 {rel(i.get('file_path'))}"
+    if n == "Glob":
+        return f"找文件 {i.get('pattern', '')}"
+    if n == "Grep":
+        return f"搜索内容 “{short(i.get('pattern', ''), 60)}”"
+    if n == "WebSearch":
+        return f"上网搜索：{short(i.get('query', ''), 80)}"
+    if n == "WebFetch":
+        return f"打开网页：{short(i.get('url', ''), 100)}"
+    if n in ("Bash", "PowerShell"):
+        return f"运行命令：{short(i.get('command', ''), 120)}"
+    if n == "Skill":
+        return f"使用技能：{i.get('skill') or i.get('command') or ''}"
+    if n.startswith("mcp__browser__"):
+        return f"浏览器：{n.removeprefix('mcp__browser__')}"
+    if n.startswith("mcp__context7__"):
+        return f"查编程文档：{short(i.get('libraryName') or i.get('query') or i.get('libraryId') or '', 60)}"
+    if n == "ExitPlanMode":
+        return "提交方案，等你批准"
+    if n.startswith("Task") or n in ("AskUserQuestion", "ToolSearch"):
+        return None
+    return n
+
+
+def show(msg) -> None:
+    if isinstance(msg, SystemMessage):
+        if msg.subtype == "init":
+            STATE.session_id = (msg.data or {}).get("session_id") or STATE.session_id
+        return
+    if isinstance(msg, AssistantMessage):
+        nested = msg.parent_tool_use_id is not None   # 帮手（子 agent）发出的消息
+        if msg.error and not nested:
+            return      # Claude 程序自己生成的英文报错：这一轮结束时会用中文说明
+        for b in msg.content:
+            if isinstance(b, TextBlock) and b.text.strip() and not nested:
+                print(f"\n{CYAN}Claude：{RESET}{b.text.strip()}")
+            elif isinstance(b, ToolUseBlock):
+                d = describe_tool(b)
+                if d:
+                    print(f"{GRAY}  {'   ↳ ' if nested else '· '}{d}{RESET}")
+
+
+def explain_error(msg: ResultMessage) -> None:
+    text = " ".join(msg.errors or []) + " " + (msg.result or "")
+    if msg.subtype == "error_max_budget_usd" and (hit := ledger.spend_cap_hit(S)):   # 是每月 / 每日上限到了
+        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。"
+                                                    if hit[0] == "month" else "明天会自动恢复；着急的话在 .env 里调高 DAILY_CAP_USD。"))
+    elif msg.subtype == "error_max_budget_usd":
+        print(f"{RED}[到达单次对话花费上限 ${S['budget']:.0f}]{RESET} 输入 /new 开新对话，"
+              f"或在 .env 里调高 SESSION_BUDGET_USD。")
+    elif known := api_error_help(text, msg.api_error_status):
+        hint, action = known
+        if action == "settings":
+            hint += "（命令行版：改 .env 里的设置，或者在图形界面的“设置”里改）"
+        elif action == "new":
+            hint += "（命令行版：输入 /new 开新对话）"
+        print(f"{RED}[出错了]{RESET} {hint}")
+    else:
+        print(f"{RED}[出错了]{RESET} {short(text, 300) or msg.subtype}\n  详细日志：{STDERR_LOG}")
+
+
+def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
+    total = msg.total_cost_usd or 0.0
+    delta = total - STATE.cost_seen if total >= STATE.cost_seen else total
+    STATE.cost_seen = total
+    STATE.session_id = msg.session_id or STATE.session_id
+    if STATE.session_id:
+        LAST_SESSION.write_text(STATE.session_id, encoding="utf-8")
+
+    deltas = ledger.model_deltas(STATE.model_prev, msg.model_usage)
+    turn_usage = ledger.sum_deltas(deltas)
+    ledger.record_models("chat", STATE.session_id or "", deltas, fallback_cost=delta)
+
+    STATE.turn += 1
+    changed = snapshots.snapshot_agent_turn(STATE.turn, prompt)
+
+    parts = [f"本轮 ${delta:.4f}", f"本次对话 ${total:.3f}（上限 ${S['budget']:.0f}）"]
+    hit = ledger.cache_hit_rate(turn_usage)
+    if hit is not None:
+        parts.append(f"缓存命中 {hit:.0%}")
+    parts.append(f"{time.time() - started:.0f} 秒")
+    if changed:
+        parts.append("文件已存档，可 /undo")
+    print(f"{GRAY}  ── {' ｜ '.join(parts)} ──{RESET}")
+
+    if msg.is_error or msg.subtype != "success":
+        explain_error(msg)
+
+
+async def maybe_nudge(client: ClaudeSDKClient) -> None:
+    """对话太长时提醒开新对话：上下文越长，每一轮都越贵。"""
+    if STATE.nudged:
+        return
+    try:
+        cu = await asyncio.wait_for(client.get_context_usage(), timeout=10)
+    except Exception:
+        return
+    tokens = int(cu.get("totalTokens", 0) or 0)
+    if tokens > CONTEXT_NUDGE_TOKENS:
+        STATE.nudged = True
+        print(f"{YELLOW}  [省钱提示] 这个对话已经占用约 {tokens // 1000}K token 的上下文。每次请求都要重读一遍："
+              f"缓存只是打折（约 5% 价），内容越长折后也越贵。"
+              f"\n  同一件事接着做没关系；换一件事时，输入 /handoff 交接后开新对话，或直接 /new。{RESET}")
+
+
+# ---------------------------------------------------------------------------
+# 对话主循环
+# ---------------------------------------------------------------------------
+
+async def run_turn(client: ClaudeSDKClient, text: str) -> None:
+    hit = ledger.spend_cap_hit(S)      # 每月、每日花费上限（和图形界面同一套设置）
+    if hit:
+        print(f"{RED}{hit[1]}，这句话没有发出去。"
+              + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。" if hit[0] == "month"
+                 else "明天会自动恢复；着急的话在 .env 里调高 DAILY_CAP_USD。") + RESET)
+        return
+    snapshots.snapshot_user_changes()
+    started = time.time()
+    await client.query(text)
+    async for msg in client.receive_response():
+        if isinstance(msg, ResultMessage):
+            on_result(msg, text, started)
+        else:
+            show(msg)
+    await maybe_nudge(client)
+
+
+async def read_paste() -> str:
+    print(f"{GRAY}  粘贴内容，完成后单独一行输入 /end{RESET}")
+    lines = []
+    while True:
+        line = await asyncio.to_thread(input)
+        if line.strip() == "/end":
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+async def run_session(resume: str | None = None, first_prompt: str | None = None,
+                      one_shot: bool = False) -> tuple[str, str | None]:
+    """跑一个会话。返回下一步动作：("exit"|"new"|"resume"|"handoff", 参数)。"""
+    global STATE
+    STATE = SessionState()
+    if resume:
+        # 接着旧对话：Claude 程序会从记录里恢复这个对话的累计花费，报告的累计数从那里接着加。以它为起点，
+        # 不然第一轮会把之前的花费再记一遍
+        base = ledger.restored_cost(resume)
+        if base:
+            STATE.cost_seen = base[0]
+            ledger.model_deltas(STATE.model_prev, base[1])
+    options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
+    # 交给 Claude 程序的上限：这个对话（接着旧对话时扣掉之前已经花的）、这个月、今天剩下的额度里最少的那个
+    left = [S["budget"] - (ledger.session_cost(resume) if resume else 0), S["monthly_cap"] - ledger.spent_this_cycle()]
+    if S.get("daily_cap"):
+        left.append(S["daily_cap"] - ledger.spent_today())
+    options = dataclasses.replace(options, max_budget_usd=max(0.05, min(left)))
+
+    async with ClaudeSDKClient(options=options) as client:
+        if resume:
+            print(f"{GRAY}  已接上次的对话。{RESET}")
+        if first_prompt:
+            await run_turn(client, first_prompt)
+        if one_shot:
+            return ("exit", None)
+
+        while True:
+            text = await ask(f"\n{YELLOW}你>{RESET} ")
+            if not text:
+                continue
+            try:
+                action = await handle_input(client, text)
+            except ResultError as e:             # 这一轮出错了（比如额度、网络），提示后继续
+                known = api_error_help(str(e))
+                print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
+                action = None
+            except (CLINotFoundError, ProcessError):
+                raise
+            except Exception as e:  # 网络断开、认证失败等：提示后继续，不退出程序
+                known = api_error_help(str(e))
+                print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
+                action = None
+            if action:
+                return action
+
+
+async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | None] | None:
+    """处理一行输入。返回会话动作（退出 / 新对话等），普通情况返回 None。"""
+    if not text.startswith("/"):
+        if text.lower() in ("exit", "quit", "退出"):
+            return ("exit", None)
+        await run_turn(client, text)
+        return None
+
+    cmd, _, arg = text.partition(" ")
+    cmd, arg = cmd.lower(), arg.strip()
+    if cmd in ("/exit", "/quit"):
+        return ("exit", None)
+    if cmd == "/new":
+        return ("new", None)
+    if cmd == "/resume":
+        return ("resume", None)
+    if cmd == "/handoff":
+        await run_turn(client, HANDOFF_PROMPT)
+        return ("handoff", None)
+
+    if cmd == "/help":
+        print(HELP)
+    elif cmd == "/model":
+        if not arg:
+            print("用法：/model opus 或 /model sonnet 或 /model haiku")
+        else:
+            model = MODEL_ALIASES.get(arg.lower(), arg)
+            await client.set_model(model)
+            print(f"{GRAY}  主模型已换成 {model}（只影响当前对话）{RESET}")
+    elif cmd == "/cost":
+        print(f"  本次对话：${STATE.cost_seen:.4f}（上限 ${S['budget']:.0f}）")
+        print(f"  {ledger.cycle_summary()}")
+        print("  实际账单：https://platform.claude.com/cost")
+    elif cmd == "/context":
+        cu = await client.get_context_usage()
+        print(f"  当前上下文约 {int(cu.get('totalTokens', 0)) // 1000}K token"
+              f"（到 {S['compact_at'] // 1000}K 左右会自动压缩）")
+        for c in cu.get("categories", [])[:8]:
+            print(f"    {c.get('name')}: {int(c.get('tokens', 0)) // 1000}K")
+    elif cmd == "/undo":
+        print("  " + snapshots.undo_last_agent_turn())
+    elif cmd == "/history":
+        print(snapshots.history())
+    elif cmd == "/paste":
+        pasted = await read_paste()
+        if pasted:
+            await run_turn(client, pasted)
+    else:
+        print("不认识这个命令，输入 /help 查看全部命令。")
+    return None
+
+
+def banner() -> None:
+    line = "=" * 64
+    print(line)
+    print(" Claude Agent —— 用 API 额度运行，不占 Ultra 订阅")
+    print(f" 主模型 {S['main_model']}（effort {S['main_effort']}）｜帮手 scout / researcher / worker")
+    print(f" 工作文件夹 {WORKSPACE}")
+    print(f" 单次对话上限 ${S['budget']:.0f}｜命令审批：{'全部放行' if S['approval_mode'] == 'bypass' else '智能判断'}"
+          f"｜浏览器工具：{'开' if S['browser'] else '关'}")
+    print(f" {ledger.cycle_summary()}")
+    print(" 输入 /help 查看命令，直接打字开始。")
+    print(line)
+
+
+async def main_async(argv: list[str]) -> None:
+    resume, first, one_shot = None, None, False
+    if argv and argv[0] == "--resume":
+        resume = LAST_SESSION.read_text(encoding="utf-8").strip() if LAST_SESSION.exists() else None
+    elif argv:
+        first, one_shot = " ".join(argv), True
+
+    while True:
+        action, _ = await run_session(resume=resume, first_prompt=first, one_shot=one_shot)
+        resume, first, one_shot = None, None, False
+        if action == "exit":
+            break
+        if action == "new":
+            print(f"{GRAY}  ── 新对话 ──{RESET}")
+        elif action == "resume":
+            if LAST_SESSION.exists():
+                resume = LAST_SESSION.read_text(encoding="utf-8").strip()
+            else:
+                print("  没有找到上一次的对话，开始新对话。")
+        elif action == "handoff":
+            print(f"{GRAY}  ── 已交接，新对话读取 {HANDOFF_FILE} 继续 ──{RESET}")
+            first = HANDOFF_RESUME
+
+    print(f"\n{ledger.cycle_summary()}\n再见！下次输入 /resume 可以接着这次的对话。")
+
+
+def main() -> None:
+    global S
+    os.system("")  # 让 Windows 终端显示颜色
+    S = load_settings()
+    require_api_key(S)
+    snapshots.ensure_repo()
+    banner()
+    try:
+        asyncio.run(main_async(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print(f"\n已中断。{ledger.cycle_summary()}")
+    except CLINotFoundError:
+        print(f"{RED}[找不到 Claude 程序]{RESET} 请双击 setup.bat 重新安装。")
+        sys.exit(1)
+    except ProcessError as e:
+        print(f"{RED}[Agent 进程出错]{RESET} {e}\n  详细日志：{STDERR_LOG}\n  可以先双击 check.bat 检查环境。")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
