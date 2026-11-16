@@ -137,7 +137,36 @@ class Limits(WithTempLedger):
         self.assertAlmostEqual(self.r.cli_budget_left(), 0.5)
 
 
+def helper_msg(mid, out=100, read=10000, model="claude-sonnet-5-5", parent="toolu_checker"):
+    """帮手（子代理）的一段完整消息：不发流式数据，用量带在消息里；同一次请求的几段内容编号和用量一样"""
+    return gui.AssistantMessage(content=[], model=model, parent_tool_use_id=parent, message_id=mid, usage={
+        "input_tokens": 5, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0, "output_tokens": out})
+
+
 class LiveCost(WithTempLedger):
+    async def test_helper_requests_are_counted_once(self):
+        """帮手的花费也算进本轮实时花费（实测：核对员花的钱以前漏算了一大半）；同一次请求的几段只算一次，输出变多补差价"""
+        await self.r.handle(helper_msg("m1"), "", 0)
+        one = self.r.live_cost
+        self.assertGreater(one, 0)
+        await self.r.handle(helper_msg("m1"), "", 0)                 # 同一次请求的下一段内容
+        self.assertAlmostEqual(self.r.live_cost, one)
+        await self.r.handle(helper_msg("m1", out=1100), "", 0)       # 输出多了 1000 token：只补这部分
+        self.assertAlmostEqual(self.r.live_cost, one + 1000 * gui.price_for("claude-sonnet-5-5")[1] / 1e6)
+        await self.r.handle(helper_msg("m2"), "", 0)                 # 另一次请求
+        self.assertAlmostEqual(self.r.live_cost, 2 * one + 1000 * gui.price_for("claude-sonnet-5-5")[1] / 1e6)
+
+    async def test_streamed_requests_are_not_counted_twice(self):
+        """要是哪天帮手也发流式数据了：已经按流式算过的请求，完整消息来了不再算"""
+        ev = opus_start(inp=2000)
+        ev.event["message"]["id"] = "m9"
+        await self.r.track_live_cost(ev)
+        before = self.r.live_cost
+        await self.r.handle(helper_msg("m9", model="claude-opus-5-5"), "", 0)
+        self.assertAlmostEqual(self.r.live_cost, before)
+        await self.r.handle(helper_msg(None), "", 0)                 # 没有编号的不算（算不准是不是重复）
+        self.assertAlmostEqual(self.r.live_cost, before)
+
     async def test_estimate_while_streaming(self):
         """边干边算钱：输入、缓存读、输出都按价格表算"""
         await self.r.track_live_cost(opus_start(inp=2000, read=20000, out=1))
@@ -344,8 +373,10 @@ class GoalVerify(GoalStopBase):
     async def test_done_then_verify(self):
         """验收通过：目标算完成，但先不停，让它派核对员（checker）核对；再想停下时直接停，不再验收"""
         self.goal()
-        self.verdicts = [{"status": "done", "reason": "报告已写好"}]
+        self.verdicts = [{"status": "done", "reason": "报告已写好。"}]
         res = await self.r.on_stop({"last_assistant_message": "报告在 output/a.md"}, None, None)
+        card = next(i for i in self.r.items if i["kind"] == "goal")
+        self.assertIn("报告已写好。接着请核对员", card["text"])      # 验收理由自带句号时不会出现“。。”
         self.assertEqual(res["decision"], "block")
         self.assertIn("checker", res["reason"])
         self.assertIn("不需要核对", res["reason"])          # 没有可核对的结论时允许跳过
@@ -437,6 +468,23 @@ class GoalVerify(GoalStopBase):
         self.assertEqual(stops, [False])
         self.assertEqual(self.r.goal["status"], "done")
         self.assertEqual(sum("核对花到目标预算" in i.get("text", "") for i in self.r.items), 1)
+
+    async def test_checker_spend_counts_toward_goal_budget(self):
+        """核对员（帮手）花的钱也算在目标预算里，记下的核对花费也包括它"""
+        stops = []
+
+        async def fake_stop(user=True):
+            stops.append(user)
+        self.r.stop = fake_stop
+        self.goal(status="done", verify="running", budget=0.05)
+        self.r.goal["verify_from"], self.r.goal["verify_n"] = 0.0, 0
+        for i in range(10):                                          # 每次约 $0.011（Sonnet 读 1 万缓存 + 1000 输出）
+            await self.r.handle(helper_msg(f"m{i}", out=1000), "", 0)
+        await gui.asyncio.sleep(0)
+        self.assertEqual(stops, [False])
+        self.r.result_ok, self.r.interrupted = True, False
+        await self.r.finish_verify()
+        self.assertGreater(self.r.goal["verify_cost"], 0.05)
 
     async def test_stop_goal_during_verification(self):
         """核对中点“停止核对”（或发 /goal 停止）：只停这一轮，排着的照常做"""

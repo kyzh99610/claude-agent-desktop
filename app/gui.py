@@ -526,6 +526,8 @@ class Runner:
         self.live_cost = 0.0                  # 本轮实时估算的花费（从流式数据算）
         self.live_streams: dict[str, dict] = {}
         self.live_reqs: list[dict] = []       # 本轮每一次模型请求的明细（主模型和帮手的都算）
+        self.live_ids: set[str] = set()       # 已经从流式数据算过钱的请求编号
+        self.live_sub: dict[str, float] = {}  # 帮手的请求（没有流式数据）按完整消息算过多少钱
         self.retry_idx: int | None = None     # 本轮“服务器繁忙，正在重试”那条提示
         self.switching = False                # 正在换对话（新对话 / 打开历史）
         # 闲置压缩用：上一轮结束的时间、上一轮最后一次主对话请求的真实上下文大小（按账单算的，比估算准）
@@ -1163,7 +1165,7 @@ class Runner:
             await self.update(idx, status="stopped", text=f"验收出错（{short(e, 80)}），先停下来。可以再发一次 /goal。")
             await self.emit_meta()
             return {}
-        reason = short(v.get("reason") or "", 200)
+        reason = short(v.get("reason") or "", 200).rstrip("。.；; ")   # 后面还要接“。”，免得出现“。。”（实测）
         if v["status"] == "done":
             g["status"], g["reason"] = "done", reason
             skip = "" if self.interrupted else await asyncio.to_thread(self.verify_skip, g)   # 验收时你点了停止：不核对
@@ -1256,6 +1258,7 @@ class Runner:
         self.live_cost = 0.0
         self.live_streams = {}
         self.live_reqs = []
+        self.live_ids, self.live_sub = set(), {}
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
         self.checkers = 0
@@ -1353,6 +1356,8 @@ class Runner:
             r["p"] = price_for(r["model"], r["in"] + r["cw"] + r["cr"])
             self.live_streams[key] = r
             self.live_reqs.append(r)
+            if m.get("id"):
+                self.live_ids.add(m["id"])
             self.live_cost += req_cost(r)
         elif kind == "message_delta":
             s = self.live_streams.get(key)
@@ -1378,6 +1383,28 @@ class Runner:
             return
         else:
             return
+        await self.check_live_budget()
+
+    async def track_sub_cost(self, msg) -> None:
+        """帮手（子代理，比如核对员）的请求不发流式数据（实测），只在完整消息里带用量。按请求编号算一次补进本轮实时花费，
+        这样目标预算、核对花了多少也算上帮手花的钱。一次请求的几段内容带同一个编号和用量，只按最大的算。"""
+        u, mid = msg.usage, msg.message_id
+        if not isinstance(u, dict) or not mid or mid in self.live_ids:
+            return
+        cc = u.get("cache_creation") or {}
+        r = {"model": msg.model or "", "who": "helper", "in": int(u.get("input_tokens", 0) or 0),
+             "cr": int(u.get("cache_read_input_tokens", 0) or 0), "cw": int(u.get("cache_creation_input_tokens", 0) or 0),
+             "w1h": cc.get("ephemeral_1h_input_tokens"), "w5m": cc.get("ephemeral_5m_input_tokens"),
+             "out": int(u.get("output_tokens", 0) or 0)}
+        r["p"] = price_for(r["model"], r["in"] + r["cw"] + r["cr"])
+        add = req_cost(r) - self.live_sub.get(mid, 0.0)
+        if add <= 0:
+            return
+        self.live_sub[mid] = self.live_sub.get(mid, 0.0) + add
+        self.live_cost += add
+        await self.check_live_budget()
+
+    async def check_live_budget(self) -> None:
         g = self.goal
         over = g and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted
         if over and g["status"] == "active":
@@ -1522,6 +1549,8 @@ class Runner:
 
         if isinstance(msg, AssistantMessage):
             nested = msg.parent_tool_use_id is not None
+            if nested:
+                await self.track_sub_cost(msg)
             if msg.error and not nested:
                 # Claude 程序自己生成的英文报错（“Invalid API key”之类，不是模型的回答）：
                 # 这一轮结束时会用中文说明原因和怎么办，这里不再重复显示英文原文
