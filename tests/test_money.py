@@ -436,6 +436,7 @@ class GoalVerify(GoalStopBase):
         self.assertEqual(res["decision"], "block")
         self.assertIn("checker", res["reason"])
         self.assertIn("不需要核对", res["reason"])          # 没有可核对的结论时允许跳过
+        self.assertIn("Edit 工具一处一处改", res["reason"])   # 实测用正则脚本批量替换会留下 \1 残文
         self.assertEqual(self.r.goal["status"], "done")    # 核对中途停下，成品也算做完了
         self.assertEqual(self.r.goal["verify"], "running")
         self.assertEqual(await self.stop_once(), "stop")   # 核对完再停：不再验收（verdicts 已经空了，再验收会出错）
