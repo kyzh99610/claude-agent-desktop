@@ -227,7 +227,8 @@ def load_settings() -> dict:
         # 目标验收通过后，派核对员（另一个模型、全新的上下文）逐条对照原始资料核对成品里的结论，错的改掉再交给你。
         # 实测自动审查报告里约 9% 的结论是错的、36% 只对一半，多是心算的数字和没实测的“很少发生”
         "verify_goals": g("VERIFY_GOALS", "1").strip() != "0",
-        "checker_model": g("CHECKER_MODEL", "claude-sonnet-5-5"),
+        # 核对员默认 Haiku：2026-11-19 实测 4 份报告、38 处已知错误，Haiku 抓到的不比 Sonnet 少（全中 10 / 4），钱只要十分之一
+        "checker_model": g("CHECKER_MODEL", "claude-haiku-5-5"),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
@@ -652,7 +653,7 @@ def build_agents(s: dict) -> dict:
             ),
             prompt=CHECKER_PROMPT,
             tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
-            model=s.get("checker_model") or "claude-sonnet-5-5",
+            model=s.get("checker_model") or "claude-haiku-5-5",
             effort="medium",
             background=False,
         ),
@@ -665,6 +666,7 @@ For each item or claim:
 2. Check the reasoning: is the trigger condition right, is the impact overstated or understated, is something bigger missed?
 3. Recompute every number (costs, probabilities, frequencies, percentages, durations) with a one-line `python -c` command, never in your head. A claim about how often something happens that nobody measured is an estimate; say so.
 4. Every correction you give must come from a line you actually opened: cite that file:line. Don't add new details (numbers, tiers, ranges) you haven't checked.
+5. Never leave an item as 存疑 or "not verified" without first searching for it (Grep the function names, variables and numbers it mentions). Use 存疑 only when you searched and the sources really can't settle it, and say what you searched.
 Do not create, modify or delete any file; run commands only to read or calculate.
 Reply in the report's language, one line per item: item number or short title - verdict (属实 / 部分属实 / 不属实 / 存疑) - evidence (file:line or URL) - for anything not 属实, what exactly is wrong and the correct statement. End with the count of each verdict."""
 

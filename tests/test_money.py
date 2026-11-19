@@ -582,6 +582,9 @@ class GoalVerify(GoalStopBase):
         self.assertNotIn("Write", c.tools)
         self.assertNotIn("Edit", c.tools)
         self.assertIn("python -c", c.prompt)
+        self.assertIn("Never leave an item as 存疑", c.prompt)      # 实测 Haiku 曾不查就标“存疑”
+        default = common.build_agents({k: v for k, v in self.r.s.items() if k != "checker_model"})["checker"]
+        self.assertEqual(default.model, "claude-haiku-5-5")         # 实测抓错不比 Sonnet 少，钱只要十分之一
 
 
 class GoalForecast(WithTempLedger):
