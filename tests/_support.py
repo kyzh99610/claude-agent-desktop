@@ -59,3 +59,4 @@ import ledger  # noqa: E402
 
 ledger.GOALS_LOG = _LOGS / "goals.jsonl"
 ledger.GOALS_PROJECTS = _LOGS / "projects"
+gui.SUB_PROJECTS = _LOGS / "projects"

@@ -3,6 +3,7 @@
 全部用临时账本和假的验收结果，不发任何请求。
 """
 
+import json
 import os
 import unittest
 from unittest import mock
@@ -155,6 +156,61 @@ class LiveCost(WithTempLedger):
         self.assertAlmostEqual(self.r.live_cost, one + 1000 * gui.price_for("claude-sonnet-5-5")[1] / 1e6)
         await self.r.handle(helper_msg("m2"), "", 0)                 # 另一次请求
         self.assertAlmostEqual(self.r.live_cost, 2 * one + 1000 * gui.price_for("claude-sonnet-5-5")[1] / 1e6)
+
+    def write_sub_transcript(self, sid, aid, rows):
+        d = gui.SUB_PROJECTS / "proj" / sid / "subagents"
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / f"agent-{aid}.jsonl").open("w", encoding="utf-8") as f:
+            f.write('{"type": "user", "message": {"content": "核对"}}\n')
+            f.write("not json\n")
+            for mid, read, out in rows:
+                f.write(json.dumps({"type": "assistant", "message": {"id": mid, "model": "claude-sonnet-5-5", "usage": {
+                    "input_tokens": 5, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0,
+                    "output_tokens": out}}}) + "\n")
+
+    def agent_done(self, aid, read=None, out=None):
+        usage = None if read is None else {"input_tokens": 5, "cache_read_input_tokens": read,
+                                           "cache_creation_input_tokens": 0, "output_tokens": out}
+        return gui.UserMessage(content=[gui.ToolResultBlock(tool_use_id="toolu_checker", content="完成")],
+                               tool_use_result={"agentId": aid, "usage": usage, "resolvedModel": "claude-sonnet-5-5"})
+
+    @staticmethod
+    def sonnet(read, out):
+        return gui.req_cost({"model": "claude-sonnet-5-5", "who": "helper", "in": 5, "cr": read, "cw": 0, "out": out,
+                             "p": gui.price_for("claude-sonnet-5-5", read + 5)})
+
+    async def test_helper_output_is_settled_from_its_transcript(self):
+        """帮手的流式消息里输出 token 只有半截（实测）：帮手做完时按它的记录文件补准；
+        最后一次请求还没写进记录文件（实测），按结果里带的用量补"""
+        self.r.session_id = "s1"
+        await self.r.handle(helper_msg("m1", read=10000, out=16), "", 0)    # 流里看到的：半截
+        await self.r.handle(helper_msg("m2", read=11000, out=3), "", 0)
+        self.write_sub_transcript("s1", "a1", [("m1", 10000, 99), ("m1", 10000, 99), ("m2", 11000, 242)])
+        await self.r.handle(self.agent_done("a1", read=12000, out=1691), "", 0)
+        want = self.sonnet(10000, 99) + self.sonnet(11000, 242) + self.sonnet(12000, 1691)
+        self.assertAlmostEqual(self.r.live_cost, want)
+        await self.r.handle(self.agent_done("a1", read=12000, out=1691), "", 0)   # 重复的结果不重复算
+        self.assertAlmostEqual(self.r.live_cost, want)
+
+    async def test_last_request_already_in_transcript_is_not_added_twice(self):
+        """结果里的最后一次请求已经在记录文件里（或在流里见过）：认出是同一次，不重复算"""
+        self.r.session_id = "s3"
+        await self.r.handle(helper_msg("m1", read=10000, out=24), "", 0)
+        self.write_sub_transcript("s3", "a3", [("m1", 10000, 1691)])
+        await self.r.handle(self.agent_done("a3", read=10000, out=1691), "", 0)
+        self.assertAlmostEqual(self.r.live_cost, self.sonnet(10000, 1691))
+
+    async def test_helper_settled_from_result_without_transcript(self):
+        """找不到记录文件：按结果里带的最后一次请求用量补（补在流里见过的那次请求上，不重复算）"""
+        self.r.session_id = "s2"
+        await self.r.handle(helper_msg("m1", out=24), "", 0)
+        await self.r.handle(self.agent_done("a2", read=10000, out=1691), "", 0)
+        self.assertAlmostEqual(self.r.live_cost, self.sonnet(10000, 1691))
+
+    def test_sub_usage_rejects_odd_ids(self):
+        """记录文件名来自 Claude 程序的结果：编号不像编号（带路径符号）就不去找"""
+        self.assertEqual(gui.sub_usage("../x", "a1"), [])
+        self.assertEqual(gui.sub_usage("s1", "a/../b"), [])
 
     async def test_streamed_requests_are_not_counted_twice(self):
         """要是哪天帮手也发流式数据了：已经按流式算过的请求，完整消息来了不再算"""

@@ -342,6 +342,43 @@ def req_cost(r: dict) -> float:
     return sum(req_parts(r).values())
 
 
+SUB_PROJECTS: Path | None = None       # 对话记录所在的文件夹（None = CLAUDE_HOME/projects；测试时改到临时文件夹）
+
+
+def usage_key(u: dict) -> tuple:
+    """一次请求输入那一侧的 token 数（输入、缓存读、缓存写）：流里、记录文件里、结果里都是准的，用来认出同一次请求。"""
+    return tuple(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
+def sub_usage(session_id: str, agent_id: str) -> list[tuple[str, str, dict]]:
+    """帮手自己的记录文件里每次请求的最终用量：[(请求编号, 模型, usage)]。同一次请求的几段只留输出最多的那段。"""
+    base = SUB_PROJECTS or CLAUDE_HOME / "projects"
+    if not re.fullmatch(r"[\w-]{1,80}", session_id or "") or not re.fullmatch(r"[\w-]{1,80}", agent_id or ""):
+        return []
+    best: dict[str, tuple[str, dict]] = {}
+    for f in base.glob(f"*/{session_id}/subagents/agent-{agent_id}.jsonl"):
+        try:
+            with f.open(encoding="utf-8") as fh:
+                for line in fh:
+                    if '"assistant"' not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    m = d.get("message") if isinstance(d, dict) and d.get("type") == "assistant" else None
+                    u = m.get("usage") if isinstance(m, dict) else None
+                    mid = m.get("id") if isinstance(m, dict) else None
+                    if not isinstance(u, dict) or not mid:
+                        continue
+                    old = best.get(mid)
+                    if old is None or int(u.get("output_tokens") or 0) >= int(old[1].get("output_tokens") or 0):
+                        best[mid] = (str(m.get("model") or ""), u)
+        except OSError:
+            continue
+    return [(mid, model, u) for mid, (model, u) in best.items()]
+
+
 def unfinished_cost(reqs: list[dict]) -> float:
     """中途停止时没跑完的请求花了多少。Claude 程序自己的累计花费不算这些请求（实测），可 API 照样收已经处理的部分：
     输入和缓存按请求开始时报告的算（准确），输出按已经流出来的字数估（约 3 个字符一个 token）。"""
@@ -528,6 +565,7 @@ class Runner:
         self.live_reqs: list[dict] = []       # 本轮每一次模型请求的明细（主模型和帮手的都算）
         self.live_ids: set[str] = set()       # 已经从流式数据算过钱的请求编号
         self.live_sub: dict[str, float] = {}  # 帮手的请求（没有流式数据）按完整消息算过多少钱
+        self.sub_keys: dict[tuple, str] = {}  # 帮手请求输入那一侧的 token 数 → 请求编号（认出结果里的最后一次请求）
         self.retry_idx: int | None = None     # 本轮“服务器繁忙，正在重试”那条提示
         self.switching = False                # 正在换对话（新对话 / 打开历史）
         # 闲置压缩用：上一轮结束的时间、上一轮最后一次主对话请求的真实上下文大小（按账单算的，比估算准）
@@ -1258,7 +1296,7 @@ class Runner:
         self.live_cost = 0.0
         self.live_streams = {}
         self.live_reqs = []
-        self.live_ids, self.live_sub = set(), {}
+        self.live_ids, self.live_sub, self.sub_keys = set(), {}, {}
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
         self.checkers = 0
@@ -1385,24 +1423,44 @@ class Runner:
             return
         await self.check_live_budget()
 
-    async def track_sub_cost(self, msg) -> None:
-        """帮手（子代理，比如核对员）的请求不发流式数据（实测），只在完整消息里带用量。按请求编号算一次补进本轮实时花费，
-        这样目标预算、核对花了多少也算上帮手花的钱。一次请求的几段内容带同一个编号和用量，只按最大的算。"""
-        u, mid = msg.usage, msg.message_id
+    def add_sub_usage(self, mid: str | None, model: str, u) -> bool:
+        """帮手的一次请求补进本轮实时花费：按请求编号记着已经算了多少，只补差价（已按流式算过的主模型请求不算）。"""
         if not isinstance(u, dict) or not mid or mid in self.live_ids:
-            return
+            return False
         cc = u.get("cache_creation") or {}
-        r = {"model": msg.model or "", "who": "helper", "in": int(u.get("input_tokens", 0) or 0),
+        r = {"model": model or "", "who": "helper", "in": int(u.get("input_tokens", 0) or 0),
              "cr": int(u.get("cache_read_input_tokens", 0) or 0), "cw": int(u.get("cache_creation_input_tokens", 0) or 0),
              "w1h": cc.get("ephemeral_1h_input_tokens"), "w5m": cc.get("ephemeral_5m_input_tokens"),
              "out": int(u.get("output_tokens", 0) or 0)}
         r["p"] = price_for(r["model"], r["in"] + r["cw"] + r["cr"])
         add = req_cost(r) - self.live_sub.get(mid, 0.0)
         if add <= 0:
-            return
+            return False
         self.live_sub[mid] = self.live_sub.get(mid, 0.0) + add
         self.live_cost += add
-        await self.check_live_budget()
+        return True
+
+    async def track_sub_cost(self, msg) -> None:
+        """帮手（子代理，比如核对员）的请求不发流式数据，只在完整消息里带用量（实测）。输入、缓存是准的，
+        输出 token 只是半截（16 / 99、24 / 1691），最后一次回答根本不发——帮手做完时再按它的记录文件补准（settle_sub_cost）。"""
+        if msg.message_id and isinstance(msg.usage, dict):
+            self.sub_keys[usage_key(msg.usage)] = msg.message_id
+        if self.add_sub_usage(msg.message_id, msg.model, msg.usage):
+            await self.check_live_budget()
+
+    async def settle_sub_cost(self, result: dict, tool_use_id: str | None) -> None:
+        """帮手做完：按它自己的记录文件把每次请求的最终用量补齐。结果到的时候，最后一次请求（它的回答）往往还没写进
+        记录文件（实测），可结果里带着这一次的准确用量：按输入那一侧的 token 数认出是不是流里见过的同一次请求，只补差价。"""
+        aid = str(result.get("agentId") or "")
+        rows = await asyncio.to_thread(sub_usage, self.session_id or "", aid) if aid else []
+        last = result.get("usage")
+        if isinstance(last, dict):
+            known = dict(self.sub_keys)
+            known.update({usage_key(u): mid for mid, _, u in rows})
+            mid = known.get(usage_key(last)) or f"agent-last:{aid or tool_use_id}"
+            rows = rows + [(mid, str(result.get("resolvedModel") or ""), last)]
+        if any([self.add_sub_usage(mid, model, u) for mid, model, u in rows]):
+            await self.check_live_budget()
 
     async def check_live_budget(self) -> None:
         g = self.goal
@@ -1586,6 +1644,11 @@ class Runner:
             return
 
         if isinstance(msg, UserMessage):
+            tr = getattr(msg, "tool_use_result", None)
+            if isinstance(tr, dict) and tr.get("agentId") and msg.parent_tool_use_id is None:
+                tid = next((b.tool_use_id for b in (msg.content if isinstance(msg.content, list) else [])
+                            if isinstance(b, ToolResultBlock)), None)
+                await self.settle_sub_cost(tr, tid)
             for b in msg.content if isinstance(msg.content, list) else []:
                 if isinstance(b, ToolResultBlock) and b.is_error and "auto mode classifier" in str(b.content):
                     await self.on_blocked(b)
