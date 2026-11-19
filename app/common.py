@@ -664,6 +664,7 @@ For each item or claim:
 1. Open the cited source (file and lines, data file, or web page) and check that it really says what the report says.
 2. Check the reasoning: is the trigger condition right, is the impact overstated or understated, is something bigger missed?
 3. Recompute every number (costs, probabilities, frequencies, percentages, durations) with a one-line `python -c` command, never in your head. A claim about how often something happens that nobody measured is an estimate; say so.
+4. Every correction you give must come from a line you actually opened: cite that file:line. Don't add new details (numbers, tiers, ranges) you haven't checked.
 Do not create, modify or delete any file; run commands only to read or calculate.
 Reply in the report's language, one line per item: item number or short title - verdict (属实 / 部分属实 / 不属实 / 存疑) - evidence (file:line or URL) - for anything not 属实, what exactly is wrong and the correct statement. End with the count of each verdict."""
 

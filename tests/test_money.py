@@ -450,7 +450,7 @@ class GoalVerify(GoalStopBase):
         self.assertNotIn("verify", self.r.goal)
 
     async def test_not_enough_money_left(self):
-        """目标预算只剩不到 $0.3：不核对，说清楚为什么"""
+        """目标预算只剩不到 $0.5：不核对，说清楚为什么"""
         self.goal(budget=1.0, spent=0.8)
         self.verdicts = [{"status": "done", "reason": "ok"}]
         self.assertEqual(await self.stop_once(), "stop")
@@ -458,6 +458,13 @@ class GoalVerify(GoalStopBase):
         card = next(i for i in self.r.items if i["kind"] == "goal")
         self.assertIn("目标预算只剩约 $0.20", card["text"])
         self.assertIn("没有核对", card["text"])
+
+    async def test_forty_cents_is_not_enough(self):
+        """剩 $0.4 也不核对：实测核对一份报告中间值约 $0.5，再少多半核到一半就停"""
+        self.goal(budget=1.0, spent=0.6)
+        self.verdicts = [{"status": "done", "reason": "ok"}]
+        self.assertEqual(await self.stop_once(), "stop")
+        self.assertEqual(self.r.goal["verify"], "no_money")
 
     async def test_daily_cap_almost_reached(self):
         """今天的额度快用完：也不核对（这一轮还没记账的花费也算上）"""
