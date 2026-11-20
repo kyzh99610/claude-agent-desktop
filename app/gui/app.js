@@ -1221,7 +1221,7 @@
         <div class="set-sec">
           <h3>/goal 用哪个模型</h3><p>目标开始时换到这个模型，做完自动换回来，平时聊天不受影响。实测只读审查代码：Sonnet 的结论核实下来和 Opus 一样准，花费不到一半；Opus 查得更细。在已有对话里中途换模型，第一步要重写一次缓存；/plan 批准后接着做的目标沿用当时的模型。</p>
           <select id="goal-model" class="input" style="max-width:320px"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select>
-          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一）对照原始代码和资料逐条核对，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的 Haiku 核对员只要一两分钱，实测一份报告核对共多花三成多（主要是主模型按结果改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对。</label>
+          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一）对照原始代码和资料逐条核对，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的 Haiku 核对员本身只要几分钱，实测 4 份报告核对共多花两到五成（大头是主模型按结果改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对。</label>
         </div>
         <div class="set-sec">
           <h3>每月花费上限</h3><p>整个程序这个月最多花多少（本机估算，按账单周期算）。到了就不再发新消息，防止额度用完以后刷到 Console 里绑定的银行卡。默认等于每月额度。</p>
