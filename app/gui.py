@@ -139,11 +139,34 @@ GOAL_PROMPT = """目标：{goal}
 除非缺少只有我能提供的信息，否则不要停下来问我。"""
 # 验收通过后的核对：让主模型派核对员（另一个模型、全新上下文）逐条对照原始资料核对成品，再按结果改成品。
 # 实测自动审查报告里约 9% 的结论是错的、36% 只对一半（多是心算的数字、没实测的“很少发生”），验收员只看汇报查不出来
+CHECKERS_MARK = "<<派核对员>>"       # 验收后的核对、/review 里“怎么派核对员”这一句：按设置里的核对员模型换成下面的话
+FIX_RULE = ("按核对结果修改成品：任何一个核对员说不属实或部分属实的条目，都先自己打开它引的那几行看一眼再决定怎么改"
+            "（核对员也会说错；几个核对员之间、或和你看到的不一致时，以你自己看到的代码和资料为准，对不上的标“存疑”）："
+            "不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”。改成品用 Edit 工具一处一处改，不要用 sed 或正则脚本批量替换"
+            "（实测会留下 \\1 之类的残文、吞掉半句），改完把改过的地方读回来看一眼。")
 VERIFY_PROMPT = """目标已经验收通过。最后一步：核对成品里的结论，免得把错的交给用户。
 - 成品里没有需要对照代码、数据或资料核实的事实性结论（比如只是做了表格或 PPT、改了代码并且已经测过）：用一句话说明“这次不需要核对”，然后结束。
-- 否则用 Agent 工具派核对员（subagent_type 填 checker）：只告诉它成品文件的路径和要核对哪些部分（成品只在回答里、没有文件时，把要核对的结论原文贴给它），不要告诉它你觉得哪些是对的。条目多（超过 15 条）时分成几批，同时派几个核对员，每个核对一部分。
-- 按核对结果直接修改成品：不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”。核对员的更正里有新的数字、行号或说法时，先自己打开它引的那几行看一眼再写进去（核对员偶尔也会改错），对不上的标“存疑”。改成品用 Edit 工具一处一处改，不要用 sed 或正则脚本批量替换（实测会留下 \1 之类的残文、吞掉半句），改完把改过的地方读回来看一眼。在成品开头加一小段“核对结果”：一共几条，属实、部分属实、不属实、存疑各几条，改了哪几条。
-- 最后用两三句话告诉用户核对结果和改了什么。"""
+- 否则<<派核对员>>
+- <<改成品>>在成品开头加一小段“核对结果”：一共几条，属实、部分属实、不属实、存疑各几条，改了哪几条。
+- 最后用两三句话告诉用户核对结果和改了什么。""".replace("<<改成品>>", FIX_RULE)
+
+
+def checker_dispatch(s: dict) -> str:
+    """派几个核对员。Haiku 很便宜，同时派三个、各自核对全部条目：2026-11-19 实测同一个 Haiku 核对员每次抓到的错差别很大，
+    三次合起来在一份报告上抓到的和一个 Opus 核对员差不多、在另一份上把已知的 6 处全抓到了，钱只要 Opus 的五分之一。
+    换成别的模型（贵）时只派一个，条目多就分批。"""
+    if "haiku" in str(s.get("checker_model") or "claude-haiku-5-5"):
+        return ("用 Agent 工具同时派三个核对员（subagent_type 都填 checker），每个都核对全部条目、互相独立"
+                "（同一个核对员每次抓到的错不一样，三个合起来能多抓不少，Haiku 核对员一个只要几分钱）："
+                "只告诉它们成品文件的路径和要核对的范围（成品只在回答里、没有文件时，把要核对的结论原文贴给它们），"
+                "不要告诉它们你觉得哪些是对的。")
+    return ("用 Agent 工具派核对员（subagent_type 填 checker）：只告诉它成品文件的路径和要核对哪些部分（成品只在回答里、"
+            "没有文件时，把要核对的结论原文贴给它），不要告诉它你觉得哪些是对的。条目多（超过 15 条）时分成几批，"
+            "同时派几个核对员，每个核对一部分。")
+
+
+def with_checkers(text: str, s: dict) -> str:
+    return text.replace(CHECKERS_MARK, checker_dispatch(s))
 VERIFY_MIN_LEFT = 0.50      # 剩的钱（目标预算、对话上限、今天、这个月）不到这么多就不核对：Sonnet 核对员时实测 $0.2–1.1（中间值约 $0.5），
                             # 换成 Haiku 核对员实测 4 份 $0.12–0.32（大头是主模型改报告）；留宽一点，免得核到一半就停、钱白花
 VERIFY_CN = {"running": "正在核对", "done": "已核对", "skipped": "不需要核对", "unfinished": "核对没做完", "no_money": "钱不够没核对"}
@@ -1214,7 +1237,7 @@ class Runner:
                 g["verify"], g["verify_from"], g["verify_n"] = "running", self.live_cost, self.checkers
                 await self.update(idx, status="done", text=f"目标达成：{reason}。接着请核对员（另一个模型）逐条核对成品里的结论。")
                 await self.emit_meta()
-                return {"decision": "block", "reason": VERIFY_PROMPT}
+                return {"decision": "block", "reason": with_checkers(VERIFY_PROMPT, self.s)}
             if skip:
                 g["verify"] = "no_money"
             await self.update(idx, status="done", text=f"目标达成：{reason}" + (f"（{skip}，没有核对）" if skip else ""))
@@ -1270,10 +1293,11 @@ class Runner:
             self.goal["status"] = "active"      # 你回答了，目标继续
             await self.emit_meta()
         self.short_cache = False                # 你自己发的话：人在，缓存保留 1 小时（隔一会儿再问也还在）
-        prompt = text
+        prompt = with_checkers(text, self.s)    # /review：按设置里的核对员模型决定派几个
+        display = display or (text if prompt == text else None)
         if files:
             prompt += "\n\n（我上传了这些文件，都在 workspace 里：" + "、".join(files) + "）"
-        self.start_job(self._turn(prompt, display=display or text, files=[Path(f).name for f in files]))
+        self.start_job(self._turn(prompt, display=display or "/review", files=[Path(f).name for f in files]))
 
     async def handoff(self) -> None:
         async def job():

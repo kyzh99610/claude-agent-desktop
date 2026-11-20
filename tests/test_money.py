@@ -437,10 +437,35 @@ class GoalVerify(GoalStopBase):
         self.assertIn("checker", res["reason"])
         self.assertIn("不需要核对", res["reason"])          # 没有可核对的结论时允许跳过
         self.assertIn("Edit 工具一处一处改", res["reason"])   # 实测用正则脚本批量替换会留下 \1 残文
+        self.assertIn("同时派三个核对员", res["reason"])       # Haiku 核对员：三个各自核对全部条目，合起来多抓不少
+        self.assertIn("先自己打开它引的那几行", res["reason"])  # 核对员也会说错：被标出来的条目主模型都要自己看
+        self.assertNotIn(gui.CHECKERS_MARK, res["reason"])
         self.assertEqual(self.r.goal["status"], "done")    # 核对中途停下，成品也算做完了
         self.assertEqual(self.r.goal["verify"], "running")
         self.assertEqual(await self.stop_once(), "stop")   # 核对完再停：不再验收（verdicts 已经空了，再验收会出错）
         self.assertEqual(self.r.goal["status"], "done")
+
+    def test_checker_count_follows_the_model(self):
+        """核对员是 Haiku 就同时派三个、各自核对全部；换成贵的模型只派一个，条目多才分批"""
+        self.assertIn("同时派三个核对员", gui.checker_dispatch({}))
+        self.assertIn("同时派三个核对员", gui.checker_dispatch({"checker_model": "claude-haiku-5-5"}))
+        one = gui.checker_dispatch({"checker_model": "claude-sonnet-5-5"})
+        self.assertNotIn("三个", one)
+        self.assertIn("分成几批", one)
+
+    async def test_review_command_gets_the_checker_sentence(self):
+        """/review 的说明里留着 <<派核对员>>，发出去时由后台按设置换成具体派法；对话里只显示 /review"""
+        turns = []
+
+        async def fake_turn(prompt, display=None, files=None):
+            turns.append((prompt, display))
+        self.r._turn = fake_turn
+        self.r.start_job = lambda coro: gui.asyncio.ensure_future(coro)
+        await self.r.send("请核对：" + gui.CHECKERS_MARK + "然后改。", [], "/review")
+        await gui.asyncio.sleep(0)
+        self.assertIn("同时派三个核对员", turns[0][0])
+        self.assertNotIn(gui.CHECKERS_MARK, turns[0][0])
+        self.assertEqual(turns[0][1], "/review")
 
     async def test_off(self):
         """设置里关掉核对：验收通过就停"""
