@@ -1223,8 +1223,8 @@
           <select id="goal-model" class="input" style="max-width:320px"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select>
           <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一；用 Haiku 时同时派三个、各自核对全部条目，同一个核对员每次抓到的错不一样，三个合起来多抓不少）对照原始代码和资料逐条核对，被标出来的条目主模型再自己看一眼，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的三个 Haiku 核对员一共只要一毛多钱，实测一份报告核对共 $0.34（大头是主模型逐条看、改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对，发 /review 深度 就用下面的深度核对查这一份。</label>
           <div class="row" style="margin-top:8px"><span>核对方式</span><select id="verify-mode" class="input" style="max-width:460px">
-            <option value="standard" ${s.verify_mode !== 'deep' ? 'selected' : ''}>标准：三个 Haiku 核对员（核对一份约 $0.3）</option>
-            <option value="deep" ${s.verify_mode === 'deep' ? 'selected' : ''}>深度：强模型（Opus）逐条细查（约 $1 一份，实测抓到的错多一倍）</option>
+            <option value="standard" ${s.verify_mode !== 'deep' ? 'selected' : ''}>标准（推荐）：三个 Haiku 核对员（核对一份约 $0.3）</option>
+            <option value="deep" ${s.verify_mode === 'deep' ? 'selected' : ''}>深度：强模型（Opus）逐条细查（约 $1.2 一份，实测抓到的已知错误多一倍、还会补出漏掉的问题）</option>
           </select></div>
         </div>
         <div class="set-sec">
