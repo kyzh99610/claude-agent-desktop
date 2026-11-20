@@ -452,6 +452,9 @@ class GoalVerify(GoalStopBase):
         one = gui.checker_dispatch({"checker_model": "claude-sonnet-5-5"})
         self.assertNotIn("三个", one)
         self.assertIn("分成几批", one)
+        self.assertIn("deep_checker", gui.checker_dispatch({"verify_mode": "deep"}))   # 设置里选了深度核对
+        self.assertIn("deep_checker", gui.checker_dispatch({}, deep=True))             # /review 深度
+        self.assertNotIn("deep_checker", gui.checker_dispatch({"verify_mode": "deep"}, deep=False))
 
     async def test_review_command_gets_the_checker_sentence(self):
         """/review 的说明里留着 <<派核对员>>，发出去时由后台按设置换成具体派法；对话里只显示 /review"""
@@ -466,6 +469,11 @@ class GoalVerify(GoalStopBase):
         self.assertIn("同时派三个核对员", turns[0][0])
         self.assertNotIn(gui.CHECKERS_MARK, turns[0][0])
         self.assertEqual(turns[0][1], "/review")
+        await self.r.send("请核对：" + gui.DEEP_MARK + "然后改。", [], "/review 深度")     # /review 深度：这一次派深度核对员
+        await gui.asyncio.sleep(0)
+        self.assertIn("deep_checker", turns[1][0])
+        self.assertNotIn(gui.DEEP_MARK, turns[1][0])
+        self.assertEqual(turns[1][1], "/review 深度")
 
     async def test_off(self):
         """设置里关掉核对：验收通过就停"""
@@ -592,12 +600,13 @@ class GoalVerify(GoalStopBase):
         """主模型派核对员（Agent 工具，subagent_type=checker）：记下来；派别的帮手不算"""
         from claude_agent_sdk import AssistantMessage, ToolUseBlock
         self.r.checkers = 0
-        for kind in ("checker", "scout", "checker"):
-            await self.r.handle(AssistantMessage(content=[ToolUseBlock(id=f"t-{kind}-{self.r.checkers}", name="Agent",
+        for n, kind in enumerate(("checker", "scout", "checker", "deep_checker")):
+            await self.r.handle(AssistantMessage(content=[ToolUseBlock(id=f"t-{kind}-{n}", name="Agent",
                                                                        input={"subagent_type": kind, "description": "核对"})],
                                                  model="claude-opus-5-5"), "x", 0)
-        self.assertEqual(self.r.checkers, 2)
+        self.assertEqual(self.r.checkers, 3)                      # 深度核对员也算派了核对员
         self.assertTrue(any(i.get("desc", "").startswith("交给核对员") for i in self.r.items))
+        self.assertTrue(any(i.get("desc", "").startswith("交给深度核对员") for i in self.r.items))
 
     def test_checker_agent_is_defined(self):
         """核对员用设置里的模型，只能读和算，不能写文件"""
@@ -610,6 +619,20 @@ class GoalVerify(GoalStopBase):
         self.assertIn("Never leave an item as 存疑", c.prompt)      # 实测 Haiku 曾不查就标“存疑”
         default = common.build_agents({k: v for k, v in self.r.s.items() if k != "checker_model"})["checker"]
         self.assertEqual(default.model, "claude-haiku-5-5")         # 实测抓错不比 Sonnet 少，钱只要十分之一
+        deep = agents["deep_checker"]                                # 深度核对员：强模型、高思考档、逐条细查，同样只能读和算
+        self.assertEqual(deep.model, "claude-opus-5-5")
+        self.assertEqual(deep.effort, "high")
+        self.assertNotIn("Write", deep.tools)
+        self.assertNotIn("Edit", deep.tools)
+        self.assertIn("line-by-line", deep.prompt)
+        self.assertIn("python -c", deep.prompt)
+
+    async def test_deep_check_needs_more_money_left(self):
+        """深度核对一份约 $1：剩的钱不到 $1.5 就不核对（标准核对 $0.5 就够）"""
+        self.goal(budget=2.0, spent=0.9)                            # 目标预算还剩 $1.1
+        self.assertIsNone(self.r.verify_skip(self.r.goal))          # 标准核对：够
+        self.r.s["verify_mode"] = "deep"
+        self.assertIn("目标预算只剩约 $1.10", self.r.verify_skip(self.r.goal))
 
 
 class GoalForecast(WithTempLedger):

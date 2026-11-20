@@ -140,6 +140,7 @@ GOAL_PROMPT = """目标：{goal}
 # 验收通过后的核对：让主模型派核对员（另一个模型、全新上下文）逐条对照原始资料核对成品，再按结果改成品。
 # 实测自动审查报告里约 9% 的结论是错的、36% 只对一半（多是心算的数字、没实测的“很少发生”），验收员只看汇报查不出来
 CHECKERS_MARK = "<<派核对员>>"       # 验收后的核对、/review 里“怎么派核对员”这一句：按设置里的核对员模型换成下面的话
+DEEP_MARK = "<<派深度核对员>>"       # /review 深度：这一次一定用深度核对
 FIX_RULE = ("按核对结果修改成品：任何一个核对员说不属实或部分属实的条目，都先自己打开它引的那几行看一眼再决定怎么改"
             "（核对员也会说错；几个核对员之间、或和你看到的不一致时，以你自己看到的代码和资料为准，对不上的标“存疑”）："
             "不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”。改成品用 Edit 工具一处一处改，不要用 sed 或正则脚本批量替换"
@@ -151,10 +152,14 @@ VERIFY_PROMPT = """目标已经验收通过。最后一步：核对成品里的�
 - 最后用两三句话告诉用户核对结果和改了什么。""".replace("<<改成品>>", FIX_RULE)
 
 
-def checker_dispatch(s: dict) -> str:
+def checker_dispatch(s: dict, deep: bool | None = None) -> str:
     """派几个核对员。Haiku 很便宜，同时派三个、各自核对全部条目：2026-11-19 实测同一个 Haiku 核对员每次抓到的错差别很大，
     三次合起来在一份报告上抓到的和一个 Opus 核对员差不多、在另一份上把已知的 6 处全抓到了，钱只要 Opus 的五分之一。
-    换成别的模型（贵）时只派一个，条目多就分批。"""
+    换成别的模型（贵）时只派一个，条目多就分批。深度核对（设置里选了，或 /review 深度）：派一个深度核对员。"""
+    if deep if deep is not None else s.get("verify_mode") == "deep":
+        return ("用 Agent 工具派一个深度核对员（subagent_type 填 deep_checker；它用强模型逐条细查，慢一些、贵一些）："
+                "只告诉它成品文件的路径和要核对的范围（成品只在回答里、没有文件时，把要核对的结论原文贴给它），"
+                "不要告诉它你觉得哪些是对的。条目很多（超过 30 条）时分成两批，同时派两个，每个核对一半。")
     if "haiku" in str(s.get("checker_model") or "claude-haiku-5-5"):
         return ("用 Agent 工具同时派三个核对员（subagent_type 都填 checker），每个都核对全部条目、互相独立"
                 "（同一个核对员每次抓到的错不一样，三个合起来能多抓不少，Haiku 核对员一个只要几分钱）："
@@ -166,10 +171,11 @@ def checker_dispatch(s: dict) -> str:
 
 
 def with_checkers(text: str, s: dict) -> str:
-    return text.replace(CHECKERS_MARK, checker_dispatch(s))
+    return text.replace(DEEP_MARK, checker_dispatch(s, deep=True)).replace(CHECKERS_MARK, checker_dispatch(s))
 VERIFY_MIN_LEFT = 0.50      # 剩的钱（目标预算、对话上限、今天、这个月）不到这么多就不核对：Sonnet 核对员时实测 $0.2–1.1（中间值约 $0.5），
                             # 换成 Haiku 核对员实测 4 份 $0.12–0.32（大头是主模型改报告）；留宽一点，免得核到一半就停、钱白花
-VERIFY_CN = {"running": "正在核对", "done": "已核对", "skipped": "不需要核对", "unfinished": "核对没做完", "no_money": "钱不够没核对"}
+VERIFY_MIN_LEFT_DEEP = 1.50  # 深度核对：深度核对员实测一份 $0.83–0.95，再加主模型改报告
+VERIFY_CN ={"running": "正在核对", "done": "已核对", "skipped": "不需要核对", "unfinished": "核对没做完", "no_money": "钱不够没核对"}
 # Claude 程序“智能判断”拦截时给的规则名 → 大白话（只翻常见的，其余照原文显示）；hard_deny 的规则用户也不能放行
 BLOCK_REASONS_CN = {
     "destructive or unwanted actions": "可能有破坏性，或者不是你想要的",
@@ -894,7 +900,7 @@ class Runner:
         left = self.money_left(extra=self.live_cost)
         left.append((g.get("budget", 1e9) - g.get("spent", 0) - self.live_cost, "目标预算"))
         amount, label = min(left, key=lambda x: x[0])
-        if amount < VERIFY_MIN_LEFT:
+        if amount < (VERIFY_MIN_LEFT_DEEP if self.s.get("verify_mode") == "deep" else VERIFY_MIN_LEFT):
             return f"{label}只剩约 ${max(0.0, amount):.2f}"
         return None
 
@@ -1658,7 +1664,7 @@ class Runner:
                     elif not nested and b.name == "TaskUpdate":
                         plan_on_update(self.plan, b.input or {})
                         await self.emit_meta()
-                    elif not nested and b.name == "Agent" and (b.input or {}).get("subagent_type") == "checker":
+                    elif not nested and b.name == "Agent" and (b.input or {}).get("subagent_type") in ("checker", "deep_checker"):
                         self.checkers += 1
                     desc = describe_tool(b)
                     if desc:
@@ -2089,6 +2095,7 @@ def settings_json(s: dict) -> dict:
         "budget": s["budget"], "browser": s["browser"], "goal_budget": s["goal_budget"], "monthly_cap": s["monthly_cap"],
         "daily_cap": s.get("daily_cap") or 0, "goal_model": s.get("goal_model") or "",
         "verify_goals": s.get("verify_goals", True),
+        "verify_mode": s.get("verify_mode", "standard"),
         "checker_model": MODEL_NAME.get(s.get("checker_model") or "", s.get("checker_model") or ""),
         "key_masked": mask(s["api_key"]) if s["api_key"] else "",
         "key_expires": os.environ.get("KEY_EXPIRES", "").strip(), "models": MODELS, "efforts": EFFORTS,
@@ -2377,7 +2384,8 @@ async def api_save_settings(request):
                 "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if d.get("browser") else "0",
                 "ENABLE_DOCS_MCP": "1" if d.get("docs_mcp") else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
                 "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
-                **({"VERIFY_GOALS": "1" if d["verify_goals"] else "0"} if "verify_goals" in d else {})})
+                **({"VERIFY_GOALS": "1" if d["verify_goals"] else "0"} if "verify_goals" in d else {}),
+                **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {})})
     RUNNER.s = load_settings()
     if not RUNNER.busy:
         await RUNNER.set_model(model, user=True)

@@ -229,6 +229,9 @@ def load_settings() -> dict:
         "verify_goals": g("VERIFY_GOALS", "1").strip() != "0",
         # 核对员默认 Haiku：2026-11-19 实测 4 份报告、38 处已知错误，Haiku 抓到的不比 Sonnet 少（全中 10 / 4），钱只要十分之一
         "checker_model": g("CHECKER_MODEL", "claude-haiku-5-5"),
+        # 核对方式：standard = 三个 Haiku（便宜）；deep = 一个强模型照“逐条细查”的要求、高思考档去查（实测抓到的已知错误多一倍，约 $0.9 一份）
+        "verify_mode": "deep" if g("VERIFY_MODE", "standard").strip().lower() == "deep" else "standard",
+        "deep_checker_model": g("DEEP_CHECKER_MODEL", "claude-opus-5-5"),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
@@ -657,6 +660,20 @@ def build_agents(s: dict) -> dict:
             effort="medium",
             background=False,
         ),
+        # 深度核对员：强模型、高思考档、逐条细查（设置里“核对方式”选深度，或 /review 深度 时才派）
+        "deep_checker": AgentDefinition(
+            description=(
+                "Thorough, slower and pricier fact-checker for a finished report, analysis or document. Use it only "
+                "when asked for a deep check. Give it only the file path(s) and which part to check, not your own "
+                "opinion. It traces every claim through the original code, data or documents and returns a verdict "
+                "per item plus problems the report missed."
+            ),
+            prompt=DEEP_CHECKER_PROMPT,
+            tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
+            model=s.get("deep_checker_model") or "claude-opus-5-5",
+            effort="high",
+            background=False,
+        ),
     }
 
 
@@ -669,6 +686,19 @@ For each item or claim:
 5. Never leave an item as 存疑 or "not verified" without first searching for it (Grep the function names, variables and numbers it mentions). Use 存疑 only when you searched and the sources really can't settle it, and say what you searched.
 Do not create, modify or delete any file; run commands only to read or calculate.
 Reply in the report's language, one line per item: item number or short title - verdict (属实 / 部分属实 / 不属实 / 存疑) - evidence (file:line or URL) - for anything not 属实, what exactly is wrong and the correct statement. End with the count of each verdict."""
+
+# 深度核对员：2026-11-19 实测，同样是 Opus，照这份“逐条细查”的要求、开高思考档，在两份有标准答案的报告上全抓中 8 处（共 12 处），
+# 用普通核对要求只抓中 4 处，三个 Haiku 合起来 5 处；一份约 $0.9
+DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
+Do not trust the report, including any summary of earlier checks at its top.
+For every numbered finding, every uncertain (存疑) item and every "checked, no problem" claim in it:
+1. Open the cited source (file and lines, data file, document or web page) and check that it really says and does what the report claims.
+2. Check the claimed behaviour, the trigger condition and the impact. Before agreeing with words like always / never / only / at least, search every place that sets or reads the variables and functions involved, and check every branch and exception.
+3. Recompute every number with a one-line `python -c` command, never in your head, and check the assumptions behind it (intervals, averages, rates, thresholds) against the code or data that produces them.
+4. If the report quotes a document, open it and check the reading.
+5. Every correction you give must come from a line you actually opened: cite that file:line.
+Do not create, modify or delete any file; run commands only to read or calculate.
+Reply in the report's language, one line per item: item | verdict (属实 / 部分属实 / 不属实 / 存疑) | evidence (file:line or URL) | what exactly must be corrected. Then one line with the count of each verdict, and one line listing important problems the report missed (or 无)."""
 
 
 # 主 agent 可用的内置工具。只列需要的，工具越少，每次请求带的说明越短。

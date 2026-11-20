@@ -178,7 +178,7 @@ def describe_tool(b: ToolUseBlock) -> str | None:
     n, i = b.name, (b.input or {})
     if n == "Agent":
         kind = i.get("subagent_type", "?")
-        who = "核对员" if kind == "checker" else f"帮手「{kind}」"
+        who = {"checker": "核对员", "deep_checker": "深度核对员"}.get(kind, f"帮手「{kind}」")
         return f"交给{who}：{short(i.get('description', ''), 80)}"
     if n == "Read":
         return f"读取 {rel(i.get('file_path'))}"

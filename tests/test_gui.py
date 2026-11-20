@@ -85,6 +85,18 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不能留空", data["error"])
         upd.assert_not_called()
 
+    async def test_verify_mode_is_saved_only_when_known(self):
+        """核对方式：标准 / 深度才写进 .env；乱填的值不写"""
+        r = gui.Runner()
+        body = {"main_model": r.s["main_model"], "main_effort": "medium", "approval_mode": "auto", "budget": 20,
+                "goal_budget": 10, "monthly_cap": 200, "daily_cap": 20}
+        for mode, want in (("deep", "deep"), ("standard", "standard"), ("turbo", None)):
+            with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "update_env") as upd, \
+                    mock.patch.object(r, "set_model", mock.AsyncMock()), mock.patch.object(r, "set_effort", mock.AsyncMock()):
+                resp = await self.window.post("/api/settings", json=dict(body, verify_mode=mode), headers={"X-Token": gui.TOKEN})
+                self.assertTrue((await resp.json())["ok"])
+            self.assertEqual(upd.call_args[0][0].get("VERIFY_MODE"), want)
+
     async def test_calibrate_endpoint_checks_the_number(self):
         """校准接口：剩余额度不是数字、或者超出 0～每月额度，拒绝；不会动账本"""
         r = gui.Runner()

@@ -1221,7 +1221,11 @@
         <div class="set-sec">
           <h3>/goal 用哪个模型</h3><p>目标开始时换到这个模型，做完自动换回来，平时聊天不受影响。实测只读审查代码：Sonnet 的结论核实下来和 Opus 一样准，花费不到一半；Opus 查得更细。在已有对话里中途换模型，第一步要重写一次缓存；/plan 批准后接着做的目标沿用当时的模型。</p>
           <select id="goal-model" class="input" style="max-width:320px"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select>
-          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一；用 Haiku 时同时派三个、各自核对全部条目，同一个核对员每次抓到的错不一样，三个合起来多抓不少）对照原始代码和资料逐条核对，被标出来的条目主模型再自己看一眼，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的三个 Haiku 核对员一共只要一毛多钱，实测一份报告核对共 $0.34（大头是主模型逐条看、改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对。</label>
+          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一；用 Haiku 时同时派三个、各自核对全部条目，同一个核对员每次抓到的错不一样，三个合起来多抓不少）对照原始代码和资料逐条核对，被标出来的条目主模型再自己看一眼，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的三个 Haiku 核对员一共只要一毛多钱，实测一份报告核对共 $0.34（大头是主模型逐条看、改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对，发 /review 深度 就用下面的深度核对查这一份。</label>
+          <div class="row" style="margin-top:8px"><span>核对方式</span><select id="verify-mode" class="input" style="max-width:460px">
+            <option value="standard" ${s.verify_mode !== 'deep' ? 'selected' : ''}>标准：三个 Haiku 核对员（核对一份约 $0.3）</option>
+            <option value="deep" ${s.verify_mode === 'deep' ? 'selected' : ''}>深度：强模型（Opus）逐条细查（约 $1 一份，实测抓到的错多一倍）</option>
+          </select></div>
         </div>
         <div class="set-sec">
           <h3>每月花费上限</h3><p>整个程序这个月最多花多少（本机估算，按账单周期算）。到了就不再发新消息，防止额度用完以后刷到 Console 里绑定的银行卡。默认等于每月额度。</p>
@@ -1311,6 +1315,7 @@
           daily_cap: $('#daily-cap', m).value.trim() === '' ? null : Number($('#daily-cap', m).value),   // 留空交给后台提示，不当成 0（不限）
           goal_model: $('#goal-model', m).value,
           verify_goals: $('#verify-goals', m).checked,
+          verify_mode: $('#verify-mode', m).value,
           browser: $('#browser', m).checked,
           docs_mcp: $('#docs', m).checked,
         });
@@ -1911,7 +1916,7 @@
   const COMMANDS = [
     { cmd: '/goal', args: '目标', desc: '给一个目标，Agent 会一直干到验收通过（最多继续 10 次）。正在干活时也能发：排队，做完一个在新对话里接着下一个。/goal 停止 可以退出' },
     { cmd: '/plan', args: '任务', desc: '先出方案：Agent 只读文件、想清楚步骤，你批准后才动手。大任务先看方案，方向不对不白花钱' },
-    { cmd: '/review', desc: '核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑' },
+    { cmd: '/review', desc: '核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑；/review 深度 用强模型逐条细查（约 $1，抓到的错多一倍）' },
     { cmd: '/new', desc: '开始新对话（Ctrl+N）' },
     { cmd: '/compact', desc: '压缩上下文：把前面的内容总结成要点，后面每一轮更便宜' },
     { cmd: '/handoff', desc: '把进度写进 PROGRESS.md，再开新对话接着干' },
@@ -1958,13 +1963,16 @@
       case '/review': {
         // 当普通消息发（正在干活时就排队）：模型在同一个对话里，刚写的报告还在上下文里
         // 交给核对员（另一个模型、全新的上下文）：不顺着原来写报告的思路去“确认”
-        // “派几个核对员”由后台按设置里的核对员模型填进 <<派核对员>>（Haiku 便宜：同时派三个，各自核对全部条目）
-        const t = '请核对你刚才交出的成品（报告、分析或文档）里的结论：<<派核对员>>'
+        // “派几个核对员”由后台按设置里的核对员模型填进 <<派核对员>>（Haiku 便宜：同时派三个，各自核对全部条目）；
+        // /review 深度：这一次用深度核对员（强模型逐条细查）
+        const deep = /^(深度|deep)(\s|$)/i.test(arg);
+        const extra = deep ? arg.replace(/^(深度|deep)\s*/i, '') : arg;
+        const t = '请核对你刚才交出的成品（报告、分析或文档）里的结论：' + (deep ? '<<派深度核对员>>' : '<<派核对员>>')
           + '然后按核对结果修改成品：任何一个核对员说不属实或部分属实的条目，都先自己打开它引的那几行看一眼再决定怎么改'
           + '（核对员也会说错，说法不一致时以你自己看到的为准）：不属实的改正或删掉，部分属实的改准，存疑的注明“存疑”；'
           + '用 Edit 工具一处一处改，不要用 sed 或正则脚本批量替换，改完把改过的地方读回来看一眼；在成品开头加一小段“核对结果”，'
           + '写明属实、部分属实、不属实、存疑各几条，改了哪几条。除了这份成品不要改别的文件。最后用几句话告诉我改了什么。'
-          + (arg ? `\n补充要求：${arg}` : '');
+          + (extra ? `\n补充要求：${extra}` : '');
         send({ type: 'send', text: t, display: '/review' + (arg ? ' ' + arg : ''), files: [] }); stick = true; return true;
       }
       case '/new': newChat(); return true;
