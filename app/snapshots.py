@@ -91,8 +91,10 @@ def snapshot_agent_turn(turn: int, prompt: str) -> bool:
     return True
 
 
-def changed_files(base: str = "", limit: int = 20) -> list[str]:
-    """从 base 那次存档以来（加上还没存档的）新建、修改、删除的文件。给 /goal 验收员当证据：它看不到你的硬盘。"""
+def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]:
+    """从 base 那次存档以来（加上还没存档的）新建、修改、删除的文件。给 /goal 验收员当证据：它看不到你的硬盘。
+    first：目标和汇报的原文，里面提到的文件排在最前面（实测一个目标写了二十多个实验脚本，交付的报告被挤到
+    “另外还有 3 个文件”里，验收员看不到它，连着三次判“没完成”）。"""
     if not available():
         return []
     seen: dict[str, str] = {}
@@ -105,8 +107,9 @@ def changed_files(base: str = "", limit: int = 20) -> list[str]:
     for ln in _git(*q, "status", "--porcelain", "-uall").stdout.splitlines():
         code, path = ln[:2], ln[3:].strip().strip('"').split(" -> ")[-1]
         seen[path] = "D" if "D" in code else "A" if ("?" in code or "A" in code) else "M"
+    items = sorted(seen.items(), key=lambda it: it[0].rsplit("/", 1)[-1] not in first) if first else list(seen.items())
     out = []
-    for path, code in list(seen.items())[:limit]:
+    for path, code in items[:limit]:
         p = WORKSPACE / path
         if code == "D" or not p.exists():
             out.append(f"删除 {path}")

@@ -310,7 +310,7 @@ class GoalStopBase(WithTempLedger):
 
     def setUp(self):
         super().setUp()
-        p = mock.patch.object(gui.snapshots, "changed_files", lambda base="", limit=20: [])
+        p = mock.patch.object(gui.snapshots, "changed_files", lambda base="", limit=20, first="": [])
         p.start()
         self.addCleanup(p.stop)
         self.verdicts = []
@@ -608,6 +608,32 @@ class GoalVerify(GoalStopBase):
         self.assertEqual(self.r.checkers, 3)                      # 深度核对员也算派了核对员
         self.assertTrue(any(i.get("desc", "").startswith("交给核对员") for i in self.r.items))
         self.assertTrue(any(i.get("desc", "").startswith("交给深度核对员") for i in self.r.items))
+        # 结果回来：核对员的算上（出错的不算），别的帮手不算
+        for tid, err in (("t-checker-0", False), ("t-scout-1", False), ("t-checker-2", True), ("t-deep_checker-3", False)):
+            await self.r.handle(gui.UserMessage(content=[gui.ToolResultBlock(tool_use_id=tid, content="结论", is_error=err)]),
+                                "x", 0)
+        self.assertEqual(self.r.checkers_back, 2)
+
+    async def test_stopped_after_checkers_reported(self):
+        """核对员都交了结果、改成品时到了上限：提示接着改（结果就在对话里），不叫你重发 /review 再花一遍核对员的钱"""
+        self.goal(status="done", verify="running", verify_from=0.5, verify_n=0, verify_back=0)
+        self.r.checkers, self.r.checkers_back, self.r.interrupted, self.r.result_ok = 1, 1, True, False
+        await self.r.finish_verify()
+        self.assertEqual(self.r.goal["verify"], "unfinished")
+        tip = self.r.items[-1]["text"]
+        self.assertIn(gui.FIX_AGAIN, tip)
+        self.assertNotIn("/review", tip)
+        # 照提示发这句话：带上改成品的规矩，对话里照原话显示
+        turns = []
+
+        async def fake_turn(prompt, display=None, files=None):
+            turns.append((prompt, display))
+        self.r._turn = fake_turn
+        self.r.start_job = lambda coro: gui.asyncio.ensure_future(coro)
+        await self.r.send(gui.FIX_AGAIN, [], None)
+        await gui.asyncio.sleep(0)
+        self.assertIn("Edit 工具一处一处改", turns[0][0])
+        self.assertEqual(turns[0][1], gui.FIX_AGAIN)
 
     def test_checker_agent_is_defined(self):
         """核对员用设置里的模型，只能读和算，不能写文件"""
@@ -620,8 +646,10 @@ class GoalVerify(GoalStopBase):
         self.assertIn("Never leave an item as 存疑", c.prompt)      # 实测 Haiku 曾不查就标“存疑”
         default = common.build_agents({k: v for k, v in self.r.s.items() if k != "checker_model"})["checker"]
         self.assertEqual(default.model, "claude-haiku-5-5")         # 实测抓错不比 Sonnet 少，钱只要十分之一
-        deep = agents["deep_checker"]                                # 深度核对员：强模型、高思考档、逐条细查，同样只能读和算
-        self.assertEqual(deep.model, "claude-opus-5-5")
+        deep = agents["deep_checker"]                                # 深度核对员：高思考档、逐条细查，同样只能读和算
+        self.assertEqual(deep.model, "claude-sonnet-5-5")            # 默认 Sonnet：实测和 Opus 差不多准，钱约一半
+        opus = common.build_agents(dict(self.r.s, deep_checker_model="claude-opus-5-5"))["deep_checker"]
+        self.assertEqual(opus.model, "claude-opus-5-5")
         self.assertEqual(deep.effort, "high")
         self.assertNotIn("Write", deep.tools)
         self.assertNotIn("Edit", deep.tools)
@@ -650,6 +678,17 @@ class GoalVerify(GoalStopBase):
         self.assertIn("不够深度核对，改用标准核对", card)
         self.goal(budget=2.0, spent=1.6)                            # 只剩 $0.4：标准核对也不够
         self.assertIn("目标预算只剩约 $0.40", self.r.verify_skip(self.r.goal))
+
+    def test_deep_money_depends_on_checker_model(self):
+        """深度核对要剩多少钱看深度核对员用哪个模型：Sonnet $1.5，Opus $2.2（实测 Opus 查完 $1.65、还没改就到了预算）"""
+        self.r.s["verify_mode"] = "deep"
+        for model, left, deep in (("claude-sonnet-5-5", 1.6, True), ("claude-opus-5-5", 1.6, False),
+                                  ("claude-opus-5-5", 2.3, True), (None, 1.6, True)):
+            with self.subTest(model=model, left=left):
+                self.r.s["deep_checker_model"] = model
+                self.goal(budget=5.0, spent=5.0 - left)
+                self.assertIsNone(self.r.verify_skip(self.r.goal))
+                self.assertEqual(self.r.goal["verify_deep"], deep)
 
     def test_deep_is_the_default(self):
         """.env 里没写核对方式时默认深度核对；写 standard 才是标准核对"""
@@ -831,7 +870,7 @@ class GoalEnd(WithTempLedger):
                   mock.patch.object(gui, "LAST_SESSION", self.tmp / "last-session"),
                   mock.patch.object(gui.snapshots, "snapshot_agent_turn", lambda *a, **k: False),
                   mock.patch.object(gui.snapshots, "changed_files",
-                                    lambda base="", limit=20: ["新建 output/审查.md（2,048 字节）", "删除 old.txt"])):
+                                    lambda base="", limit=20, first="": ["新建 output/审查.md（2,048 字节）", "删除 old.txt"])):
             p.start()
             self.addCleanup(p.stop)
         self.r.goal_in_turn = True

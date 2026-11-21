@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import api_error_help, cache_write_mult, model_price  # noqa: E402
+from common import DEEP_CHECKER_DEFAULT, api_error_help, cache_write_mult, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask,
@@ -157,7 +157,7 @@ def checker_dispatch(s: dict, deep: bool | None = None) -> str:
     三次合起来在一份报告上抓到的和一个 Opus 核对员差不多、在另一份上把已知的 6 处全抓到了，钱只要 Opus 的五分之一。
     换成别的模型（贵）时只派一个，条目多就分批。深度核对（设置里选了，或 /review 深度）：派一个深度核对员。"""
     if deep if deep is not None else s.get("verify_mode") == "deep":
-        return ("用 Agent 工具派一个深度核对员（subagent_type 填 deep_checker；它用强模型逐条细查，慢一些、贵一些）："
+        return ("用 Agent 工具派一个深度核对员（subagent_type 填 deep_checker；它高思考档逐条细查，慢一些、贵一些）："
                 "只告诉它成品文件的路径和要核对的范围（成品只在回答里、没有文件时，把要核对的结论原文贴给它），"
                 "不要告诉它你觉得哪些是对的。条目很多（超过 30 条）时分成两批，同时派两个，每个核对一半。")
     if "haiku" in str(s.get("checker_model") or "claude-haiku-5-5"):
@@ -170,11 +170,21 @@ def checker_dispatch(s: dict, deep: bool | None = None) -> str:
             "同时派几个核对员，每个核对一部分。")
 
 
+FIX_AGAIN = "按刚才核对员的结果把成品改完"
+
+
 def with_checkers(text: str, s: dict) -> str:
     return text.replace(DEEP_MARK, checker_dispatch(s, deep=True)).replace(CHECKERS_MARK, checker_dispatch(s))
 VERIFY_MIN_LEFT = 0.50      # 剩的钱（目标预算、对话上限、今天、这个月）不到这么多就不核对：Sonnet 核对员时实测 $0.2–1.1（中间值约 $0.5），
                             # 换成 Haiku 核对员实测 4 份 $0.12–0.32（大头是主模型改报告）；留宽一点，免得核到一半就停、钱白花
-VERIFY_MIN_LEFT_DEEP = 1.50  # 深度核对：深度核对员实测一份 $0.83–0.95，再加主模型改报告
+# 深度核对要剩多少钱（核对员 + 主模型改报告）：2026-11-20/21 实测整段核对 Sonnet 当深度核对员 $0.74、$1.32，
+# Opus $1.5–2.0（有一份 Opus 查完 $1.65、主模型还没改就到了目标预算）
+VERIFY_MIN_LEFT_DEEP = {"sonnet": 1.50, "opus": 2.20, "fable": 4.00}
+
+
+def deep_min_left(s: dict) -> float:
+    m = str(s.get("deep_checker_model") or DEEP_CHECKER_DEFAULT)
+    return next((v for k, v in VERIFY_MIN_LEFT_DEEP.items() if k in m), 0.50 if "haiku" in m else 1.50)
 VERIFY_CN ={"running": "正在核对", "done": "已核对", "skipped": "不需要核对", "unfinished": "核对没做完", "no_money": "钱不够没核对"}
 # Claude 程序“智能判断”拦截时给的规则名 → 大白话（只翻常见的，其余照原文显示）；hard_deny 的规则用户也不能放行
 BLOCK_REASONS_CN = {
@@ -610,6 +620,8 @@ class Runner:
         # 这个对话的缓存反正用不上了，写缓存按 1.25 倍而不是 2 倍收（实测昨天的自动任务能省约 18%）
         self.short_cache = False
         self.checkers = 0                     # 这一轮派了几次核对员
+        self.checker_ids: set[str] = set()    # 这一轮派核对员的那几次调用；结果回来几个记在 checkers_back
+        self.checkers_back = 0
         self.silent_tools = 0                 # 上次跟用户说话以来，主 agent 调了几次工具
         self.nudges = 0                       # 本轮已经提醒它说进展几次了
         self.turn_started = 0.0
@@ -901,7 +913,7 @@ class Runner:
         left.append((g.get("budget", 1e9) - g.get("spent", 0) - self.live_cost, "目标预算"))
         amount, label = min(left, key=lambda x: x[0])
         deep = self.s.get("verify_mode") == "deep"
-        if deep and amount >= VERIFY_MIN_LEFT_DEEP:
+        if deep and amount >= deep_min_left(self.s):
             g["verify_deep"] = True
             return None
         if amount >= VERIFY_MIN_LEFT:
@@ -919,11 +931,18 @@ class Runner:
             return
         g["verify_cost"] = round(max(0.0, self.live_cost - g.pop("verify_from", 0.0)), 4)
         dispatched = self.checkers - g.pop("verify_n", 0)
+        back = self.checkers_back - g.pop("verify_back", 0)
         g.pop("verify_stop", None)
         if self.interrupted or not self.result_ok:
             g["verify"] = "unfinished"
-            await self.notice("tip", "核对没做完（被停止、出错或者到了花费上限）：成品可能只改了一部分，看的时候留意。"
-                                     "想补上可以发 /review。")
+            if dispatched > 0 and back >= dispatched:
+                # 核对员都交了结果、只是改成品时停下的：结果就在对话里，接着改就行，重发 /review 等于把核对员的钱再花一遍
+                # （2026-11-21 实测：Opus 深度核对员花了 $1.65 查完，主模型还没动手改就到了目标预算）
+                await self.notice("tip", "核对员已经查完了，只是改成品时停下了（被停止、出错或者到了花费上限），成品可能还没改或只改了一部分。"
+                                         f"想补上就发一句“{FIX_AGAIN}”：核对结果就在对话里，不用重新核对。")
+            else:
+                await self.notice("tip", "核对没做完（被停止、出错或者到了花费上限）：成品可能只改了一部分，看的时候留意。"
+                                         "想补上可以发 /review。")
         else:
             g["verify"] = "done" if dispatched > 0 else "skipped"
         await self.emit_meta()
@@ -1233,7 +1252,7 @@ class Runner:
         steps = [it["desc"] for it in self.items if it.get("kind") == "tool"][-15:]
         idx = await self.add({"kind": "goal", "status": "checking", "text": "正在验收：目标完成了吗？"})
         try:
-            files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""))
+            files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 20, g["text"] + "\n" + last)
             v = await asyncio.to_thread(self.judge_goal, g["text"], last, steps, files)
         except Exception as e:  # noqa: BLE001
             log(f"goal judge: {e!r}")
@@ -1249,8 +1268,9 @@ class Runner:
                 # 状态已经是“完成”：核对中途被停止、到了上限，成品照样算做完了；它再想停下时也不再验收。
                 # 记下这时已经派过几次核对员（验收前它自己派的不算“核对过”）
                 g["verify"], g["verify_from"], g["verify_n"] = "running", self.live_cost, self.checkers
+                g["verify_back"] = self.checkers_back
                 mode = "deep" if g.get("verify_deep") else "standard"
-                who = "深度核对员（强模型逐条细查）" if mode == "deep" else "核对员（另一个模型）"
+                who = "深度核对员（高思考档逐条细查）" if mode == "deep" else "核对员（另一个模型）"
                 note = f"（{g.pop('verify_fallback')}，改用标准核对）" if g.get("verify_fallback") else ""
                 await self.update(idx, status="done", text=f"目标达成：{reason}。接着请{who}逐条核对成品里的结论{note}。")
                 await self.emit_meta()
@@ -1311,6 +1331,9 @@ class Runner:
             await self.emit_meta()
         self.short_cache = False                # 你自己发的话：人在，缓存保留 1 小时（隔一会儿再问也还在）
         prompt = with_checkers(text, self.s)    # /review：按设置里的核对员模型决定派几个
+        if text.strip().rstrip("。.") == FIX_AGAIN:   # 核对员查完、改成品时停下了：照同样的规矩接着改
+            prompt = f"{FIX_AGAIN}。{FIX_RULE}已经改过的不要重复改。成品开头的“核对结果”小段没有就加上。最后用两三句话说改了什么。"
+            display = display or text
         display = display or (text if prompt == text else None)
         if files:
             prompt += "\n\n（我上传了这些文件，都在 workspace 里：" + "、".join(files) + "）"
@@ -1341,7 +1364,8 @@ class Runner:
         self.live_ids, self.live_sub, self.sub_keys = set(), {}, {}
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
-        self.checkers = 0
+        self.checkers = self.checkers_back = 0
+        self.checker_ids = set()
         self.interrupted = False
         self.user_stopped = False
         self.result_seen = False
@@ -1677,6 +1701,7 @@ class Runner:
                         await self.emit_meta()
                     elif not nested and b.name == "Agent" and (b.input or {}).get("subagent_type") in ("checker", "deep_checker"):
                         self.checkers += 1
+                        self.checker_ids.add(b.id)
                     desc = describe_tool(b)
                     if desc:
                         detail = (b.input or {}).get("command") if b.name in ("Bash", "PowerShell") else None
@@ -1692,6 +1717,8 @@ class Runner:
                             if isinstance(b, ToolResultBlock)), None)
                 await self.settle_sub_cost(tr, tid)
             for b in msg.content if isinstance(msg.content, list) else []:
+                if isinstance(b, ToolResultBlock) and b.tool_use_id in self.checker_ids and not b.is_error:
+                    self.checkers_back += 1
                 if isinstance(b, ToolResultBlock) and b.is_error and "auto mode classifier" in str(b.content):
                     await self.on_blocked(b)
                 if isinstance(b, ToolResultBlock) and b.tool_use_id in self.task_pending:

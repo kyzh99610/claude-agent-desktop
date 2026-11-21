@@ -231,9 +231,12 @@ def load_settings() -> dict:
         "checker_model": g("CHECKER_MODEL", "claude-haiku-5-5"),
         # 核对方式：deep（默认）= 一个强模型照“逐条细查”的要求、高思考档去查；standard = 三个 Haiku（便宜）。
         # 2026-11-20 四个功能各跑两遍对比：核对后另派模型复查，深度核对 78 条里 9 条还要改（12%），标准核对 69 条里 21 条（30%），
-        # 四组每组都是深度更准；深度每份多花约 $1–1.5。钱不够深度核对时自动改用标准核对
+        # 四组每组都是深度更准（当时深度核对员用 Opus，每份多花约 $1–1.5）。钱不够深度核对时自动改用标准核对
         "verify_mode": "standard" if g("VERIFY_MODE", "deep").strip().lower() == "standard" else "deep",
-        "deep_checker_model": g("DEEP_CHECKER_MODEL", "claude-opus-5-5"),
+        # 深度核对员默认 Sonnet：2026-11-21 两个功能各跑两遍（深度核对员一遍 Opus、一遍 Sonnet），最终报告盲审复查，
+        # 还要改的条目 Sonnet 38 条里 6 条（16%）、Opus 57 条里 10 条（18%），差不多；核对员本身 Sonnet $0.59/$1.12、
+        # Opus $1.65/$1.81，约一半。前天在有标准答案的两份报告上 Opus 略好（全中 8 对 6）。想要最细就填 claude-opus-5-5
+        "deep_checker_model": g("DEEP_CHECKER_MODEL", DEEP_CHECKER_DEFAULT),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
@@ -672,7 +675,7 @@ def build_agents(s: dict) -> dict:
             ),
             prompt=DEEP_CHECKER_PROMPT,
             tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
-            model=s.get("deep_checker_model") or "claude-opus-5-5",
+            model=s.get("deep_checker_model") or DEEP_CHECKER_DEFAULT,
             effort="high",
             background=False,
         ),
@@ -691,6 +694,7 @@ Reply in the report's language, one line per item: item number or short title - 
 
 # 深度核对员：2026-11-19 实测，同样是 Opus，照这份“逐条细查”的要求、开高思考档，在两份有标准答案的报告上全抓中 8 处（共 12 处），
 # 用普通核对要求只抓中 4 处，三个 Haiku 合起来 5 处；一份约 $0.9
+DEEP_CHECKER_DEFAULT = "claude-sonnet-5-5"
 DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
 Do not trust the report, including any summary of earlier checks at its top.
 For every numbered finding, every uncertain (存疑) item and every "checked, no problem" claim in it:

@@ -201,6 +201,21 @@ class Snapshots(unittest.TestCase):
         self.assertNotIn("node_modules", tracked)
         self.assertTrue((ws / "node_modules" / "pkg" / "index.js").exists())
 
+    def test_files_named_in_goal_come_first(self):
+        """目标里写明的交付文件排在清单最前面，不会被一堆实验脚本挤进“另外还有几个文件”"""
+        ws = self.tmp / "workspace"
+        self.use(ws, ws / ".git", False)
+        base = snapshots.head()
+        for i in range(25):
+            (ws / f"exp_{i:02d}.py").write_text("x", encoding="utf-8")
+        (ws / "output").mkdir()
+        (ws / "output" / "审查-寻路.md").write_text("# 报告", encoding="utf-8")
+        plain = snapshots.changed_files(base, 20)
+        self.assertFalse(any("审查-寻路.md" in f for f in plain), plain)
+        files = snapshots.changed_files(base, 20, first="报告保存到 output/审查-寻路.md。")
+        self.assertIn("审查-寻路.md", files[0])
+        self.assertEqual(files[-1], "……另外还有 6 个文件")
+
     def test_browser_snapshots_are_not_listed_as_changes(self):
         """浏览器工具留下的网页快照（.playwright-mcp）不存档，也不算“这一轮改动的文件”"""
         ws = self.tmp / "my-project"
