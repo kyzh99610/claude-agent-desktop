@@ -425,6 +425,7 @@ class GoalVerify(GoalStopBase):
     def setUp(self):
         super().setUp()
         self.r.s["verify_goals"] = True
+        self.r.s["verify_mode"] = "standard"     # 大多数用例测标准核对；深度核对、钱不够时改用标准，单独测
 
     async def test_done_then_verify(self):
         """验收通过：目标算完成，但先不停，让它派核对员（checker）核对；再想停下时直接停，不再验收"""
@@ -627,12 +628,39 @@ class GoalVerify(GoalStopBase):
         self.assertIn("line-by-line", deep.prompt)
         self.assertIn("python -c", deep.prompt)
 
-    async def test_deep_check_needs_more_money_left(self):
-        """深度核对一份约 $1：剩的钱不到 $1.5 就不核对（标准核对 $0.5 就够）"""
-        self.goal(budget=2.0, spent=0.9)                            # 目标预算还剩 $1.1
-        self.assertIsNone(self.r.verify_skip(self.r.goal))          # 标准核对：够
+    async def test_deep_check_when_money_allows(self):
+        """深度核对（默认）：钱够就派深度核对员，卡片上写明"""
         self.r.s["verify_mode"] = "deep"
-        self.assertIn("目标预算只剩约 $1.10", self.r.verify_skip(self.r.goal))
+        self.goal(budget=5.0, spent=1.0)
+        self.verdicts = [{"status": "done", "reason": "报告已写好"}]
+        res = await self.r.on_stop({"last_assistant_message": "报告在 output/a.md"}, None, None)
+        self.assertIn("deep_checker", res["reason"])
+        self.assertNotIn("同时派三个核对员", res["reason"])
+        self.assertIn("深度核对员", next(i for i in self.r.items if i["kind"] == "goal")["text"])
+
+    async def test_falls_back_to_standard_when_deep_is_too_dear(self):
+        """深度核对一份约 $1.2：剩的钱不到 $1.5 时改用标准核对（以前整个跳过）；不到 $0.5 才不核对"""
+        self.r.s["verify_mode"] = "deep"
+        self.goal(budget=2.0, spent=0.9)                            # 目标预算还剩 $1.1
+        self.verdicts = [{"status": "done", "reason": "报告已写好"}]
+        res = await self.r.on_stop({"last_assistant_message": "报告在 output/a.md"}, None, None)
+        self.assertIn("同时派三个核对员", res["reason"])
+        self.assertNotIn("deep_checker", res["reason"])
+        card = next(i for i in self.r.items if i["kind"] == "goal")["text"]
+        self.assertIn("不够深度核对，改用标准核对", card)
+        self.goal(budget=2.0, spent=1.6)                            # 只剩 $0.4：标准核对也不够
+        self.assertIn("目标预算只剩约 $0.40", self.r.verify_skip(self.r.goal))
+
+    def test_deep_is_the_default(self):
+        """.env 里没写核对方式时默认深度核对；写 standard 才是标准核对"""
+        with mock.patch.dict(common.os.environ, {}, clear=False):
+            for raw, want in ((None, "deep"), ("standard", "standard"), ("STANDARD ", "standard"), ("deep", "deep"), ("乱写", "deep")):
+                with mock.patch.object(common, "load_dotenv"), mock.patch.object(common, "dotenv_values", return_value={}):
+                    if raw is None:
+                        common.os.environ.pop("VERIFY_MODE", None)
+                    else:
+                        common.os.environ["VERIFY_MODE"] = raw
+                    self.assertEqual(common.load_settings()["verify_mode"], want, raw)
 
 
 class GoalForecast(WithTempLedger):

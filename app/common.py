@@ -229,8 +229,10 @@ def load_settings() -> dict:
         "verify_goals": g("VERIFY_GOALS", "1").strip() != "0",
         # 核对员默认 Haiku：2026-11-19 实测 4 份报告、38 处已知错误，Haiku 抓到的不比 Sonnet 少（全中 10 / 4），钱只要十分之一
         "checker_model": g("CHECKER_MODEL", "claude-haiku-5-5"),
-        # 核对方式：standard = 三个 Haiku（便宜）；deep = 一个强模型照“逐条细查”的要求、高思考档去查（实测抓到的已知错误多一倍，约 $0.9 一份）
-        "verify_mode": "deep" if g("VERIFY_MODE", "standard").strip().lower() == "deep" else "standard",
+        # 核对方式：deep（默认）= 一个强模型照“逐条细查”的要求、高思考档去查；standard = 三个 Haiku（便宜）。
+        # 2026-11-20 四个功能各跑两遍对比：核对后另派模型复查，深度核对 78 条里 9 条还要改（12%），标准核对 69 条里 21 条（30%），
+        # 四组每组都是深度更准；深度每份多花约 $1–1.5。钱不够深度核对时自动改用标准核对
+        "verify_mode": "standard" if g("VERIFY_MODE", "deep").strip().lower() == "standard" else "deep",
         "deep_checker_model": g("DEEP_CHECKER_MODEL", "claude-opus-5-5"),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算

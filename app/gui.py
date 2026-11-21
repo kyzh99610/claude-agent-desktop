@@ -900,9 +900,17 @@ class Runner:
         left = self.money_left(extra=self.live_cost)
         left.append((g.get("budget", 1e9) - g.get("spent", 0) - self.live_cost, "目标预算"))
         amount, label = min(left, key=lambda x: x[0])
-        if amount < (VERIFY_MIN_LEFT_DEEP if self.s.get("verify_mode") == "deep" else VERIFY_MIN_LEFT):
-            return f"{label}只剩约 ${max(0.0, amount):.2f}"
-        return None
+        deep = self.s.get("verify_mode") == "deep"
+        if deep and amount >= VERIFY_MIN_LEFT_DEEP:
+            g["verify_deep"] = True
+            return None
+        if amount >= VERIFY_MIN_LEFT:
+            # 钱不够深度核对：改用标准核对，总比不核对好（2026-11-20 实测，6 个目标里 3 个因为剩的钱不够深度核对整个跳过了）
+            g["verify_deep"] = False
+            if deep:
+                g["verify_fallback"] = f"{label}只剩约 ${amount:.2f}，不够深度核对"
+            return None
+        return f"{label}只剩约 ${max(0.0, amount):.2f}"
 
     async def finish_verify(self) -> None:
         """核对这一段结束：派过核对员就算核对了；它判断不需要核对就算跳过；被停止、出错、到上限算没做完。"""
@@ -1241,9 +1249,12 @@ class Runner:
                 # 状态已经是“完成”：核对中途被停止、到了上限，成品照样算做完了；它再想停下时也不再验收。
                 # 记下这时已经派过几次核对员（验收前它自己派的不算“核对过”）
                 g["verify"], g["verify_from"], g["verify_n"] = "running", self.live_cost, self.checkers
-                await self.update(idx, status="done", text=f"目标达成：{reason}。接着请核对员（另一个模型）逐条核对成品里的结论。")
+                mode = "deep" if g.get("verify_deep") else "standard"
+                who = "深度核对员（强模型逐条细查）" if mode == "deep" else "核对员（另一个模型）"
+                note = f"（{g.pop('verify_fallback')}，改用标准核对）" if g.get("verify_fallback") else ""
+                await self.update(idx, status="done", text=f"目标达成：{reason}。接着请{who}逐条核对成品里的结论{note}。")
                 await self.emit_meta()
-                return {"decision": "block", "reason": with_checkers(VERIFY_PROMPT, self.s)}
+                return {"decision": "block", "reason": with_checkers(VERIFY_PROMPT, dict(self.s, verify_mode=mode))}
             if skip:
                 g["verify"] = "no_money"
             await self.update(idx, status="done", text=f"目标达成：{reason}" + (f"（{skip}，没有核对）" if skip else ""))
