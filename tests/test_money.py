@@ -346,6 +346,26 @@ class GoalJudge(GoalStopBase):
         self.assertIn("柱状图", res["reason"])
         self.assertEqual(self.r.goal["rounds"], 1)
 
+    async def test_card_says_it_in_plain_words(self):
+        """卡片上给你看大白话（say），模型拿到的是细的理由，还被提醒别跟你讲内部机制"""
+        self.goal()
+        self.verdicts = [dict(self.GAP, reason="文件清单里没有 output/报告.md，汇报只说写好了，证据不足", say="还没看到报告文件，让它再确认一下")]
+        res = await self.r.on_stop({"last_assistant_message": "x"}, None, None)
+        card = next(i for i in self.r.items if i["kind"] == "goal" and i["status"] == "continue")["text"]
+        self.assertIn("还没看到报告文件", card)
+        self.assertNotIn("文件清单", card)
+        self.assertIn("文件清单里没有", res["reason"])
+        self.assertIn("不要提验收员", res["reason"])
+        self.assertEqual(self.r.goal["reason"], "还没看到报告文件，让它再确认一下")
+        self.assertIn("say", gui.GOAL_JUDGE_SCHEMA["required"])
+
+    def test_titles_are_cleaned(self):
+        """Haiku 起的标题偶尔带格式（侧边栏实际见过），显示前去掉"""
+        for raw, want in (("**标题：CivSandbox2建材审查**", "CivSandbox2建材审查"), ("会话标题：船只渡海审查", "船只渡海审查"),
+                          ("瘟疫审查标题", "瘟疫审查"), ("**审查世界格子与模拟主循环**", "审查世界格子与模拟主循环"),
+                          ("改标题", "改标题"), ("“记账网页”。", "记账网页"), ("Title: 周报\n", "周报")):
+            self.assertEqual(gui.clean_title(raw), want, raw)
+
     async def test_stuck_on_the_same_thing_stops(self):
         """连续 3 次卡在同一件事：停下，不白花钱"""
         self.goal()
@@ -620,9 +640,14 @@ class GoalVerify(GoalStopBase):
         self.r.checkers, self.r.checkers_back, self.r.interrupted, self.r.result_ok = 1, 1, True, False
         await self.r.finish_verify()
         self.assertEqual(self.r.goal["verify"], "unfinished")
-        tip = self.r.items[-1]["text"]
-        self.assertIn(gui.FIX_AGAIN, tip)
-        self.assertNotIn("/review", tip)
+        tip = self.r.items[-1]
+        self.assertEqual((tip["action"], tip["send_text"]), ("fix_again", gui.FIX_AGAIN))   # 点“接着改”就替你发这句话
+        self.assertNotIn("/review", tip["text"])
+        # 核对员还没交结果就停了：按钮是“补上核对”，用目标当时的核对方式
+        self.goal(status="done", verify="running", verify_from=0.5, verify_n=0, verify_back=0, verify_deep=True)
+        self.r.checkers, self.r.checkers_back = 1, 0
+        await self.r.finish_verify()
+        self.assertEqual((self.r.items[-1]["action"], self.r.items[-1]["send_cmd"]), ("review", "/review 深度"))
         # 照提示发这句话：带上改成品的规矩，对话里照原话显示
         turns = []
 

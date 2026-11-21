@@ -149,6 +149,8 @@
     per_mtok: '实际均价 = 这个模型的总花费 ÷ 总 token 数（包括缓存）。缓存命中越高，实际均价越低于官方价格。',
     what_if: '假设所选时间里的全部 token 都用这个模型，大概要花多少。用来比较换模型能省多少（实际效果还要看任务难度）。',
     projected: '按本周期到今天为止的平均每天花费，估算到下次额度到账时总共会花多少。',
+    limits: '四道闸，哪道先到就先停：\n· 每月：整个程序这个账单周期最多花多少（本机按官方价格估算）。到了就不再发新消息，免得额度用完以后刷到 Console 里绑定的银行卡\n· 每天：本机时间零点起算。到了就不再发新消息，正在做的目标也停下，排队的目标不再开始；第二天自动恢复\n· 一个对话：一个对话花到这个数就停，防止 Agent 陷入循环把额度烧光；开新对话重新算\n· 一个目标（/goal）：花到 90% 不再继续，到 100% 立刻停下；觉得值得可以点“继续目标”再给一份。不能超过“一个对话”',
+    verify: '目标验收通过后，主模型另派核对员（全新的上下文，不知道原来是怎么想的）对照原始代码、数据和网页逐条核对。核对员标出来的条目，主模型先自己打开原文看一眼再改（核对员也会说错）：错的改正，只对一半的改准，拿不准的标“存疑”，成品开头写明各几条。\n· 深度核对（默认）：Sonnet 高思考档逐条细查，一份约 $0.7–1.3\n· 标准核对：三个 Haiku 各自核对全部条目，一份约 $0.3\n实测（核对完再请别的模型盲审复查）：深度核对后约 15% 的条目还要部分更正，标准核对约 30%。核对能减少错误，但不保证全对，重要的结论还是要自己看一眼。\n做表格、改代码这类不需要核对的会自己跳过；剩的钱不够深度核对时自动改用标准核对；核对的钱算在目标预算里。也可以随时发 /review 手动核对，/review 深度 用深度核对。核对员、深度核对员用哪个模型，在“更多设置”里改。',
     budget: '单个对话最多花多少钱，到了自动停下，防止 Agent 陷入循环把额度烧光。开新对话就重新计算。',
     mcp: 'MCP 是给 Agent 外接的工具。这里的工具都是“按需加载”：平时只占几百 token 的简短说明，Agent 真要用时才把完整说明调出来（像 Claude Desktop 一样）。',
   };
@@ -398,11 +400,12 @@
       }
       case 'notice': {
         const ic = it.level === 'error' || it.level === 'warn' ? 'alert' : it.level === 'tip' ? 'help' : 'info';
-        const actions = { handoff: '交接并开新对话', settings: '打开设置', new: '开始新对话', allow_blocked: '允许这一步，让它重试' };
+        const actions = { handoff: '交接并开新对话', settings: '打开设置', new: '开始新对话', allow_blocked: '允许这一步，让它重试',
+          fix_again: '接着改', review: '补上核对' };
         const retryBtn = it.level === 'error' ? '<button class="btn small" data-a="retry">重试</button>' : '';
         // 被拦下的命令原样完整显示：点“允许”时你同意的就是你看到的全部内容
         const cmdBox = it.block_cmd ? `<pre class="cmd notice-cmd">${esc(it.block_cmd)}</pre>` : '';
-        const actLabel = it.used ? '已让它重试' : actions[it.action];
+        const actLabel = it.used ? (it.action === 'allow_blocked' ? '已让它重试' : '已发出') : actions[it.action];
         const el = h(`<div class="notice ${esc(it.level)}">${icon(ic)}<div>${esc(it.text)}${cmdBox}${(it.action && actions[it.action]) || retryBtn ? `<div class="row" style="margin-top:8px">${it.action && actions[it.action] ? `<button class="btn small" data-a="act" ${it.used ? 'disabled' : ''}>${actLabel}</button>` : ''}${retryBtn}</div>` : ''}</div></div>`);
         const rb = $('[data-a=retry]', el);
         if (rb) rb.onclick = () => meta.busy ? toast('等它做完再重试', 'error')
@@ -412,6 +415,12 @@
           if (it.action === 'handoff') send({ type: 'handoff' });
           else if (it.action === 'settings') openSettings();
           else if (it.action === 'new') newChat();
+          else if ((it.action === 'fix_again' && it.send_text) || (it.action === 'review' && it.send_cmd)) {
+            // 替你发那句话 / 执行那条命令：不用自己打字。正在干活时先等它做完
+            if (meta.busy) return toast('等它做完这一轮再点', 'error');
+            const ok = it.send_text ? send({ type: 'send', text: it.send_text, files: [] }) : runCommand(it.send_cmd);
+            if (ok) { b.disabled = true; b.textContent = '已发出'; stick = true; }
+          }
           else if (it.action === 'allow_blocked' && it.retry_text) {
             // 用户亲口点名这一步，算明确同意（官方推荐的重试方式）；Agent 正忙时会排队，做完自动发
             if (send({ type: 'send', text: it.retry_text, files: [] })) { b.disabled = true; b.textContent = meta.busy ? '已排队，做完这一轮就重试' : '已让它重试'; }
@@ -1187,6 +1196,7 @@
     const m = modal(`
       <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
       <div class="modal-body">
+        <div class="set-group">基本</div>
         <div class="set-sec ${keyFirst || !s.key_masked ? 'highlight' : ''}">
           <h3>${icon('key')} API key</h3>
           <p>在 <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com/settings/keys</a> 创建。Scope 选 Default，创建后马上复制。</p>
@@ -1217,35 +1227,46 @@
             <label class="choice"><input type="radio" name="approval" value="bypass" ${s.approval_mode === 'bypass' ? 'checked' : ''}><div><b>全部放行</b><span>不再弹卡片问你，一口气干完。危险命令、读密钥、改程序文件依然会被拦下，每轮照样能撤销。</span></div></label>
           </div>
         </div>
+        <div class="set-group">花钱和目标</div>
         <div class="set-sec">
-          <h3>单个对话花费上限${helpIcon('budget')}</h3><p>一个对话花到这个数就自动停，防止意外烧钱。</p>
-          <div class="row"><span>$</span><input id="budget" class="input" type="number" min="0.5" max="200" step="0.5" value="${s.budget}" style="max-width:120px"></div>
+          <h3>花费上限${helpIcon('limits')}</h3><p>四道闸从大到小：每月 ≥ 每天 ≥ 一个对话 ≥ 一个目标，哪道先到就先停下，防止意外烧钱。</p>
+          <div class="more-row"><span>每月</span><span class="unit">$</span><input id="monthly-cap" class="input" type="number" min="1" max="10000" step="10" value="${s.monthly_cap}" style="max-width:110px"><span class="card-tip">整个程序，按账单周期算</span></div>
+          <div class="more-row"><span>每天</span><span class="unit">$</span><input id="daily-cap" class="input" type="number" min="0" max="10000" step="1" value="${s.daily_cap}" style="max-width:110px"><span class="card-tip">零点起算，第二天自动恢复；填 0 不限</span></div>
+          <div class="more-row"><span>一个对话</span><span class="unit">$</span><input id="budget" class="input" type="number" min="0.5" max="200" step="0.5" value="${s.budget}" style="max-width:110px"><span class="card-tip">开新对话重新算</span></div>
+          <div class="more-row"><span>一个目标（/goal）</span><span class="unit">$</span><input id="goal-budget" class="input" type="number" min="0.1" max="100" step="0.5" value="${s.goal_budget}" style="max-width:110px"><span class="card-tip">到了可点“继续目标”再给一份</span></div>
         </div>
         <div class="set-sec">
-          <h3>/goal 目标预算</h3><p>一个目标最多花多少钱（不能超过上面的单个对话上限）。花到 90% 时不再继续，到 100% 立刻停下；觉得值得可以点“继续目标”再给一份预算。参考：Opus 做一次中等的代码审查约 $1.7。</p>
-          <div class="row"><span>$</span><input id="goal-budget" class="input" type="number" min="0.1" max="100" step="0.5" value="${s.goal_budget}" style="max-width:120px"></div>
-        </div>
-        <div class="set-sec">
-          <h3>/goal 用哪个模型</h3><p>目标开始时换到这个模型，做完自动换回来，平时聊天不受影响。实测只读审查代码：Sonnet 的结论核实下来和 Opus 一样准，花费不到一半；Opus 查得更细。在已有对话里中途换模型，第一步要重写一次缓存；/plan 批准后接着做的目标沿用当时的模型。</p>
-          <select id="goal-model" class="input" style="max-width:320px"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select>
-          <label class="switch" style="margin-top:10px"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}>做完后自动核对结论（推荐）：验收通过后，另派核对员（${esc(s.checker_model || 'Haiku')}，不看原来的思路；实测抓错不比 Sonnet 少，钱只要十分之一；用 Haiku 时同时派三个、各自核对全部条目，同一个核对员每次抓到的错不一样，三个合起来多抓不少）对照原始代码和资料逐条核对，被标出来的条目主模型再自己看一眼，错的改掉、拿不准的标出来再交给你。实测自动审查的报告约一成结论是错的、三成多只对一半。核对员用 Sonnet 时，实测 10 份审查报告核对一般多花写报告本身的一半左右；默认的三个 Haiku 核对员一共只要一毛多钱，实测一份报告核对共 $0.34（大头是主模型逐条看、改报告的钱）；做表格、改代码这类不需要核对的会自己跳过，几乎不多花。核对能减少错误，但不保证全对：核对过的报告再请另一个模型复查，仍有三分之一多的条目要部分更正，重要的结论还是要自己看一眼。也可以随时发 /review 手动核对，发 /review 深度 就用深度核对查这一份。剩的钱不够深度核对时，自动改用标准核对。</label>
-          <div class="row" style="margin-top:8px"><span>核对方式</span><select id="verify-mode" class="input" style="max-width:460px">
-            <option value="deep" ${s.verify_mode !== 'standard' ? 'selected' : ''}>深度（推荐）：Sonnet 高思考档逐条细查，一份约 $0.7–1.3；实测核对后还要改的条目约 15%</option>
-            <option value="standard" ${s.verify_mode === 'standard' ? 'selected' : ''}>标准（省钱）：三个 Haiku 核对员，一份约 $0.3；实测核对后还要改的条目 30%</option>
+          <h3>目标模式（/goal）</h3><p>发 /goal 加目标，它会一直做到验收通过。</p>
+          <div class="more-row"><span>用哪个模型</span><select id="goal-model" class="input"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select></div>
+          <p class="card-tip" style="margin:0 0 10px">目标开始时换过去、做完换回来。实测只读审查代码：Sonnet 和 Opus 差不多准，花费不到一半。</p>
+          <label class="switch"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}><span>做完后自动核对结论（推荐）：另派核对员对照原始代码和资料逐条核对，错的改掉再交给你${helpIcon('verify')}</span></label>
+          <div class="more-row" style="margin-top:10px"><span>核对方式</span><select id="verify-mode" class="input">
+            <option value="deep" ${s.verify_mode !== 'standard' ? 'selected' : ''}>深度（推荐）：更准，一份约 $0.7–1.3</option>
+            <option value="standard" ${s.verify_mode === 'standard' ? 'selected' : ''}>标准（省钱）：一份约 $0.3</option>
           </select></div>
         </div>
-        <div class="set-sec">
-          <h3>每月花费上限</h3><p>整个程序这个月最多花多少（本机估算，按账单周期算）。到了就不再发新消息，防止额度用完以后刷到 Console 里绑定的银行卡。默认等于每月额度。</p>
-          <div class="row"><span>$</span><input id="monthly-cap" class="input" type="number" min="1" max="10000" step="10" value="${s.monthly_cap}" style="max-width:120px"></div>
-        </div>
-        <div class="set-sec">
-          <h3>每日花费上限</h3><p>整个程序今天最多花多少（本机时间零点起算）。到了就不再发新消息，正在做的目标也停下，排队的目标不再开始；第二天自动恢复。填 0 表示不限。</p>
-          <div class="row"><span>$</span><input id="daily-cap" class="input" type="number" min="0" max="10000" step="1" value="${s.daily_cap}" style="max-width:120px"></div>
-        </div>
+        <div class="set-group">其他</div>
         <div class="set-sec">
           <h3>外接工具（MCP）${helpIcon('mcp')}</h3><p>按需自动加载：平时不占 token，Agent 用到时才调出来。一般都开着就好。</p>
           <label class="switch"><input id="docs" type="checkbox" ${s.docs_mcp ? 'checked' : ''}>编程文档查询（Context7，免费）：写代码时查最新的库文档。查询内容（库名、问题）会发给 Context7，不发你的文件</label>
           <label class="switch" style="margin-top:8px"><input id="browser" type="checkbox" ${s.browser ? 'checked' : ''}>网页操作（Playwright + Edge）：让 Agent 打开网页、点按钮、填表。能执行代码、上传本地文件、读 cookie 的工具已禁用</label>
+        </div>
+        <div class="set-sec">
+          <h3>我的偏好（长期记忆）</h3><p>Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。</p>
+          <textarea id="memory" class="input memory-box" spellcheck="false">${esc(s.memory)}</textarea>
+          <div class="row" style="margin-top:8px"><button id="m-save" class="btn small">保存偏好</button><span id="m-msg" class="card-tip"></span></div>
+        </div>
+        <div class="set-sec">
+          <h3>外观</h3>
+          <div class="seg" id="theme-seg">
+            <button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色（黑底白字）</button>
+          </div>
+          <div class="row" style="margin-top:10px"><span style="font-size:13.5px">字体大小</span>
+            <div class="seg" id="zoom-seg"><button data-v="0.9">小</button><button data-v="1">标准</button><button data-v="1.1">大</button><button data-v="1.25">特大</button></div></div>
+        </div>
+        <div class="set-sec">
+          <h3>快捷指令</h3><p>在输入框里打 / 就能选常用指令（总结、翻译、润色……），可以改成你自己的。</p>
+          <button id="sc-open" class="btn small">管理快捷指令</button>
         </div>
         <div class="set-sec">
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
@@ -1269,23 +1290,6 @@
             <div class="more-row"><span>每月额度</span><span class="unit">$</span><input id="more-monthly_credit" class="input" type="number" min="1" max="10000" step="10" value="${s.more.monthly_credit}" style="max-width:110px"></div>
             <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="28" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”</span></div>
           </details>
-        </div>
-        <div class="set-sec">
-          <h3>我的偏好（长期记忆）</h3><p>Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。</p>
-          <textarea id="memory" class="input memory-box" spellcheck="false">${esc(s.memory)}</textarea>
-          <div class="row" style="margin-top:8px"><button id="m-save" class="btn small">保存偏好</button><span id="m-msg" class="card-tip"></span></div>
-        </div>
-        <div class="set-sec">
-          <h3>外观</h3>
-          <div class="seg" id="theme-seg">
-            <button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色（黑底白字）</button>
-          </div>
-          <div class="row" style="margin-top:10px"><span style="font-size:13.5px">字体大小</span>
-            <div class="seg" id="zoom-seg"><button data-v="0.9">小</button><button data-v="1">标准</button><button data-v="1.1">大</button><button data-v="1.25">特大</button></div></div>
-        </div>
-        <div class="set-sec">
-          <h3>快捷指令</h3><p>在输入框里打 / 就能选常用指令（总结、翻译、润色……），可以改成你自己的。</p>
-          <button id="sc-open" class="btn small">管理快捷指令</button>
         </div>
       </div>
       <div class="modal-foot"><button class="btn" data-close>取消</button><button id="s-save" class="btn primary">保存设置</button></div>`);

@@ -445,6 +445,9 @@ select.input { flex: none; }
 .form-msg { font-size: 13px; margin-top: 8px; }
 .form-msg.bad { color: var(--bad); }
 .form-msg.ok { color: var(--ok); }
+.set-group { margin: 22px 0 0; font-size: 12px; font-weight: 700; color: var(--accent); letter-spacing: .1em; }
+.set-group:first-child { margin-top: 6px; }
+.more-row .unit { color: var(--muted); margin-right: -4px; }
 .more-set summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 14.5px; }
 .more-set summary span { font-size: 12.5px; color: var(--muted); }
 .more-set h4 { margin: 16px 0 8px; font-size: 13.5px; color: var(--muted); font-weight: 600; }
@@ -452,6 +455,7 @@ select.input { flex: none; }
 .more-row > span:first-child { min-width: 150px; }
 .more-row select.input { flex: 1 1 260px; max-width: 420px; min-width: 0; }
 .more-row .card-tip { margin-top: 0; }
+.more-row input.input { flex: none; width: 110px; }
 
 #drop { position: fixed; inset: 0; z-index: 60; background: rgba(79, 107, 237, .12); border: 3px dashed var(--accent); display: flex; align-items: center; justify-content: center; pointer-events: none; }
 #drop div { background: var(--panel); padding: 16px 24px; border-radius: 14px; box-shadow: var(--shadow); font-weight: 600; display: flex; gap: 8px; align-items: center; }

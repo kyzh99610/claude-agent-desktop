@@ -223,8 +223,9 @@ GOAL_JUDGE_SCHEMA = {
         "reason": {"type": "string"},
         "status": {"type": "string", "enum": ["done", "continue", "needs_user"]},
         "next": {"type": "string"},
+        "say": {"type": "string"},
     },
-    "required": ["reason", "status", "next"],
+    "required": ["reason", "status", "next", "say"],
     "additionalProperties": False,
 }
 GOAL_JUDGE_SYSTEM = """你是严格但务实的验收员。你会拿到：用户的目标、AI 助手最后的汇报、它最近做过的步骤，
@@ -237,7 +238,9 @@ GOAL_JUDGE_SYSTEM = """你是严格但务实的验收员。你会拿到：用户
 - 助手明确说缺少只有用户能提供的信息（账号、选择、文件等）并向用户提了问题，算 needs_user。
 - 不要提出目标里没有的新要求，不要追求完美。
 输出一个 JSON 对象：reason 是一两句中文判断依据（先写），status 是 "done"、"continue" 或 "needs_user"，
-next 是没完成时下一步具体该做什么（一句话；完成了就留空）。"""
+next 是没完成时下一步具体该做什么（一句话；完成了就留空），
+say 是给用户看的一句大白话（30 字以内）：做完了就说交付了什么，没做完就说还差什么，需要用户回答就说要问什么；
+不要提“验收员”“文件清单”“汇报”“证据”这些词，用户不懂。例如“报告已经写好，在 output 里”“还没看到报告文件，让它再确认一下”。"""
 REWRITE_SYSTEM = """你是提示词优化助手。用户要把一段请求发给一个 AI 助手，这个助手能读写电脑上 workspace 文件夹里的文件、
 运行命令、上网查资料、写代码。请把请求改写得更清楚、更容易一次做对。
 规则：
@@ -651,8 +654,9 @@ class Runner:
         self.items[idx].update(patch)
         await self.emit({"op": "update", "idx": idx, "patch": patch})
 
-    async def notice(self, level: str, text: str, action: str | None = None) -> None:
-        await self.add({"kind": "notice", "level": level, "text": text, "action": action})
+    async def notice(self, level: str, text: str, action: str | None = None, **extra) -> None:
+        """extra：按钮要用的东西，比如 send_text（点了就替你发这句话）、send_cmd（点了就替你执行这条 / 命令）。"""
+        await self.add({"kind": "notice", "level": level, "text": text, "action": action, **extra})
 
     async def toast(self, ws, text: str, level: str = "info") -> None:
         await self.emit({"op": "toast", "text": text, "level": level}, only=ws)
@@ -939,10 +943,12 @@ class Runner:
                 # 核对员都交了结果、只是改成品时停下的：结果就在对话里，接着改就行，重发 /review 等于把核对员的钱再花一遍
                 # （2026-11-21 实测：Opus 深度核对员花了 $1.65 查完，主模型还没动手改就到了目标预算）
                 await self.notice("tip", "核对员已经查完了，只是改成品时停下了（被停止、出错或者到了花费上限），成品可能还没改或只改了一部分。"
-                                         f"想补上就发一句“{FIX_AGAIN}”：核对结果就在对话里，不用重新核对。")
+                                         "点“接着改”就按核对结果改完：结果就在对话里，不用重新核对。",
+                                  "fix_again", send_text=FIX_AGAIN)
             else:
                 await self.notice("tip", "核对没做完（被停止、出错或者到了花费上限）：成品可能只改了一部分，看的时候留意。"
-                                         "想补上可以发 /review。")
+                                         "想补上就点“补上核对”。",
+                                  "review", send_cmd="/review 深度" if g.get("verify_deep") else "/review")
         else:
             g["verify"] = "done" if dispatched > 0 else "skipped"
         await self.emit_meta()
@@ -1261,8 +1267,10 @@ class Runner:
             await self.emit_meta()
             return {}
         reason = short(v.get("reason") or "", 200).rstrip("。.；; ")   # 后面还要接“。”，免得出现“。。”（实测）
+        # 卡片上给你看的是 say（一句大白话）；reason 写得细，留给模型自己看（以前卡片上贴的就是 reason，满是“文件清单”这类词）
+        say = short(v.get("say") or "", 80).rstrip("。.；; ") or reason
         if v["status"] == "done":
-            g["status"], g["reason"] = "done", reason
+            g["status"], g["reason"] = "done", say
             skip = "" if self.interrupted else await asyncio.to_thread(self.verify_skip, g)   # 验收时你点了停止：不核对
             if skip is None:
                 # 状态已经是“完成”：核对中途被停止、到了上限，成品照样算做完了；它再想停下时也不再验收。
@@ -1272,18 +1280,18 @@ class Runner:
                 mode = "deep" if g.get("verify_deep") else "standard"
                 who = "深度核对员（高思考档逐条细查）" if mode == "deep" else "核对员（另一个模型）"
                 note = f"（{g.pop('verify_fallback')}，改用标准核对）" if g.get("verify_fallback") else ""
-                await self.update(idx, status="done", text=f"目标达成：{reason}。接着请{who}逐条核对成品里的结论{note}。")
+                await self.update(idx, status="done", text=f"目标达成：{say}。接着请{who}逐条核对成品里的结论{note}。")
                 await self.emit_meta()
                 return {"decision": "block", "reason": with_checkers(VERIFY_PROMPT, dict(self.s, verify_mode=mode))}
             if skip:
                 g["verify"] = "no_money"
-            await self.update(idx, status="done", text=f"目标达成：{reason}" + (f"（{skip}，没有核对）" if skip else ""))
+            await self.update(idx, status="done", text=f"目标达成：{say}" + (f"（{skip}，没有核对）" if skip else ""))
             await self.emit_meta()
             return {}
         spent = g.get("spent", 0) + self.live_cost
         if v["status"] != "done" and spent >= g.get("budget", 1e9) * 0.9:
             g["status"], g["reason"] = "budget", f"花到预算了（约 ${spent:.2f} / ${g['budget']:g}）"
-            await self.update(idx, status="stopped", text=f"还没完成（{reason}），但已经花了约 ${spent:.2f}，到预算了，先停下。"
+            await self.update(idx, status="stopped", text=f"还没完成（{say}），但已经花了约 ${spent:.2f}，到预算了，先停下。"
                                                            "觉得值得继续就点“继续目标”。")
             await self.emit_meta()
             return {}
@@ -1291,38 +1299,39 @@ class Runner:
             g["stall"] = g.get("stall", 0) + 1 if similar(reason, g.get("last_gap", "")) else 0
             g["last_gap"] = reason
             if g["stall"] >= 2:
-                g["status"], g["reason"] = "stalled", f"连续 3 次都卡在同一件事：{reason}"
-                await self.update(idx, status="stopped", text=f"卡住了：连续 3 次都差同一件事（{reason}）。为了不白花钱先停下。"
+                g["status"], g["reason"] = "stalled", f"连续 3 次都卡在同一件事：{say}"
+                await self.update(idx, status="stopped", text=f"卡住了：连续 3 次都差同一件事（{say}）。为了不白花钱先停下。"
                                                                "补充一点信息，或者把目标改小一点再继续。")
                 await self.emit_meta()
                 return {}
         if v["status"] == "needs_user":
-            g["status"], g["reason"] = "waiting", reason
-            await self.update(idx, status="needs_user", text=f"需要你回答：{reason}。回复后会自动继续这个目标。")
+            g["status"], g["reason"] = "waiting", say
+            await self.update(idx, status="needs_user", text=f"需要你回答：{say}。回复后会自动继续这个目标。")
             await self.emit_meta()
             return {}
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s, self.live_cost)
         if hit:
             g["status"], g["reason"] = "budget", hit[2]
-            await self.update(idx, status="stopped", text=f"还没完成（{reason}），但{hit[1]}，先停下。"
+            await self.update(idx, status="stopped", text=f"还没完成（{say}），但{hit[1]}，先停下。"
                                                            + ("可以在设置里调高每月上限。" if hit[0] == "month"
                                                               else "明天会自动恢复，也可以在设置里调高每日上限后点“继续目标”。"))
             await self.emit_meta()
             return {}
         if g["rounds"] >= g["max"]:
             g["status"], g["reason"] = "stopped", f"继续了 {g['max']} 次还没完成"
-            await self.update(idx, status="stopped", text=f"已经继续了 {g['max']} 次还没完成，先停下来：{reason}。"
+            await self.update(idx, status="stopped", text=f"已经继续了 {g['max']} 次还没完成，先停下来：{say}。"
                                                            "你可以补充说明，或者把目标拆小一点再发 /goal。")
             await self.emit_meta()
             return {}
         g["rounds"] += 1
-        g["reason"] = reason
-        await self.update(idx, status="continue", text=f"还没完成：{reason}（第 {g['rounds']}/{g['max']} 次继续）")
+        g["reason"] = say
+        await self.update(idx, status="continue", text=f"还没完成：{say}（第 {g['rounds']}/{g['max']} 次继续）")
         await self.emit_meta()
         nxt = short(v.get("next") or "", 200)
         return {"decision": "block",
                 "reason": f"目标还没有完成：{reason}。" + (f"下一步：{nxt}。" if nxt else "")
-                          + "请继续完成它，不要停下来问用户（除非缺少只有用户能提供的信息）；做完后自己验证，并说明怎么验证的。"}
+                          + "请继续完成它，不要停下来问用户（除非缺少只有用户能提供的信息）；做完后自己验证，并说明怎么验证的。"
+                          + "（这是程序自动验收的意见。跟用户说话时用大白话，不要提验收员、文件清单、hook 这些内部机制。）"}
 
     async def send(self, text: str, files: list[str], display: str | None = None) -> None:
         """display：对话里显示的字（/review 这类命令发出去的是一长段说明，对话里只显示命令本身）。"""
@@ -1774,7 +1783,8 @@ class Runner:
             "changed": changed, "can_undo": changed, "commit": commit, "files": files[:40],
             "files_total": len(files), "models": {m: round(d["cost"], 5) for m, d in deltas.items()},
             "tokens": turn_usage, "reqs": req_report(self.live_reqs)})
-        if self.turn == 1 and self.session_id and not msg.is_error:
+        # 出错、花到上限停下的第一轮也起标题：不然侧边栏显示的是整段原话（实测“目标：只读审查 CivSandbox2（C:\Users\…”）
+        if self.turn == 1 and self.session_id:
             if self.pending_title:
                 title, self.pending_title = self.pending_title, None
                 self.bg(self.apply_title(self.session_id, title))
@@ -1818,7 +1828,7 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             log(f"auto title: {e!r}")
             return
-        title = re.sub(r"[\"“”‘’「」《》\n]", "", title).strip(" 。.：:")[:24]
+        title = clean_title(title)[:24]
         if title:
             await self.apply_title(sid, title)
 
@@ -2029,9 +2039,19 @@ RUNNER: Runner | None = None
 # 历史对话
 # ---------------------------------------------------------------------------
 
+def clean_title(text: str) -> str:
+    """Haiku 起的标题偶尔带格式：“**标题：建材审查**”“会话标题：船只渡海审查”“瘟疫审查标题”（侧边栏实际见过），去掉这些。"""
+    t = " ".join(str(text or "").split())
+    t = re.sub(r"[*#`\"“”‘’「」《》]", "", t).strip(" 。.：:")
+    t = re.sub(r"^(会话|对话)?(标题|title)\s*[：:]\s*", "", t, flags=re.I).strip()
+    if t.endswith("标题") and len(t) > 4:
+        t = t[:-2]
+    return t.strip(" 。.：:")
+
+
 def session_title(info) -> str:
     raw = info.custom_title or info.summary or info.first_prompt or "新对话"
-    return short(raw.replace("\n", " "), 60)
+    return short(clean_title(raw) or "新对话", 60)
 
 
 def list_sessions_json() -> list[dict]:
