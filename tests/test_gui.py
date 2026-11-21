@@ -97,6 +97,34 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await resp.json())["ok"])
             self.assertEqual(upd.call_args[0][0].get("VERIFY_MODE"), want)
 
+    async def test_more_settings_are_saved(self):
+        """更多设置（以前只能改 .env 的）：改了哪项写哪项，值不对就拒绝、什么都不写"""
+        r = gui.Runner()
+        body = {"main_model": r.s["main_model"], "main_effort": "medium", "approval_mode": "auto", "budget": 20,
+                "goal_budget": 10, "monthly_cap": 200, "daily_cap": 20}
+        good = {"deep_checker_model": "claude-opus-5-5", "checker_model": "claude-sonnet-5-5", "scout_model": "claude-haiku-5-5",
+                "batch_effort": "high", "cache_1h": False, "idle_compact": True, "monthly_credit": 150, "cycle_day": 3}
+        bad = [{"deep_checker_model": "gpt-9"}, {"batch_effort": "turbo"}, {"monthly_credit": 0}, {"cycle_day": 31},
+               {"cycle_day": 2.5}, {"monthly_credit": None}]
+        with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "update_env") as upd, \
+                mock.patch.object(r, "set_model", mock.AsyncMock()), mock.patch.object(r, "set_effort", mock.AsyncMock()):
+            resp = await self.window.post("/api/settings", json=dict(body, more=good), headers={"X-Token": gui.TOKEN})
+            self.assertTrue((await resp.json())["ok"])
+            env = upd.call_args[0][0]
+            self.assertEqual((env["DEEP_CHECKER_MODEL"], env["CHECKER_MODEL"], env["SCOUT_MODEL"], env["BATCH_EFFORT"]),
+                             ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "high"))
+            self.assertEqual((env["CACHE_1H"], env["IDLE_COMPACT"], env["MONTHLY_CREDIT_USD"], env["CYCLE_START_DAY"]),
+                             ("0", "1", "150", "3"))
+            self.assertNotIn("WORKER_MODEL", env)                         # 没改的不写
+            upd.reset_mock()
+            for b in bad:
+                resp = await self.window.post("/api/settings", json=dict(body, more=b), headers={"X-Token": gui.TOKEN})
+                self.assertFalse((await resp.json())["ok"], b)
+            upd.assert_not_called()
+        more = gui.settings_json(r.s)["more"]                               # 设置页拿得到现在的值
+        self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "idle_compact",
+                                                                         "monthly_credit", "cycle_day"})
+
     async def test_calibrate_endpoint_checks_the_number(self):
         """校准接口：剩余额度不是数字、或者超出 0～每月额度，拒绝；不会动账本"""
         r = gui.Runner()

@@ -2139,7 +2139,49 @@ def settings_json(s: dict) -> dict:
         "key_expires": os.environ.get("KEY_EXPIRES", "").strip(), "models": MODELS, "efforts": EFFORTS,
         "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
         "memory": MEMORY_FILE.read_text(encoding="utf-8") if MEMORY_FILE.exists() else "",
+        # “更多设置”：以前只能在 .env 里改的（你说“怎么天天让我在代码里改，不能做成界面吗”）
+        "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
+            "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
+            "idle_compact": s.get("idle_compact", True),
+            "monthly_credit": ledger.monthly_credit(), "cycle_day": ledger._cycle_day()},
     }
+
+
+# 设置页“更多设置”里的模型：.env 的名字 → 设置字典里的名字
+MORE_MODEL_KEYS = {"CHECKER_MODEL": "checker_model", "DEEP_CHECKER_MODEL": "deep_checker_model",
+                   "SCOUT_MODEL": "scout_model", "RESEARCHER_MODEL": "researcher_model", "WORKER_MODEL": "worker_model",
+                   "FALLBACK_MODEL": "fallback_model", "BATCH_MODEL": "batch_model"}
+
+
+def more_settings_env(more: dict) -> dict | str:
+    """“更多设置”交上来的值 → 要写进 .env 的几行；有不对的值就返回说给你听的原因。没交的项不动。"""
+    out = {}
+    for env, key in MORE_MODEL_KEYS.items():
+        if key in more:
+            if more[key] not in MODEL_IDS:
+                return "更多设置里有个模型不对，请重新选一下"
+            out[env] = more[key]
+    if "batch_effort" in more:
+        if more["batch_effort"] not in EFFORTS:
+            return "批量处理的思考深度不对，请重新选一下"
+        out["BATCH_EFFORT"] = more["batch_effort"]
+    for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact")):
+        if key in more:
+            out[env] = "1" if more[key] else "0"
+    try:
+        if "monthly_credit" in more:
+            credit = float(more["monthly_credit"])
+            if not 1 <= credit <= 10000:
+                return "每月额度要在 $1 到 $10000 之间"
+            out["MONTHLY_CREDIT_USD"] = f"{credit:g}"
+        if "cycle_day" in more:
+            day = float(more["cycle_day"])
+            if day != int(day) or not 1 <= day <= 28:
+                return "额度到账日要填 1 到 28 号"
+            out["CYCLE_START_DAY"] = str(int(day))
+    except (TypeError, ValueError):
+        return "每月额度和到账日要填数字"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2418,13 +2460,17 @@ async def api_save_settings(request):
         return fail(f"目标预算（${goal_budget:g}）不能超过单个对话花费上限（${budget:g}）：超过的部分会被对话上限先拦下，设了也没用")
     if model not in MODEL_IDS or effort not in EFFORTS or mode not in ("auto", "bypass") or not 0.5 <= budget <= 200:
         return fail("设置的值不对，请检查一下")
+    more = more_settings_env(d.get("more") or {})
+    if isinstance(more, str):
+        return fail(more)
     update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
                 "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if d.get("browser") else "0",
                 "ENABLE_DOCS_MCP": "1" if d.get("docs_mcp") else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
                 "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
                 **({"VERIFY_GOALS": "1" if d["verify_goals"] else "0"} if "verify_goals" in d else {}),
-                **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {})})
+                **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {}), **more})
     RUNNER.s = load_settings()
+    _cycle_cache["v"] = None            # 每月额度、到账日可能改了
     if not RUNNER.busy:
         await RUNNER.set_model(model, user=True)
         if RUNNER.effort != effort:

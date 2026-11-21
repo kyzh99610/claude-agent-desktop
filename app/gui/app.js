@@ -1177,6 +1177,13 @@
     const keyInfo = s.key_masked
       ? `当前 key：<code>${esc(s.key_masked)}</code>${s.key_expires ? `，${esc(s.key_expires)} 到期` : ''}`
       : '<b>还没有设置 API key。</b>粘贴之后就能开始用了。';
+    // “更多设置”里的模型下拉框：不给 opts 就列出全部模型；.env 里手填了列表外的值，也照样显示出来
+    const moreSel = (key, opts) => {
+      const cur = s.more[key] || '';
+      const list = opts || s.models.map((x) => [x.id, `${x.name} · ${x.price}`]);
+      const all = !cur || list.some(([v]) => v === cur) ? list : [[cur, cur], ...list];
+      return `<select id="more-${key}" class="input">${all.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+    };
     const m = modal(`
       <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
       <div class="modal-body">
@@ -1239,6 +1246,29 @@
           <h3>外接工具（MCP）${helpIcon('mcp')}</h3><p>按需自动加载：平时不占 token，Agent 用到时才调出来。一般都开着就好。</p>
           <label class="switch"><input id="docs" type="checkbox" ${s.docs_mcp ? 'checked' : ''}>编程文档查询（Context7，免费）：写代码时查最新的库文档。查询内容（库名、问题）会发给 Context7，不发你的文件</label>
           <label class="switch" style="margin-top:8px"><input id="browser" type="checkbox" ${s.browser ? 'checked' : ''}>网页操作（Playwright + Edge）：让 Agent 打开网页、点按钮、填表。能执行代码、上传本地文件、读 cookie 的工具已禁用</label>
+        </div>
+        <div class="set-sec">
+          <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
+            <h4>核对员</h4>
+            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', 'Haiku 三个（推荐）：一份约 $0.3'], ['claude-sonnet-5-5', 'Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多']])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.5–2.0，实测差不多准']])}</div>
+            <h4>帮手用的模型</h4>
+            <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
+            <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
+            <div class="more-row"><span>执行明确的活儿</span>${moreSel('worker_model')}</div>
+            <div class="more-row"><span>主模型出错、繁忙时换用</span>${moreSel('fallback_model')}</div>
+            <h4>省钱</h4>
+            <div class="more-row"><span>提示缓存保留</span><select id="more-cache_1h" class="input">
+              <option value="1" ${s.more.cache_1h ? 'selected' : ''}>1 小时（默认）：适合看一看、想一想再回复</option>
+              <option value="0" ${s.more.cache_1h ? '' : 'selected'}>5 分钟：写缓存便宜些，但隔久了回复要重写缓存</option></select></div>
+            <label class="switch" style="margin-bottom:8px;font-size:13.5px"><input id="more-idle_compact" type="checkbox" ${s.more.idle_compact ? 'checked' : ''}><span>闲置压缩：对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写缓存</span></label>
+            <h4>批量处理（batch.bat，五折）</h4>
+            <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
+            <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
+            <h4>额度</h4>
+            <div class="more-row"><span>每月额度</span><span class="unit">$</span><input id="more-monthly_credit" class="input" type="number" min="1" max="10000" step="10" value="${s.more.monthly_credit}" style="max-width:110px"></div>
+            <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="28" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”</span></div>
+          </details>
         </div>
         <div class="set-sec">
           <h3>我的偏好（长期记忆）</h3><p>Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。</p>
@@ -1304,8 +1334,19 @@
       if ($('#memory', m).value !== memoryBefore) {
         try { await post('/api/memory', { text: $('#memory', m).value }); } catch (e) { return toast(e.message, 'error', 5000); }
       }
+      // 更多设置：只交改过的项（.env 里手填的怪值没动就不去校验它，免得挡住别的设置）
+      const more = {};
+      Object.keys(s.more).forEach((k) => {
+        const el = $(`#more-${k}`, m);
+        if (!el) return;
+        let v = el.type === 'checkbox' ? el.checked : el.value;
+        if (k === 'cache_1h') v = v === '1';
+        if (k === 'monthly_credit' || k === 'cycle_day') v = el.value.trim() === '' ? null : Number(v);
+        if (v !== s.more[k]) more[k] = v;
+      });
       try {
         const r = await post('/api/settings', {
+          more,
           main_model: (m.querySelector('input[name=model]:checked') || {}).value,
           main_effort: (m.querySelector('#effort .on') || { dataset: { v: 'medium' } }).dataset.v,   // .env 里手改成不认识的值时，按“中”保存
           approval_mode: (m.querySelector('input[name=approval]:checked') || {}).value,
