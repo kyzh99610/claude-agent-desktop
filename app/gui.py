@@ -92,6 +92,7 @@ IDLE_COMPACT_LATEST = 58 * 60
 PREFIX_TOKENS = 13_000
 APPROVAL_IDX = 4                    # wanted_params() 里审批模式的位置（只切换审批模式时只改这一项）              # 系统提示 + 工具说明（实测约 1.3 万，各个对话共用，压缩不掉）
 HIDDEN_TAG = "__hidden"
+ARCHIVED_TAG = "archived"      # 整理对话时“归档”的：不在侧边栏列出，能在“已归档”里找回
 RESTART = threading.Event()            # 换了工作文件夹：当前进程退出，新进程用新文件夹接着服务
 WS_NAME = WORKSPACE.name if CUSTOM_WS else "workspace（默认）"
 # 压缩时的总结要求（借鉴 OpenAI Agents SDK / Codex 的结构化总结）
@@ -2054,13 +2055,17 @@ def session_title(info) -> str:
     return short(clean_title(raw) or "新对话", 60)
 
 
-def list_sessions_json() -> list[dict]:
+def list_sessions_json(archived: bool | None = False) -> list[dict]:
+    """侧边栏的对话列表。平时不列归档了的（整理时收起来的，能恢复）；archived=True 只列归档的，None 全列（用量页配标题用）。"""
     out = []
-    for info in list_sessions(directory=str(WORKSPACE), limit=300):
+    for info in list_sessions(directory=str(WORKSPACE), limit=1000):
         if info.tag == HIDDEN_TAG or not (info.first_prompt or info.custom_title or info.summary):
             continue
+        is_archived = info.tag == ARCHIVED_TAG
+        if archived is not None and is_archived != archived:
+            continue
         out.append({"id": info.session_id, "title": session_title(info), "updated": info.last_modified,
-                    "pinned": info.tag == "pinned"})
+                    "pinned": info.tag == "pinned", "archived": is_archived})
     return out
 
 
@@ -2345,7 +2350,36 @@ async def api_launch_code(request):
 
 
 async def api_sessions(request):
-    return ok(sessions=await asyncio.to_thread(list_sessions_json))
+    every = await asyncio.to_thread(list_sessions_json, None)
+    want = request.query.get("archived") == "1"
+    return ok(sessions=[x for x in every if x["archived"] == want], archived_n=sum(x["archived"] for x in every))
+
+
+async def api_sessions_bulk(request):
+    """整理对话：一次归档、恢复或永久删除好几个。正在进行的那个对话先停下才能动。"""
+    d = await request.json()
+    action, ids = d.get("action"), d.get("ids")
+    if action not in ("archive", "restore", "delete") or not isinstance(ids, list) or not ids or len(ids) > 1000:
+        return fail("参数不对")
+    if not all(isinstance(i, str) and re.fullmatch(r"[0-9a-fA-F-]{8,64}", i) for i in ids):
+        return fail("参数不对")
+    done = skipped = 0
+    for sid in dict.fromkeys(ids):
+        if sid == RUNNER.session_id and action != "restore":
+            if RUNNER.busy:
+                skipped += 1               # 正在干活的对话不动
+                continue
+            await RUNNER.new_chat()
+        try:
+            if action == "delete":
+                await asyncio.to_thread(delete_session, sid, str(WORKSPACE))
+            else:
+                await asyncio.to_thread(tag_session, sid, ARCHIVED_TAG if action == "archive" else None, str(WORKSPACE))
+            done += 1
+        except Exception as e:  # noqa: BLE001
+            log(f"bulk {action} {sid}: {e!r}")
+            skipped += 1
+    return ok(done=done, skipped=skipped)
 
 
 async def api_rename(request):
@@ -2536,7 +2570,7 @@ async def api_usage(request):
     days = {"7d": 7, "30d": 30, "all": None}.get(request.query.get("range", "cycle"), "cycle")
     titles = {}
     try:
-        titles = {x["id"]: x["title"] for x in await asyncio.to_thread(list_sessions_json)}
+        titles = {x["id"]: x["title"] for x in await asyncio.to_thread(list_sessions_json, None)}
     except Exception as e:  # noqa: BLE001
         log(f"usage titles: {e!r}")
     return ok(usage=await asyncio.to_thread(ledger.usage_report, days, titles))
@@ -2983,6 +3017,7 @@ def make_app() -> web.Application:
     app.router.add_get("/api/sessions", api_sessions)
     app.router.add_post("/api/sessions/{sid}/rename", api_rename)
     app.router.add_post("/api/sessions/{sid}/delete", api_delete)
+    app.router.add_post("/api/sessions-bulk", api_sessions_bulk)
     app.router.add_get("/api/files", api_files)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/upload", api_upload)

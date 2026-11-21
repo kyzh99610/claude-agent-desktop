@@ -125,6 +125,38 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "idle_compact",
                                                                          "monthly_credit", "cycle_day"})
 
+    async def test_tidy_sessions_in_bulk(self):
+        """整理对话：一次归档 / 恢复 / 永久删除好几个；正在干活的对话不动；参数不对就拒绝"""
+        r = gui.Runner()
+        r.session_id, r.busy = "aaaa1111-0000", True
+        ids = ["aaaa1111-0000", "bbbb2222-0000", "cccc3333-0000"]
+        with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "tag_session") as tag, \
+                mock.patch.object(gui, "delete_session") as dele:
+            for bad in ({"action": "nuke", "ids": ids}, {"action": "delete", "ids": []}, {"action": "delete", "ids": ["../x"]}):
+                resp = await self.window.post("/api/sessions-bulk", json=bad, headers={"X-Token": gui.TOKEN})
+                self.assertFalse((await resp.json())["ok"], bad)
+            resp = await self.window.post("/api/sessions-bulk", json={"action": "archive", "ids": ids}, headers={"X-Token": gui.TOKEN})
+            data = await resp.json()
+            self.assertEqual((data["done"], data["skipped"]), (2, 1))           # 正在干活的那个没动
+            self.assertEqual([c.args[1] for c in tag.call_args_list], [gui.ARCHIVED_TAG] * 2)
+            tag.reset_mock()
+            await self.window.post("/api/sessions-bulk", json={"action": "restore", "ids": ids[1:]}, headers={"X-Token": gui.TOKEN})
+            self.assertEqual([c.args[1] for c in tag.call_args_list], [None, None])
+            resp = await self.window.post("/api/sessions-bulk", json={"action": "delete", "ids": ids[1:]}, headers={"X-Token": gui.TOKEN})
+            self.assertEqual((await resp.json())["done"], 2)
+            self.assertEqual([c.args[0] for c in dele.call_args_list], ids[1:])
+
+    def test_archived_sessions_are_listed_apart(self):
+        """归档的对话平时不在侧边栏；“已归档”里只列它们；用量页配标题时都要"""
+        from types import SimpleNamespace as NS
+        infos = [NS(session_id="s1", tag=None, first_prompt="写周报", custom_title="", summary="", last_modified=3),
+                 NS(session_id="s2", tag=gui.ARCHIVED_TAG, first_prompt="旧实验", custom_title="", summary="", last_modified=2),
+                 NS(session_id="s3", tag=gui.HIDDEN_TAG, first_prompt="后台", custom_title="", summary="", last_modified=1)]
+        with mock.patch.object(gui, "list_sessions", lambda **k: infos):
+            self.assertEqual([x["id"] for x in gui.list_sessions_json()], ["s1"])
+            self.assertEqual([x["id"] for x in gui.list_sessions_json(True)], ["s2"])
+            self.assertEqual([x["id"] for x in gui.list_sessions_json(None)], ["s1", "s2"])
+
     async def test_calibrate_endpoint_checks_the_number(self):
         """校准接口：剩余额度不是数字、或者超出 0～每月额度，拒绝；不会动账本"""
         r = gui.Runner()

@@ -912,8 +912,15 @@
   document.addEventListener('click', () => { $('#model-menu').hidden = true; });
 
   // ------------------------------------------------------------------ 历史对话
+  // 整理对话：tidy 是选中的对话 id（null = 平时）；showArchived = 正在看“已归档”的（归档的不在列表里，能恢复）
+  let tidy = null, showArchived = false, archivedN = 0;
   async function loadSessions() {
-    try { sessions = (await api('/api/sessions')).sessions; renderSessions(); } catch { /* 后台还没就绪 */ }
+    try {
+      const r = await api('/api/sessions' + (showArchived ? '?archived=1' : ''));
+      sessions = r.sessions; archivedN = r.archived_n || 0;
+      if (tidy) tidy = new Set([...tidy].filter((id) => sessions.some((s) => s.id === id)));
+      renderSessions();
+    } catch { /* 后台还没就绪 */ }
   }
   function groupLabel(ms) {
     const d = new Date(ms), now = new Date();
@@ -930,14 +937,31 @@
     const list = sessions.filter((s) => !q || s.title.toLowerCase().includes(q)).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
     const nav = $('#sessions');
     nav.innerHTML = '';
-    if (!list.length) { nav.innerHTML = `<div class="empty-side">${q ? '没有找到' : meta.workspace && meta.workspace.custom ? '这个文件夹还没有对话记录' : '还没有对话记录'}</div>`; return; }
+    renderBulkBar(list);
+    if (showArchived) {
+      const head = h(`<div class="sess-group arch-head">已归档的对话${tidy ? '' : '（点一个就恢复并打开）'}<button class="link">返回</button></div>`);
+      $('button', head).onclick = () => { showArchived = false; tidy = null; loadSessions(); };
+      nav.appendChild(head);
+    }
+    if (!list.length) { nav.appendChild(h(`<div class="empty-side">${q ? '没有找到' : showArchived ? '没有归档的对话' : meta.workspace && meta.workspace.custom ? '这个文件夹还没有对话记录' : '还没有对话记录'}</div>`)); return; }
     let last = '';
     for (const s of list) {
       const g = s.pinned ? '置顶' : groupLabel(s.updated);
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
-      const el = h(`<div class="sess" data-id="${esc(s.id)}" title="${esc(s.title)}"><span class="sess-title">${esc(s.title)}</span>
-        <span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名">${icon('pencil')}</button><button data-a="delete" title="删除">${icon('trash')}</button></span></div>`);
-      el.onclick = (e) => {
+      const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
+        ${tidy || showArchived ? '' : `<span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名">${icon('pencil')}</button><button data-a="delete" title="删除">${icon('trash')}</button></span>`}</div>`);
+      el.onclick = async (e) => {
+        if (tidy) {                       // 整理时点一行 = 选中 / 取消
+          if (tidy.has(s.id)) tidy.delete(s.id); else tidy.add(s.id);
+          return renderSessions();
+        }
+        if (showArchived) {               // 归档里点一个：恢复并打开
+          if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
+          try { await post('/api/sessions-bulk', { action: 'restore', ids: [s.id] }); } catch (err) { return toast(err.message, 'error'); }
+          showArchived = false; loadSessions();
+          send({ type: 'open', id: s.id });
+          return;
+        }
         const a = e.target.closest('button') && e.target.closest('button').dataset.a;
         if (a === 'pin') return pinSession(s);
         if (a === 'rename') return renameSession(s);
@@ -950,8 +974,52 @@
       };
       nav.appendChild(el);
     }
+    if (!showArchived && archivedN && !q) {
+      const link = h(`<button class="link arch-link">已归档 ${archivedN} 个对话 · 查看</button>`);
+      link.onclick = () => { showArchived = true; tidy = null; loadSessions(); };
+      nav.appendChild(link);
+    }
     markActiveSession();
   }
+  // 整理时侧栏底部的一排按钮：选了几个、快速选、归档（能找回）/ 恢复、永久删除、完成
+  function renderBulkBar(list) {
+    const bar = $('#sess-bulk');
+    $('#sess-tidy').classList.toggle('on', !!tidy);
+    $('#sess-tidy').textContent = tidy ? '完成' : '整理';
+    bar.hidden = !tidy;
+    if (!tidy) return;
+    const n = tidy.size;
+    const weekAgo = new Date(new Date().setHours(0, 0, 0, 0)).getTime() - 7 * 86400000;
+    const old = list.filter((s) => !s.pinned && s.updated < weekAgo);
+    bar.innerHTML = `<div class="bulk-n">${n ? `已选 ${n} 个` : '点对话来选'}</div>
+      <div class="bulk-row">
+        <button class="btn small" data-b="all">${n && n === list.length ? '全不选' : '全选'}</button>
+        ${showArchived ? '' : `<button class="btn small" data-b="old" ${old.length ? '' : 'disabled'} title="一周没动过、没置顶的">选 7 天前的（${old.length}）</button>`}
+      </div>
+      <div class="bulk-row">
+        <button class="btn small primary" data-b="${showArchived ? 'restore' : 'archive'}" ${n ? '' : 'disabled'}>${showArchived ? '恢复' : '归档'}</button>
+        <button class="btn small danger" data-b="delete" ${n ? '' : 'disabled'}>永久删除</button>
+      </div>`;
+    bar.querySelectorAll('button').forEach((b) => b.onclick = () => bulkAction(b.dataset.b, list, old));
+  }
+  async function bulkAction(what, list, old) {
+    if (what === 'all') { tidy = tidy.size === list.length ? new Set() : new Set(list.map((s) => s.id)); return renderSessions(); }
+    if (what === 'old') { tidy = new Set(old.map((s) => s.id)); return renderSessions(); }
+    const ids = [...tidy];
+    if (!ids.length) return;
+    if (what === 'delete' && !(await confirmBox(`永久删除 ${ids.length} 个对话？`,
+      '这些对话的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。', '永久删除', true))) return;
+    try {
+      const r = await post('/api/sessions-bulk', { action: what, ids });
+      const word = { archive: '归档', restore: '恢复', delete: '删除' }[what];
+      toast(`已${word} ${r.done} 个对话` + (what === 'archive' ? '，列表最下面的“已归档”里能找回' : '')
+        + (r.skipped ? `；${r.skipped} 个没动（正在进行的对话要先停下）` : ''), 'ok', 5000);
+    } catch (e) { return toast(e.message, 'error'); }
+    tidy = new Set();
+    if (what === 'restore' && archivedN <= ids.length) showArchived = false;
+    loadSessions();
+  }
+  $('#sess-tidy').onclick = () => { tidy = tidy ? null : new Set(); renderSessions(); };
   function markActiveSession() {
     document.querySelectorAll('.sess').forEach((el) => el.classList.toggle('active', el.dataset.id === meta.session_id));
   }
@@ -1498,7 +1566,7 @@
     const pct = c.credit ? Math.min(100, (c.spent / c.credit) * 100) : 0;
     const daysLeft = Math.max(0, Math.round((new Date(c.next + 'T00:00:00') - new Date()) / 86400000));
     const tokensAll = t.input + t.output + t.cache_read + t.cache_write;
-    body.innerHTML = `
+    body.innerHTML = `${plainSummary(u, daysLeft)}
       <div class="tiles">
         <div class="tile"><div class="t-label">本周期已用（${c.start.slice(5).replace('-', '/')} 起）${helpIcon('credit')}</div>
           <div class="t-num">${fmtMoney(c.spent)}</div>
@@ -1606,6 +1674,25 @@
       });
       hit.addEventListener('mouseleave', () => { tip.hidden = true; });
     });
+  }
+  // 用量页最上面的一句大白话：花了多少、还剩多少、照这个速度够不够、钱主要花在哪（下面的数字和表格是给想细看的人的）
+  function plainSummary(u, daysLeft) {
+    const c = u.cycle;
+    const perDay = c.elapsed > 0 ? c.spent / c.elapsed : 0;
+    const start = c.start.slice(5).replace('-', '/');
+    let line;
+    if (c.spent <= 0) line = `这个账单周期（${start} 起）还没花钱，额度 $${c.credit}，${daysLeft} 天后到账新额度。`;
+    else {
+      line = `这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，额度还剩 <b>${fmtMoney(c.remaining)}</b>，${daysLeft} 天后到账新额度。`;
+      if (c.projected <= c.credit) line += `照现在每天约 $${perDay.toFixed(2)} 的速度，到那天大约花 ${fmtMoney(c.projected)}，<b class="ok">够用</b>。`;
+      else {
+        const runOut = perDay > 0 ? Math.floor(c.remaining / perDay) : 0;
+        line += `照现在每天约 $${perDay.toFixed(2)} 的速度，大约 ${runOut} 天后额度就用完了，比到账早 ${Math.max(1, daysLeft - runOut)} 天，<b class="bad">不太够</b>。想省钱可以在设置里让 /goal 用 Sonnet，或者调低每天的上限。`;
+      }
+    }
+    const top = u.models[0], total = u.totals.cost;
+    if (top && total > 0) line += ` ${usageRange === 'cycle' ? '这段时间' : '所选时间里'}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.cost / total * 100)}%）。`;
+    return `<div class="u-plain">${line}</div>`;
   }
   function modelTable(u) {
     if (!u.models.length) return '<div class="u-empty">这段时间还没有用量</div>';

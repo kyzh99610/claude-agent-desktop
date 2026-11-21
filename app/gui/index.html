@@ -22,8 +22,9 @@
     </div>
     <button id="ws-btn" class="ws-btn" data-tip="workspace"><span data-icon="folder"></span><span id="ws-name" class="ws-name">workspace（默认）</span><span data-icon="down"></span></button>
     <button id="new-chat" class="new-chat" data-tip="newchat"><span data-icon="plus"></span>新对话<kbd>Ctrl N</kbd></button>
-    <div class="search-wrap"><span data-icon="search"></span><input id="session-search" placeholder="搜索历史对话"></div>
+    <div class="search-wrap"><span data-icon="search"></span><input id="session-search" placeholder="搜索历史对话"><button id="sess-tidy" class="tidy-btn" title="一次归档或删除好几个对话">整理</button></div>
     <nav id="sessions" aria-label="历史对话"></nav>
+    <div id="sess-bulk" class="sess-bulk" hidden></div>
     <div class="side-foot">
       <div id="credit" class="credit" data-tip="credit"></div>
       <div class="side-actions">
