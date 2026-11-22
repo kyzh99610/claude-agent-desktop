@@ -234,7 +234,8 @@ def load_settings() -> dict:
         # 四组每组都是深度更准（当时深度核对员用 Opus，每份多花约 $1–1.5）。钱不够深度核对时自动改用标准核对
         "verify_mode": "standard" if g("VERIFY_MODE", "deep").strip().lower() == "standard" else "deep",
         # 深度核对员默认 Sonnet：2026-11-21 两个功能各跑两遍（深度核对员一遍 Opus、一遍 Sonnet），最终报告盲审复查，
-        # 还要改的条目 Sonnet 38 条里 6 条（16%）、Opus 57 条里 10 条（18%），差不多；核对员本身 Sonnet $0.59/$1.12、
+        # 还要改的条目 Sonnet 38 条里 6 条（16%）、Opus 57 条里 10 条（18%），差不多；11-22 又两个功能各两遍：Sonnet 36 条里 5 条、
+        # Opus 41 条里 6 条，两天合起来 Sonnet 74 条里 11 条（15%）、Opus 98 条里 16 条（16%）。核对员本身 Sonnet $0.59/$1.12、
         # Opus $1.65/$1.81，约一半。前天在有标准答案的两份报告上 Opus 略好（全中 8 对 6）。想要最细就填 claude-opus-5-5
         "deep_checker_model": g("DEEP_CHECKER_MODEL", DEEP_CHECKER_DEFAULT),
     }

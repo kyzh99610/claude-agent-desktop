@@ -1340,7 +1340,7 @@
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
             <h4>核对员</h4>
             <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', 'Haiku 三个（推荐）：一份约 $0.3'], ['claude-sonnet-5-5', 'Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多']])}</div>
-            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.5–2.0，实测差不多准']])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.6–2.2，实测差不多准']])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>

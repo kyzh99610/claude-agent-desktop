@@ -179,8 +179,8 @@ def with_checkers(text: str, s: dict) -> str:
 VERIFY_MIN_LEFT = 0.50      # 剩的钱（目标预算、对话上限、今天、这个月）不到这么多就不核对：Sonnet 核对员时实测 $0.2–1.1（中间值约 $0.5），
                             # 换成 Haiku 核对员实测 4 份 $0.12–0.32（大头是主模型改报告）；留宽一点，免得核到一半就停、钱白花
 # 深度核对要剩多少钱（核对员 + 主模型改报告）：2026-11-20/21 实测整段核对 Sonnet 当深度核对员 $0.74、$1.32，
-# Opus $1.5–2.0（有一份 Opus 查完 $1.65、主模型还没改就到了目标预算）
-VERIFY_MIN_LEFT_DEEP = {"sonnet": 1.50, "opus": 2.20, "fable": 4.00}
+# Opus $1.6–2.2（有一份 Opus 查完 $1.65、主模型还没改就到了目标预算；11-22 一份整段 $2.17，所以 Opus 留到 $2.5）
+VERIFY_MIN_LEFT_DEEP = {"sonnet": 1.50, "opus": 2.50, "fable": 4.50}
 
 
 def deep_min_left(s: dict) -> float:

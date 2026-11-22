@@ -705,10 +705,10 @@ class GoalVerify(GoalStopBase):
         self.assertIn("目标预算只剩约 $0.40", self.r.verify_skip(self.r.goal))
 
     def test_deep_money_depends_on_checker_model(self):
-        """深度核对要剩多少钱看深度核对员用哪个模型：Sonnet $1.5，Opus $2.2（实测 Opus 查完 $1.65、还没改就到了预算）"""
+        """深度核对要剩多少钱看深度核对员用哪个模型：Sonnet $1.5，Opus $2.5（实测 Opus 整段核对到过 $2.17）"""
         self.r.s["verify_mode"] = "deep"
         for model, left, deep in (("claude-sonnet-5-5", 1.6, True), ("claude-opus-5-5", 1.6, False),
-                                  ("claude-opus-5-5", 2.3, True), (None, 1.6, True)):
+                                  ("claude-opus-5-5", 2.3, False), ("claude-opus-5-5", 2.6, True), (None, 1.6, True)):
             with self.subTest(model=model, left=left):
                 self.r.s["deep_checker_model"] = model
                 self.goal(budget=5.0, spent=5.0 - left)
