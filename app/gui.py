@@ -172,6 +172,7 @@ def checker_dispatch(s: dict, deep: bool | None = None) -> str:
 
 
 FIX_AGAIN = "按刚才核对员的结果把成品改完"
+VERIFY_LOOK = "接着看成品里有没有要对照资料核实的结论，"
 
 
 def with_checkers(text: str, s: dict) -> str:
@@ -952,7 +953,24 @@ class Runner:
                                   "review", send_cmd="/review 深度" if g.get("verify_deep") else "/review")
         else:
             g["verify"] = "done" if dispatched > 0 else "skipped"
+            if g["verify"] == "skipped":
+                await self.note_no_check(g)
+        g.pop("verify_card", None)
+        g.pop("verify_item0", None)
         await self.emit_meta()
+
+    async def note_no_check(self, g: dict) -> None:
+        """判断不需要核对：卡片上写一句，收起它那句“这次不需要核对……”，免得它把真正的汇报（改了哪里、怎么验证的）
+        顶下去、成了最后一句话（2026-11-25 实测：三个改代码的目标，最后一句都是“这次不需要核对”）。"""
+        card, start = g.get("verify_card"), g.get("verify_item0")
+        if start is not None:
+            for i in range(start, len(self.items)):
+                it = self.items[i]
+                if it.get("kind") == "assistant" and not it.get("hidden") and len(it.get("text") or "") < 300:
+                    await self.update(i, hidden=True)
+        if card is not None and card < len(self.items):
+            text = str(self.items[card].get("text") or "")
+            await self.update(card, text=text.split(VERIFY_LOOK)[0] + "成品里没有要对照资料核实的结论，不用另外核对。")
 
     async def goal_ended(self, g: dict) -> None:
         """目标这一轮结束、不再继续（完成或停下）：记一笔花费（下次开工前估钱用）；没做完的，说清楚已经写出了哪些文件。"""
@@ -1278,10 +1296,13 @@ class Runner:
                 # 记下这时已经派过几次核对员（验收前它自己派的不算“核对过”）
                 g["verify"], g["verify_from"], g["verify_n"] = "running", self.live_cost, self.checkers
                 g["verify_back"] = self.checkers_back
+                # 记下目标卡片和这时的条目数：最后判断不需要核对时，改卡片、收起那句“这次不需要核对”
+                g["verify_card"], g["verify_item0"] = idx, len(self.items)
                 mode = "deep" if g.get("verify_deep") else "standard"
                 who = "深度核对员（高思考档逐条细查）" if mode == "deep" else "核对员（另一个模型）"
                 note = f"（{g.pop('verify_fallback')}，改用标准核对）" if g.get("verify_fallback") else ""
-                await self.update(idx, status="done", text=f"目标达成：{say}。接着请{who}逐条核对成品里的结论{note}。")
+                # 改代码、做表格这类常常没有要核实的结论，会自己跳过：卡片上别先说“请核对员逐条核对”（2026-11-25 三个改代码的目标都跳过了）
+                await self.update(idx, status="done", text=f"目标达成：{say}。{VERIFY_LOOK}有就请{who}逐条核对{note}。")
                 await self.emit_meta()
                 return {"decision": "block", "reason": with_checkers(VERIFY_PROMPT, dict(self.s, verify_mode=mode))}
             if skip:

@@ -453,7 +453,8 @@ class GoalVerify(GoalStopBase):
         self.verdicts = [{"status": "done", "reason": "报告已写好。"}]
         res = await self.r.on_stop({"last_assistant_message": "报告在 output/a.md"}, None, None)
         card = next(i for i in self.r.items if i["kind"] == "goal")
-        self.assertIn("报告已写好。接着请核对员", card["text"])      # 验收理由自带句号时不会出现“。。”
+        self.assertIn("报告已写好。接着看", card["text"])           # 验收理由自带句号时不会出现“。。”
+        self.assertIn("有就请核对员", card["text"])
         self.assertEqual(res["decision"], "block")
         self.assertIn("checker", res["reason"])
         self.assertIn("不需要核对", res["reason"])          # 没有可核对的结论时允许跳过
@@ -633,6 +634,24 @@ class GoalVerify(GoalStopBase):
             await self.r.handle(gui.UserMessage(content=[gui.ToolResultBlock(tool_use_id=tid, content="结论", is_error=err)]),
                                 "x", 0)
         self.assertEqual(self.r.checkers_back, 2)
+
+    async def test_no_check_needed_is_said_on_the_card(self):
+        """改代码这类没有要核实的结论：卡片上说“不用另外核对”，收起那句“这次不需要核对”，真正的汇报留在最后"""
+        self.r.s["verify_mode"] = "deep"
+        self.goal(budget=5.0, spent=1.0)
+        self.r.items.append({"kind": "assistant", "text": "改好了：src/kingdom.js 两行……（长汇报）" * 30})
+        self.verdicts = [{"status": "done", "reason": "改动和测试都在", "say": "两行改好了，测试通过"}]
+        await self.r.on_stop({"last_assistant_message": "改好了"}, None, None)
+        card = next(i for i in self.r.items if i["kind"] == "goal")
+        self.assertIn("有就请深度核对员", card["text"])          # 先不说死“请核对员逐条核对”
+        self.r.items.append({"kind": "assistant", "text": "这次不需要核对：交付的只是代码改动。"})
+        self.r.checkers, self.r.interrupted, self.r.result_ok = 0, False, True
+        await self.r.finish_verify()
+        self.assertEqual(self.r.goal["verify"], "skipped")
+        self.assertEqual(card["text"], "目标达成：两行改好了，测试通过。成品里没有要对照资料核实的结论，不用另外核对。")
+        self.assertTrue(self.r.items[-1].get("hidden"))                    # 那句短话收起来
+        self.assertFalse(self.r.items[0].get("hidden"))                    # 前面的长汇报不动
+        self.assertNotIn("verify_card", self.r.goal)
 
     async def test_stopped_after_checkers_reported(self):
         """核对员都交了结果、改成品时到了上限：提示接着改（结果就在对话里），不叫你重发 /review 再花一遍核对员的钱"""
