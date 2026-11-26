@@ -694,7 +694,9 @@ Do not create, modify or delete any file; run commands only to read or calculate
 Reply in the report's language, one line per item: item number or short title - verdict (属实 / 部分属实 / 不属实 / 存疑) - evidence (file:line or URL) - for anything not 属实, what exactly is wrong and the correct statement. End with the count of each verdict."""
 
 # 深度核对员：2026-11-19 实测，同样是 Opus，照这份“逐条细查”的要求、开高思考档，在两份有标准答案的报告上全抓中 8 处（共 12 处），
-# 用普通核对要求只抓中 4 处，三个 Haiku 合起来 5 处；一份约 $0.9
+# 用普通核对要求只抓中 4 处，三个 Haiku 合起来 5 处；一份约 $0.9。
+# 审改动的那几句（a/b/c）：2026-11-26 拿一份漏了两个真 bug 的“审改动”报告对照，原来的要求一个也没补出来（$1.06），
+# 加上以后补出“援军进了被围的盟城照样吃不到粮”（$1.31）；另一个“新上货单的木炭不在价表里”还是漏了，(b) 因此改成连“新加进单子的”也查
 DEEP_CHECKER_DEFAULT = "claude-sonnet-5-5"
 DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
 Do not trust the report, including any summary of earlier checks at its top.
@@ -704,8 +706,12 @@ For every numbered finding, every uncertain (存疑) item and every "checked, no
 3. Recompute every number with a one-line `python -c` command, never in your head, and check the assumptions behind it (intervals, averages, rates, thresholds) against the code or data that produces them.
 4. If the report quotes a document, open it and check the reading.
 5. Every correction you give must come from a line you actually opened: cite that file:line.
+If the report reviews a code change (a diff or commit), also go through every hunk of that change yourself, not only the report's items:
+(a) does each change really do what its comment or the change description says? Look especially for a condition elsewhere in the same change that still blocks the very case it claims to fix;
+(b) for anything newly introduced or newly added to a list (an item, resource, field, flag, state or branch), search every table, list, switch, save/load and UI that enumerates things of the same kind and check it is there too;
+(c) for every function whose behaviour or side effects changed, check all its callers, including callers added in the same change, and whether any of them now hits the new behaviour where it should not.
 Do not create, modify or delete any file; run commands only to read or calculate.
-Reply in the report's language, one line per item: item | verdict (属实 / 部分属实 / 不属实 / 存疑) | evidence (file:line or URL) | what exactly must be corrected. Then one line with the count of each verdict, and one line listing important problems the report missed (or 无)."""
+Reply in the report's language, one line per item: item | verdict (属实 / 部分属实 / 不属实 / 存疑) | evidence (file:line or URL) | what exactly must be corrected. Then one line with the count of each verdict, then the important problems the report missed, one per line with file:line (or 无)."""
 
 
 # 主 agent 可用的内置工具。只列需要的，工具越少，每次请求带的说明越短。

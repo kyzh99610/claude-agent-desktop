@@ -699,6 +699,9 @@ class GoalVerify(GoalStopBase):
         self.assertNotIn("Edit", deep.tools)
         self.assertIn("line-by-line", deep.prompt)
         self.assertIn("python -c", deep.prompt)
+        self.assertIn("go through every hunk", deep.prompt)          # 审改动的报告：自己逐段过 diff 找漏（实测补出一个真 bug）
+        self.assertIn("newly added to a list", deep.prompt)
+        self.assertIn("one per line with file:line", deep.prompt)
 
     async def test_deep_check_when_money_allows(self):
         """深度核对（默认）：钱够就派深度核对员，卡片上写明"""
