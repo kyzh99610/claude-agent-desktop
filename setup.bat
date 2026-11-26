@@ -13,18 +13,28 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"
+".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)"
 if errorlevel 1 (
-  echo Python 3.10 or newer is required. Install it from https://www.python.org/downloads/ , delete the .venv folder, and run setup.bat again.
+  echo Python 3.12, 3.13 or 3.14 is required ^(3.13 or 3.14 recommended^); some locked packages do not support other versions.
+  echo Install it from https://www.python.org/downloads/ , delete the .venv folder, and run setup.bat again.
   pause
   exit /b 1
+)
+
+echo %~dp0 | findstr /i /c:"OneDrive" >nul
+if not errorlevel 1 (
+  echo.
+  echo WARNING: this folder is inside OneDrive. Your API key ^(.env^) and chat history would be synced to the cloud,
+  echo and OneDrive locking files often makes the install fail. Better: close this window, move the whole folder
+  echo to a place like C:\ClaudeHelper, and run setup.bat there. Press any key to continue here anyway.
+  pause >nul
 )
 
 echo Installing / updating packages...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip -q
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q
 if errorlevel 1 (
-  echo Package install failed. Check your internet connection and run setup.bat again.
+  echo Package install failed. Check your internet connection ^(and that Python is 3.12-3.14^) and run setup.bat again.
   pause
   exit /b 1
 )

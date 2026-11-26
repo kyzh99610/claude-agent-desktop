@@ -55,8 +55,13 @@ def say(msg: str) -> None:
 def install_python() -> bool:
     say("[1/4] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…")
     py = TOOLS_VENV / "Scripts" / "python.exe"
+    # 环境还在、但跑不起来（升级 Python 后卸了旧版本，会报 No Python at …）：删掉重建。以前只看文件在不在，
+    # 重跑 setup 永远修不好，Agent 运行的每个 python 命令也都指到这个坏环境
+    if py.exists() and subprocess.run([str(py), "-c", "pass"], capture_output=True).returncode != 0:
+        say("      原来的工具环境跑不起来了（多半是换过 Python 版本），重新建一个…")
+        shutil.rmtree(TOOLS_VENV, ignore_errors=True)
     if not py.exists():
-        venv.EnvBuilder(with_pip=True).create(TOOLS_VENV)
+        venv.EnvBuilder(with_pip=True, clear=True).create(TOOLS_VENV)
     r = subprocess.run([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", *PY_PACKAGES])
     if r.returncode:
         say("      失败了，检查网络后重新运行 setup.bat。")
@@ -99,7 +104,8 @@ def install_skills() -> bool:
     try:
         with urllib.request.urlopen(SKILLS_ZIP, timeout=120) as resp:
             data = resp.read()
-    except OSError as e:
+        zipfile.ZipFile(io.BytesIO(data)).testzip()
+    except Exception as e:  # noqa: BLE001  连接中途断开（IncompleteRead）、代理返回网页（BadZipFile）都不是 OSError，以前直接崩溃
         say(f"      下载失败（{e}），不影响其他功能。之后可以重新运行 setup.bat。")
         return False
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)

@@ -84,6 +84,7 @@
   }
   const fmtMoney = (v) => {
     v = Number(v || 0);
+    if (v < 0) return '-' + fmtMoney(-v);
     if (v > 0 && v < 0.0001) return '<$0.0001';
     return '$' + (v === 0 ? '0' : v < 0.01 ? v.toFixed(4) : v < 10 ? v.toFixed(3) : v.toFixed(2));
   };
@@ -198,6 +199,8 @@
   let nodes = [];
   let meta = { busy: false, cycle: {} };
   let sessions = [];
+  let activeSessions = [];   // 平时的（没归档的）对话：侧栏切到“已归档”时，顶栏“…”、请求明细照样从这里认当前对话
+  let sessSeq = 0;           // 只认最后一次读列表的结果（快速点“已归档 · 查看”再点“返回”时，先发的请求可能后回来）
   let attachments = [];
   let models = [   // 启动后会换成后端 gui.py MODELS 里的那份
     { id: 'claude-fable-5-2', name: 'Fable 5.2', note: '最强，Opus 的两倍价，留给最难的活', price: '$8 / $40' },
@@ -267,7 +270,7 @@
         break;
       }
       case 'meta': setMeta(m.meta); break;
-      case 'live': meta.live_cost = m.cost; updateLive(); break;
+      case 'live': meta.live_cost = m.cost; updateLive(); if (meta.goal) renderGoal(); break;
       case 'sessions_changed': loadSessions(); break;
       case 'toast': toast(m.text, m.level); break;
       case 'goal_confirm':     // 剩的钱估计不够做完这个目标：问一句再开始
@@ -456,8 +459,9 @@
     const pc = R.parts, tot = pc.in + pc.cw + pc.cr + pc.out;
     const pct = (v) => (tot ? ` ${Math.round((v / tot) * 100)}%` : '');
     const avg = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
-    const ttft = avg(R.rows.map((r) => r.ttft).filter((v) => v !== null)), tps = avg(R.rows.map((r) => r.tps).filter((v) => v !== null));
-    const nHelp = R.rows.filter((r) => r.who === 'helper').length;
+    const ttft = R.ttft_avg !== undefined ? R.ttft_avg : avg(R.rows.map((r) => r.ttft).filter((v) => v !== null));
+    const tps = R.tps_avg !== undefined ? R.tps_avg : avg(R.rows.map((r) => r.tps).filter((v) => v !== null));
+    const nHelp = R.helpers !== undefined ? R.helpers : R.rows.filter((r) => r.who === 'helper').length;
     const sec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)} 秒`);
     const rows = R.rows.map((r, k) => `<tr><td>${R.count - R.rows.length + k + 1}</td><td>${r.who === 'helper' ? '帮手' : '主模型'}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
@@ -465,7 +469,7 @@
       <td>${fmtTok(r.out)}</td><td>${r.hit === null ? '—' : Math.round(r.hit * 100) + '%'}</td><td>${sec(r.ttft)}</td>
       <td>${r.tps === null ? '—' : Math.round(r.tps)}</td><td><b>${money(r.cost, 4)}</b></td></tr>`).join('');
     const el = h(`<div class="req-panel">
-      <div>共 ${R.count} 次请求（主模型 ${R.count - nHelp}${R.count > R.rows.length ? '+' : ''}，帮手 ${nHelp}）· 平均首字 ${sec(ttft)} · 平均速度 ${tps === null ? '—' : Math.round(tps) + ' token/秒'} · 缓存帮你省了约 ${money(R.saved, 4)}</div>
+      <div>共 ${R.count} 次请求（主模型 ${R.count - nHelp}，帮手 ${nHelp}${R.count > R.rows.length ? `；下表只列最后 ${R.rows.length} 次` : ''}）· 平均首字 ${sec(ttft)} · 平均速度 ${tps === null ? '—' : Math.round(tps) + ' token/秒'} · 缓存帮你省了约 ${money(R.saved, 4)}</div>
       <div>钱花在哪（按价格表估算）：输入 ${money(pc.in, 4)}${pct(pc.in)} · 缓存写 ${money(pc.cw, 4)}${pct(pc.cw)} · 缓存读 ${money(pc.cr, 4)}${pct(pc.cr)} · 输出 ${money(pc.out, 4)}${pct(pc.out)}</div>
       ${R.count > R.rows.length ? `<div>只列出最近 ${R.rows.length} 次</div>` : ''}
       <div class="table-scroll"><table class="u-table"><thead><tr><th>#</th><th>谁</th><th>模型</th><th>输入</th><th>缓存读</th><th>缓存写</th><th>输出</th><th>命中</th><th>首字</th><th>token/秒</th><th>花费</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -545,6 +549,12 @@
     });
     md.querySelectorAll('a').forEach((a) => {
       const href = a.getAttribute('href') || '';
+      if (/^https?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)([:/?#]|$)/i.test(href)) {
+        // 本机网址（Agent 起的预览服务）：用系统浏览器打开。助手窗口里的口令 cookie 不分端口，在这里打开会被带过去
+        a.title = '用系统浏览器打开（本机网址）';
+        a.onclick = (e) => { e.preventDefault(); post('/api/open-url', { url: href }).catch((err) => toast(err.message, 'error')); };
+        return;
+      }
       if (/^(https?:|mailto:)/i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; return; }
       if (!href || href.startsWith('#')) return;
       // 回答里的相对链接（比如 output/报告.xlsx）：在电脑上打开这个文件，而不是打开一个空白的 404 网页
@@ -827,7 +837,14 @@
     back.remove();
     if (choice !== 'go') return;
     try {
-      const r = await post('/api/workspace', target);
+      let r = await post('/api/workspace', target);
+      if (r.needs_confirm) {
+        const yes = await confirmBox('这个文件夹自带 Claude 的设置',
+          `里面有 ${r.files.join('、')}。这些设置会直接生效，其中的“钩子”能在每次开对话时运行命令，不经过本程序的安全检查和审批。` +
+          '自己的项目可以放心；从网上下载的项目，先用记事本打开看看里面写了什么。', '我看过了，换过去');
+        if (!yes) return;
+        r = await post('/api/workspace', { ...target, confirm_settings: true });
+      }
       // 切换期间锁住输入框：这时发的消息会落在旧文件夹里、又被重启打断
       input.disabled = true; sendBtn.disabled = true;
       input.placeholder = '正在切换工作文件夹，几秒后自动刷新…';
@@ -915,9 +932,13 @@
   // 整理对话：tidy 是选中的对话 id（null = 平时）；showArchived = 正在看“已归档”的（归档的不在列表里，能恢复）
   let tidy = null, showArchived = false, archivedN = 0;
   async function loadSessions() {
+    const my = ++sessSeq;
     try {
-      const r = await api('/api/sessions' + (showArchived ? '?archived=1' : ''));
+      const arch = showArchived;
+      const r = await api('/api/sessions' + (arch ? '?archived=1' : ''));
+      if (my !== sessSeq) return;
       sessions = r.sessions; archivedN = r.archived_n || 0;
+      if (!arch) activeSessions = r.sessions;
       if (tidy) tidy = new Set([...tidy].filter((id) => sessions.some((s) => s.id === id)));
       renderSessions();
     } catch { /* 后台还没就绪 */ }
@@ -988,7 +1009,9 @@
     $('#sess-tidy').textContent = tidy ? '完成' : '整理';
     bar.hidden = !tidy;
     if (!tidy) return;
-    const n = tidy.size;
+    // 只算看得见的（搜索过滤后列表里的）：以前选了 A、B 再搜出 C、D，“全选”按总数比较，点了反而把看不见的 A、B 清掉；
+    // “永久删除 2 个”删的也是看不见的那两个
+    const n = list.filter((s) => tidy.has(s.id)).length;
     const weekAgo = new Date(new Date().setHours(0, 0, 0, 0)).getTime() - 7 * 86400000;
     const old = list.filter((s) => !s.pinned && s.updated < weekAgo);
     bar.innerHTML = `<div class="bulk-n">${n ? `已选 ${n} 个` : '点对话来选'}</div>
@@ -1003,12 +1026,14 @@
     bar.querySelectorAll('button').forEach((b) => b.onclick = () => bulkAction(b.dataset.b, list, old));
   }
   async function bulkAction(what, list, old) {
-    if (what === 'all') { tidy = tidy.size === list.length ? new Set() : new Set(list.map((s) => s.id)); return renderSessions(); }
+    const visible = list.filter((s) => tidy.has(s.id));
+    if (what === 'all') { tidy = visible.length === list.length ? new Set() : new Set(list.map((s) => s.id)); return renderSessions(); }
     if (what === 'old') { tidy = new Set(old.map((s) => s.id)); return renderSessions(); }
-    const ids = [...tidy];
+    const ids = visible.map((s) => s.id);
     if (!ids.length) return;
+    const names = visible.slice(0, 5).map((s) => `“${s.title}”`).join('、') + (visible.length > 5 ? ` 等 ${visible.length} 个` : '');
     if (what === 'delete' && !(await confirmBox(`永久删除 ${ids.length} 个对话？`,
-      '这些对话的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。', '永久删除', true))) return;
+      `${names}的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。`, '永久删除', true))) return;
     try {
       const r = await post('/api/sessions-bulk', { action: what, ids });
       const word = { archive: '归档', restore: '恢复', delete: '删除' }[what];
@@ -1228,7 +1253,7 @@
         <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(okLabel)}</button></div>`, 'small');
       m.addEventListener('closed', () => resolve(false));
       $('[data-ok]', m).onclick = () => { m.close(); resolve(true); };
-      $('[data-ok]', m).focus();
+      $(danger ? '[data-close]' : '[data-ok]', m).focus();
     });
   }
   function promptBox(title, value = '') {
@@ -1356,7 +1381,9 @@
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
             <h4>额度</h4>
             <div class="more-row"><span>每月额度</span><span class="unit">$</span><input id="more-monthly_credit" class="input" type="number" min="1" max="10000" step="10" value="${s.more.monthly_credit}" style="max-width:110px"></div>
-            <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="28" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”</span></div>
+            <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="31" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”（月份没那么多天时按月末算）</span></div>
+            <h4>API key</h4>
+            <div class="more-row"><span>工作区 ID</span><input id="more-workspace_id" class="input" placeholder="一般留空" value="${esc(s.more.workspace_id || '')}" style="max-width:220px"><span class="card-tip">只有 key 创建时 Scope 选了 Organization、报“没有绑定工作区”时才填（wrkspc_ 开头，在 Console 的 Workspaces 页能看到）</span></div>
           </details>
         </div>
       </div>
@@ -1682,7 +1709,10 @@
     const start = c.start.slice(5).replace('-', '/');
     let line;
     if (c.spent <= 0) line = `这个账单周期（${start} 起）还没花钱，额度 $${c.credit}，${daysLeft} 天后到账新额度。`;
-    else {
+    else if (c.spent > c.credit) {
+      // 已经超出额度：以前写“额度还剩 $0……大约 0 天后额度就用完了，比到账早 6 天”
+      line = `这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，<b class="bad">已经超出额度 ${fmtMoney(c.spent - c.credit)}</b>（超出的部分从 Console 绑定的卡里扣）。${daysLeft} 天后到账新额度；在那之前想不再多花，把设置里的每月上限调到不高于额度。`;
+    } else {
       line = `这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，额度还剩 <b>${fmtMoney(c.remaining)}</b>，${daysLeft} 天后到账新额度。`;
       if (c.projected <= c.credit) line += `照现在每天约 $${perDay.toFixed(2)} 的速度，到那天大约花 ${fmtMoney(c.projected)}，<b class="ok">够用</b>。`;
       else {
@@ -1691,7 +1721,8 @@
       }
     }
     const top = u.models[0], total = u.totals.cost;
-    if (top && total > 0) line += ` ${usageRange === 'cycle' ? '这段时间' : '所选时间里'}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.cost / total * 100)}%）。`;
+    if (top && total > 0) line += ` ${usageRange === 'cycle' ? '这段时间' : '所选时间里'}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
+    if (u.adjust && Math.abs(u.adjust) >= 0.01) line += `（另有按网页余额校准${u.adjust > 0 ? '补记' : '减去'}的 ${fmtMoney(Math.abs(u.adjust))}，不分模型。）`;
     return `<div class="u-plain">${line}</div>`;
   }
   function modelTable(u) {
@@ -1897,7 +1928,7 @@
     if (!r) return;
     act.sel = k;
     document.querySelectorAll('.act-table tr').forEach((x) => x.classList.toggle('on', x.dataset.k === String(k)));
-    const inList = sessions.some((s) => s.id === r.sid);
+    const inList = activeSessions.some((s) => s.id === r.sid);
     const convo = `<span>${esc(actTitle(r))}${inList && r.sid !== meta.session_id ? ' <button class="link" data-a="open-s">打开这个对话</button>' : r.sid === meta.session_id ? '（当前对话）' : ''}
       ${act.sid !== r.sid ? ' <button class="link" data-a="only-s">只看这个对话</button>' : ''}</span>`;
     let html;
@@ -2237,7 +2268,7 @@
     const live = g.status === 'active' || g.status === 'waiting';
     bar.className = 'goal-bar ' + g.status;
     bar.innerHTML = `${st[0]}<b>目标</b><span class="goal-text" title="${esc(g.text)}">${esc(g.text)}</span>
-      <span class="goal-meta">${st[1]}${live ? ` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + (live && meta.busy ? meta.live_cost || 0 : 0))} / $${g.budget}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
+      <span class="goal-meta">${st[1]}${live ? ` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + ((live || verifying) && meta.busy ? meta.live_cost || 0 : 0))} / ${fmtMoney(g.budget)}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
       ${live ? '<button class="btn small" data-a="stop">停止目标</button>'
         : verifying ? '<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>'
         : g.status === 'done' ? `<button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`
@@ -2323,7 +2354,7 @@
   // 顶栏“…”：导出、重命名、删除当前对话
   $('#more-btn').onclick = (e) => {
     e.stopPropagation();
-    const cur = sessions.find((s) => s.id === meta.session_id);
+    const cur = activeSessions.find((s) => s.id === meta.session_id) || sessions.find((s) => s.id === meta.session_id);
     popMenu(e.currentTarget, [
       { label: '导出为 Markdown', note: '存到 output 文件夹，可以用记事本或 Word 打开', run: exportChat },
       { label: '重命名', note: '', run: () => cur ? renameSession(cur) : toast('先聊一句，对话才会被保存', 'error') },

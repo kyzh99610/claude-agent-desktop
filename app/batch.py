@@ -130,17 +130,22 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
             in_tokens += p.stat().st_size // 3
     if len(jobs) > 50:
         in_tokens = in_tokens * len(jobs) // 50
-    price = model_price(model, in_tokens // max(1, len(jobs)))     # 按平均每份的长度取价格档
+    avg_in = in_tokens // max(1, len(jobs))
+    price = model_price(model, avg_in)     # 按平均每份的长度取价格档
     est = 0.0
     if price:
-        est = in_tokens * price[0] / 1e6 * 0.5
-        print(f"输入约 {in_tokens:,} token ≈ ${est:.3f}（已按五折算；输出另计，通常每份几百到几千 token）")
+        # 输出也估进去：每份按输入长度估、至少 1000、至多 4000 token（输出价是输入的 5 倍，以前只估输入，预估常常只有实际的一两成）
+        out_tokens = len(jobs) * min(4000, max(1000, avg_in))
+        est = (in_tokens * price[0] + out_tokens * price[1]) / 1e6 * 0.5
+        worst = (in_tokens * price[0] + len(jobs) * 16000 * price[1]) / 1e6 * 0.5
+        print(f"输入约 {in_tokens:,} token，输出估约 {out_tokens:,} token，合计约 ${est:.3f}（已按五折算）；"
+              f"每份都写到最长时最多约 ${worst:.2f}")
     print(f"要求：{instructions[:120]}{'…' if len(instructions) > 120 else ''}")
     # 每月、每日花费上限（和图形界面同一套设置）：这一批的估价也算进去（以前只看已经花的，剩 $1 也能交一批 $50 的）
     hit = ledger.spend_cap_hit(load_settings(), extra=est)
     if hit:
-        print(f"{hit[1]}，没有提交。" + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。" if hit[0] == "month"
-                                    else "明天再提交，或者在 .env 里调高 DAILY_CAP_USD。"))
+        print(f"{hit[1]}，没有提交。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if hit[0] == "month"
+                                    else "明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。"))
         return False
     if input("确认提交吗？[y/N] ").strip().lower() not in ("y", "yes", "是"):
         print("已取消。")
@@ -162,8 +167,11 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
         ))
 
     batch = client.messages.batches.create(requests=requests)
+    # 交上去就先按估价记一笔：图形界面、命令行版的每月每日上限马上算上它（以前要等取回结果才记，
+    # 中间这段时间上限看不到这笔钱；再也不打开 batch.bat 的话就永远不记）。取回结果时按实际补差
+    ledger.record("batch", batch.id, est, {}, model)
     STATE_FILE.write_text(json.dumps({
-        "batch_id": batch.id, "model": model, "files": mapping,
+        "batch_id": batch.id, "model": model, "files": mapping, "est": est,
         "created": dt.datetime.now().isoformat(timespec="seconds"),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n已提交（批次 {batch.id}）。可以关掉窗口，下次双击 batch.bat 会接着等结果。")
@@ -176,7 +184,15 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
     print(f"等待批次 {batch_id}（{state['created']} 提交，{len(mapping)} 个文件）。Ctrl+C 可以先退出，结果不会丢。")
 
     while True:
-        b = client.messages.batches.retrieve(batch_id)
+        try:
+            b = client.messages.batches.retrieve(batch_id)
+        except anthropic.NotFoundError:
+            # 换了 key / 工作区、或者超过 29 天：服务器上找不到了。以前每次打开都报同样的错，新的批次也交不了
+            print("服务器上找不到这个批次了（可能换了 API key、或者提交超过 29 天）。")
+            if input("放弃这个批次、清掉记录吗？[y/N] ").strip().lower() in ("y", "yes", "是"):
+                STATE_FILE.unlink(missing_ok=True)
+                print("已清掉，可以交新的一批了（提交时按估价记的那笔花费保留着，实际扣没扣以网页上的账单为准）。")
+            return
         c = b.request_counts
         print(f"  {dt.datetime.now():%H:%M:%S} 状态 {b.processing_status}："
               f"处理中 {c.processing}，成功 {c.succeeded}，失败 {c.errored}")
@@ -209,7 +225,13 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         else:
             problems.append(f"{name}：{r.result.type}")
 
-    ledger.record("batch", batch_id, total_cost, usage_sum, model)
+    # 提交时已经按估价记过一笔：这里补上差额（实际比估价少就记负数），合起来就是实际花费
+    diff = total_cost - float(state.get("est") or 0)
+    if diff >= 0:
+        ledger.record("batch", batch_id, diff, usage_sum, model)
+    else:   # 估多了：用量照记，多记的钱单独记一行往回减（用量页把它当校准一类，不画成负的柱子）
+        ledger.record("batch", batch_id, 0.0, usage_sum, model)
+        ledger.record("adjust", batch_id, diff, {}, "批量处理估价多记")
     STATE_FILE.unlink(missing_ok=True)
     print(f"\n完成：成功 {ok} 个，结果在 {OUTPUT}")
     print(f"本批花费约 ${total_cost:.4f}（五折后）。{ledger.cycle_summary()}")
@@ -229,7 +251,9 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n先退出了。批次还在服务器上处理，下次双击 batch.bat 接着取结果。")
     except anthropic.AuthenticationError:
-        print("API key 无效，检查 .env。")
+        print("API key 无效：在图形界面的 设置 里重新粘贴一下 key。")
+    except anthropic.APIConnectionError:
+        print("\n网络断了。批次还在服务器上处理，网络好了再双击 batch.bat 接着取结果。")
     except anthropic.APIStatusError as e:
         if "credit balance" in str(e).lower():
             print("API 额度不足：去 https://platform.claude.com/settings/billing 查看。")

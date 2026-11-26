@@ -188,7 +188,9 @@ def load_settings() -> dict:
     load_dotenv(ENV_FILE, override=True, interpolate=False)   # 不展开 ${...}：路径里有 $ 也原样读
     # 你系统里可能残留的其他登录方式（会抢在 API key 前面生效，或者把账单转到别处）：本程序只用 .env 里的 API key
     in_file = dotenv_values(ENV_FILE, interpolate=False) if ENV_FILE.exists() else {}
-    for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+    # CLAUDE_CODE_OAUTH_TOKEN（用过 claude setup-token 的人会有）：留着的话 Agent 跑的每条命令都能看到你订阅的登录令牌
+    for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                  "CLAUDE_CODE_USE_FOUNDRY"):
         if stray not in in_file:
             os.environ.pop(stray, None)
     g = os.environ.get
@@ -260,7 +262,7 @@ def mask(key: str) -> str:
 
 WORKSPACE_HELP = (
     "这个 key 没有绑定工作区（创建时 Scope 选了 Organization）。最简单的办法：在 Console 删掉它，"
-    "重新创建一个，Scope 选 Default（默认工作区）。或者保留它，在 .env 里填 WORKSPACE_ID=wrkspc_…，"
+    "重新创建一个，Scope 选 Default（默认工作区）。或者保留它，在图形界面的 设置 → 更多设置 里填工作区 ID（wrkspc_…），"
     "这个 ID 在 https://platform.claude.com/settings/workspaces 的 ID 列能看到。"
 )
 
@@ -427,8 +429,12 @@ FORBIDDEN = [
      r"powershell|pwsh|python|cmd)\b", "下载网上的脚本并直接运行"),
     (r"(^|[\s\\/'\"=(,:])\.env(?![\w.-])", "读取或修改 .env（里面存着你的 API key）"),
     (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", "读取 API key 或 Agent 自己的配置和对话记录"),
-    # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子
-    (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json", "修改 Agent 自己的权限设置"),
+    # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子（cd .claude && cat > settings.json 这种分开写的也算）
+    (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json|\.claude\b[^\n]*\bsettings[\w.-]*\.json"
+     r"|\bsettings[\w.-]*\.json[^\n]*\.claude\b|\.claude[\\/]+agents\b", "修改 Agent 自己的权限设置"),
+    # 自动存档用的 .git：删了就没法撤销；钩子、fsmonitor 会被程序自己存档时的 git 命令执行
+    (r"\b(rm|rmdir|rd|del|erase|remove-item|ri|mv|move|move-item)\b[^\n]*(^|[\s'\"\\/])\.git([\\/\s'\"]|$)"
+     r"|\.git[\\/]+(hooks|config)\b|\bgit\s+config\b[^\n]*core\.(hookspath|fsmonitor)", "改动自动存档用的 .git"),
     # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西
     (r"\.\.[\\/]+(app|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
      "修改或读取程序自己的文件"),
@@ -436,7 +442,9 @@ FORBIDDEN = [
     # Agent 的命令行里有 CLAUDE_CONFIG_DIR（指向程序的配置文件夹），顺着它就能找到 .env
     (r"claude_config_dir", "读取 Agent 自己的配置"),
     # 图形界面的本机端口：拿到页面口令就能自己批准自己的操作、改花费上限
-    (rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", "访问助手自己的控制台"),
+    # （端口号单独出现也算，curl 的 127.0.0.1:[18765-18765] 这种网址通配写法以前能绕过；本机地址后面跟通配符的也拦）
+    (rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b|(?<!\d){GUI_PORT}(?!\d)"
+     r"|(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[\[{]", "访问助手自己的控制台"),
     # 存密码、密钥的地方；以及你电脑上 Claude Code 自己的登录信息（~/.claude）
     (r"[\\/]\.(ssh|aws|gnupg|azure|kube|docker|cargo)([\\/]|\b)|\.git-credentials|(^|[\s\\/'\"])[._]netrc\b"
      r"|\.npmrc\b|\.pypirc\b|\.credentials\.json|[\\/]gcloud([\\/]|\b)|[\\/]\.config[\\/]gh\b"
@@ -483,6 +491,13 @@ def command_policy(command: str) -> tuple[str, str]:
     for pattern, reason in FORBIDDEN:
         if re.search(pattern, low, re.IGNORECASE) or re.search(pattern, joined, re.IGNORECASE):
             return "forbid", reason
+    # 程序文件夹换个写法（绝对路径、/c/…、短文件名、通配符代替几个字）、密钥文件名用通配符拼：以前只认 ../ 开头的写法
+    for text in (cmd, re.sub(r"['\"`^]", "", cmd)):
+        for tok in _path_tokens(text):
+            if _points_into_root(tok):
+                return "forbid", "读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）"
+            if _wildcard_secret(tok):
+                return "forbid", "用通配符去找 API key、口令这类文件"
     parts = [p for p in re.split(r"&&|\|\||;|\||&|\n", cmd) if p.strip()]
     for part in parts:
         words = part.strip().split()
@@ -498,6 +513,8 @@ def command_policy(command: str) -> tuple[str, str]:
     for part in parts:
         words = part.strip().split()
         head = words[0].lower().removesuffix(".exe")
+        if head == "rg" and any(w.lower().startswith(("--pre", "--search-zip")) or w == "-z" for w in words[1:]):
+            return "ask", ""    # rg --pre 会对每个搜到的文件运行一个程序，不算只读
         if head in SAFE_COMMANDS:
             continue
         if head in SAFE_SUBCOMMANDS and len(words) > 1 and words[1].lower() in SAFE_SUBCOMMANDS[head]:
@@ -515,6 +532,84 @@ def _resolve(raw: str) -> Path:
         return p.resolve()
     except OSError:
         return p
+
+
+def _expand(raw: str) -> str:
+    """照 Claude 程序展开路径的规矩先展开：去掉首尾空白，~ / $HOME / %USERPROFILE% 换成用户文件夹，
+    Git Bash 的 /c/… 换成 C:\\…。以前 Grep 的 path 写成 `~/…`、`/c/…`、前面带个空格，
+    检查当成工作文件夹里的相对路径放行了，Claude 程序却照展开后的真实路径去搜（审查时实测能搜出 .env 里的 key）。"""
+    s = str(raw).strip()
+    m = re.match(r"^(~|\$home|\$\{home\}|\$env:userprofile|%userprofile%)(?=[\\/]|$)", s, re.IGNORECASE)
+    if m:
+        s = str(Path.home()) + s[m.end():]
+    m = re.match(r"^[/\\]([a-zA-Z])(?=[\\/]|$)", s)
+    if m:
+        s = m.group(1).upper() + ":" + (s[2:] or "\\")
+    return s
+
+
+def _candidates(raw: str) -> list[Path]:
+    """这个路径可能指向的地方：原样理解的、按 Claude 程序展开后的。检查时只要有一个碰到受保护的地方就拦下。"""
+    out = [_resolve(raw)]
+    ex = _expand(raw)
+    if ex != raw:
+        out.append(_resolve(ex))
+    return out
+
+
+def _short_path(p: Path) -> str:
+    """Windows 的 8.3 短文件名写法（C:\\Users\\13900K~1\\…），命令里用它也能指到程序文件夹"""
+    if os.name != "nt":
+        return str(p)
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, 1024)
+        return buf.value if 0 < n < 1024 else str(p)
+    except (OSError, AttributeError):
+        return str(p)
+
+
+def _root_parts() -> list[set[str]]:
+    """程序文件夹路径的每一段：长名字和短名字都算（小写）"""
+    long_p = [x for x in re.split(r"[\\/]+", str(ROOT.resolve())) if x]
+    short_p = [x for x in re.split(r"[\\/]+", _short_path(ROOT.resolve())) if x]
+    if len(short_p) != len(long_p):
+        short_p = long_p
+    return [{a.lower(), b.lower()} for a, b in zip(long_p, short_p)]
+
+
+ROOT_PARTS = _root_parts()
+# 命令里拿通配符拼出来的密钥文件名（.e?v、key_h*.py、.claude-h*、gui-t*）：开头至少两个字照抄、其余用通配符的，都算
+SECRET_NAMES = (".env", ".claude-home", "key_helper.py", "gui-token", "gui-server.json")
+
+
+def _path_tokens(cmd: str) -> list[str]:
+    toks = re.findall(r'"[^"]*"|\'[^\']*\'|[^\s;&|<>()]+', cmd)
+    return [re.sub(r"^-{0,2}[\w-]+[=:](?=[^\\/])", "", t.strip("'\"")) for t in toks]   # --path=C:/…、-Path:C:\…
+
+
+def _points_into_root(tok: str) -> bool:
+    """这一段是不是指向程序自己的文件夹（绝对路径、/c/ 写法、短文件名、用 ? * 代替其中几个字都算），workspace 子文件夹除外"""
+    parts = [x for x in re.split(r"[\\/]+", _expand(tok)) if x]
+    n = len(ROOT_PARTS)
+    if len(parts) < n or not re.fullmatch(r"[a-zA-Z]:", parts[0]):
+        return False
+    import fnmatch
+    if not all(any(fnmatch.fnmatchcase(alt, parts[i].lower()) for alt in ROOT_PARTS[i]) for i in range(n)):
+        return False
+    return not (len(parts) > n and parts[n].lower() == "workspace")
+
+
+def _wildcard_secret(tok: str) -> bool:
+    import fnmatch
+    for comp in re.split(r"[\\/]+", tok.lower()):
+        if not re.search(r"[*?\[]", comp):
+            continue
+        lit = re.split(r"[*?\[]", comp, maxsplit=1)[0]
+        if len(lit) >= 2 and any(n.startswith(lit) and fnmatch.fnmatchcase(n, comp) for n in SECRET_NAMES):
+            return True
+    return False
 
 
 USER_CLAUDE = Path.home() / ".claude"          # 你电脑上 Claude Code 自己的设置和登录信息：本程序承诺不碰
@@ -573,34 +668,65 @@ async def guard_paths(input_data, tool_use_id, context):
         return {}
     if name in ("Grep", "Glob"):
         raw_scope = str(ti.get("path") or "")
-        if raw_scope and odd_path(raw_scope):
+        if raw_scope and (odd_path(raw_scope) or odd_path(_expand(raw_scope))):
             return _deny("不支持这种路径写法，请用普通路径。")
-        scope = _resolve(raw_scope or str(WORKSPACE))
+        scopes = _candidates(raw_scope) if raw_scope else [WORKSPACE.resolve()]
+        if name == "Glob":
+            # 文件名规则本身写成绝对路径（或带 ..）时，Claude 程序按它定搜索范围，path 不起作用：把规则里通配符前面那段也当搜索范围查
+            pat = _expand(str(ti.get("pattern") or ""))
+            head = re.split(r"[*?\[{]", pat, maxsplit=1)[0]
+            base = re.sub(r"[^\\/]*$", "", head)
+            if base:
+                for sc in list(scopes):
+                    scopes.append(_resolve(str(sc / base) if not Path(base).is_absolute() else base))
         pattern = f"{ti.get('pattern') or ''} {ti.get('glob') or ''}"     # 搜索内容和文件名过滤都要看
-        root = ROOT.resolve()
-        if scope == root or scope in root.parents:
-            return _deny("搜索范围包含了程序自己的文件夹（里面有用户的 API key），请缩小到工作文件夹或具体的文件夹。")
         if re.search(r"\.e\*|\.env|claude-home|sk-ant|anthropic_api_key", pattern, re.IGNORECASE):
             return _deny("不能搜索密钥相关的内容。")
-        why = protected_reason(scope)
-        return _deny(why) if why else {}
+        for scope in scopes:
+            why = _scope_problem(scope)
+            if why:
+                return _deny(why)
+        return {}
     raw = ti.get("file_path") or ti.get("notebook_path") or ""
+    if not raw and name.startswith("mcp__browser__"):
+        raw = ti.get("filename") or ""      # 截图、网页快照能存成文件：也不能写到程序文件夹、权限设置里
     if raw:
-        if odd_path(raw):
+        if odd_path(raw) or odd_path(_expand(raw)):
             return _deny("不支持 \\\\?\\ 和网络共享这类特殊路径写法，请用普通路径。")
-        p = _resolve(raw)
-        why = protected_reason(p)
-        if why:
-            return _deny(why)
+        cands = _candidates(raw)
+        for p in cands:
+            why = protected_reason(p)
+            if why:
+                return _deny(why)
         content = str(ti.get("content") or ti.get("new_string") or ti.get("new_source") or "")
         if name != "Read" and content and SECRET_REF.search(content):
             return _deny("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。")
-        if name != "Read" and ".git" in p.parts:
-            return _deny(".git 是自动存档用的，不允许修改。")
-        if name != "Read" and (re.fullmatch(r"settings[\w.-]*\.json", p.name.lower()) and p.parent.name == ".claude"
-                               or p.name.lower() == ".mcp.json"):
-            return _deny("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。")
+        for p in cands:
+            if name != "Read" and any(part.lower() == ".git" for part in p.parts):
+                return _deny(".git 是自动存档用的，不允许修改。")
+            # Windows 写文件时会去掉每段结尾的点和空格：settings.json. 实际写成 settings.json（以前这样能绕过）
+            if name != "Read" and any(part != part.rstrip(". ") for part in p.parts[1:]):
+                return _deny("文件名、文件夹名结尾不能是点或空格（Windows 会悄悄去掉，实际写到的不是这个名字）。")
+            parent = p.parent.name.lower()
+            if name != "Read" and (re.fullmatch(r"settings[\w.-]*\.json", p.name.lower()) and parent == ".claude"
+                                   or p.name.lower() == ".mcp.json"
+                                   or parent == "agents" and p.parent.parent.name.lower() == ".claude"):
+                return _deny("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。")
     return {}
+
+
+def _scope_problem(scope: Path) -> str | None:
+    """搜索范围能不能用：本身受保护不行；包含了程序文件夹、存登录信息的文件夹、整个用户文件夹或 AppData 也不行
+    （以前只看范围本身，Grep 整个用户文件夹会一路搜进 .ssh、~/.claude）。"""
+    why = protected_reason(scope)
+    if why:
+        return why
+    home = Path.home().resolve()
+    guarded = [ROOT.resolve(), home, *[d.resolve() for d in USER_SECRET_DIRS]]
+    if any(scope == g or scope in g.parents for g in guarded) \
+            or scope in {home / "AppData", home / "AppData" / "Roaming", home / "AppData" / "Local", home / "AppData" / "LocalLow"}:
+        return "搜索范围太大，包含了程序自己的文件夹或存密钥、登录信息的地方，请缩小到工作文件夹或具体的文件夹。"
+    return None
 
 
 def build_agents(s: dict) -> dict:
@@ -750,7 +876,7 @@ BROWSER_MCP = {
 # 1. 一律不提供：能直接执行代码（官方自己说“等同远程执行代码”，还绕过它的文件限制）、上传本地文件、
 #    读写 cookie 和网站本地存储（登录凭据）、拦截改写网络请求。这些绕过了我们的安全钩子，哪一档都不该有。
 BROWSER_BLOCKED = [f"mcp__browser__{t}" for t in (
-    "browser_run_code_unsafe", "browser_file_upload", "browser_webmcp_call",
+    "browser_run_code_unsafe", "browser_file_upload", "browser_drop", "browser_webmcp_call",   # browser_drop 和上传本地文件走的是同一段代码
     "browser_cookie_get", "browser_cookie_list", "browser_cookie_set", "browser_cookie_delete", "browser_cookie_clear",
     "browser_localstorage_get", "browser_localstorage_list", "browser_localstorage_set", "browser_localstorage_delete",
     "browser_localstorage_clear", "browser_sessionstorage_get", "browser_sessionstorage_list",
@@ -846,8 +972,9 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         stderr=stderr,
         # on_failure="block"：安全检查自己出错时宁可拦下，也不放行
         hooks={"PreToolUse": [HookMatcher(
-            matcher="Read|Write|Edit|NotebookEdit|Bash|PowerShell|Grep|Glob|WebFetch|mcp__browser__browser_navigate"
-                    "|mcp__browser__browser_tabs", hooks=[guard_paths], on_failure="block")]},
+            # 浏览器工具全都过一遍：截图、网页快照、存网络请求能把内容写成文件（filename），也要查写到哪里
+            matcher="Read|Write|Edit|NotebookEdit|Bash|PowerShell|Grep|Glob|WebFetch|mcp__browser__.*",
+            hooks=[guard_paths], on_failure="block")]},
         env={
             # 独立配置目录：SDK 看不到你 Claude Code 的登录，只能用 .env 里的 API key 计费。
             "CLAUDE_CONFIG_DIR": str(CLAUDE_HOME),

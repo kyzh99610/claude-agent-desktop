@@ -21,8 +21,10 @@ FIELDS = ["time", "tool", "session_id", "cost_usd", "input", "output", "cache_re
 
 
 def _cycle_day() -> int:
+    """额度每月几号到账（1–31）。以前大于 28 一律当 28：30 号到账的，周期从 28 号就重新算了，
+    旧周期最后两天的花费不算进旧上限。月份没那么多天时按月末算（见 cycle_start）"""
     try:
-        return min(max(int(os.environ.get("CYCLE_START_DAY", "2")), 1), 28)
+        return min(max(int(os.environ.get("CYCLE_START_DAY", "2")), 1), 31)
     except ValueError:
         return 2
 
@@ -37,8 +39,9 @@ def monthly_credit() -> float:
 def cycle_start(today: dt.date | None = None) -> dt.date:
     today = today or dt.date.today()
     day = _cycle_day()
-    if today.day >= day:
-        return today.replace(day=day)
+    eff = min(day, calendar.monthrange(today.year, today.month)[1])   # 这个月没有 31 号：月末那天到账
+    if today.day >= eff:
+        return today.replace(day=eff)
     year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
     return dt.date(year, month, min(day, calendar.monthrange(year, month)[1]))
 
@@ -127,6 +130,17 @@ def restored_cost(session_id: str | None, projects=None) -> tuple[float, dict] |
         except (OSError, ValueError):
             continue
     return None
+
+
+def backfill_missing(tool: str, session_id: str, restored: float, model: str = "") -> float:
+    """接着旧对话时：对话记录里 Claude 程序算的累计花费比本机账本里这个对话记的还多，差额就是没记上的钱
+    （命令行版按 Ctrl+C 停下、界面后台被强行结束、断电，那一轮的结算没等到）。补记一行，返回补了多少。
+    账本里这个对话还包括起标题、验收这些 Claude 程序之外的花费，平时只会比它多，不会误补。"""
+    missing = round(restored - session_cost(session_id), 6)
+    if missing > 0.01:
+        record(tool, session_id, missing, {}, model)
+        return missing
+    return 0.0
 
 
 def session_cost(session_id: str) -> float:
@@ -313,7 +327,7 @@ def cycle_summary() -> str:
     pct = spent / credit * 100 if credit else 0
     line = f"本周期（{cycle_start():%m月%d日}起）本机估算已用 ${spent:.2f} / ${credit:.0f}（{pct:.0f}%）"
     if pct >= 80:
-        line += "\n  [提醒] 额度快用完了：可以把 .env 里的 MAIN_MODEL 换成 claude-sonnet-5-5，花费大约减半。"
+        line += "\n  [提醒] 额度快用完了：可以在图形界面的 设置 里把默认模型换成 Sonnet，花费大约减半。"
     return line
 
 
@@ -429,7 +443,15 @@ def usage_report(days, titles: dict | None = None) -> dict:
         acc["calls"] += 1
 
     totals, by_model, by_tool, daily = blank(), {}, {}, {}
+    adjust = 0.0
     for r in rows:
+        if r["tool"] == "adjust":
+            # 按网页余额校准、重复记账修正：算进合计，不当成一个模型，也不画进每天的柱子
+            # （以前大白话会写“钱主要花在 校准（58%）”；往回减的负数让柱状图画到图外）
+            adjust += r["cost"]
+            totals["cost"] += r["cost"]
+            add(by_tool.setdefault(r["tool"], blank()), r)
+            continue
         add(totals, r)
         add(by_model.setdefault(r["model"], blank()), r)
         add(by_tool.setdefault(r["tool"], blank()), r)
@@ -446,13 +468,14 @@ def usage_report(days, titles: dict | None = None) -> dict:
 
     models = []
     saved_by_cache = 0.0
+    model_sum = sum(u["cost"] for u in by_model.values())
     for m, u in sorted(by_model.items(), key=lambda kv: -kv[1]["cost"]):
         tokens = u["input"] + u["output"] + u["cache_read"] + u["cache_write"]
         p = next((v for k, v in PRICES.items() if m.startswith(k)), None)   # 模型名可能带日期后缀
         if p:
             saved_by_cache += u["cache_read"] * (p[0] - p[2]) / 1e6
         models.append({**u, "model": m, "tokens": tokens, "hit": cache_hit_rate(u),
-                       "share": u["cost"] / totals["cost"] if totals["cost"] else 0,
+                       "share": u["cost"] / model_sum if model_sum > 0 else 0,
                        "per_mtok": u["cost"] / tokens * 1e6 if tokens else None})
 
     prices = []
@@ -483,6 +506,7 @@ def usage_report(days, titles: dict | None = None) -> dict:
                    "sessions": len({r["session_id"] for r in rows if r["session_id"]}),
                    "saved_by_cache": saved_by_cache},
         "models": models,
+        "adjust": round(adjust, 4),
         "tools": [{"tool": t, **u} for t, u in sorted(by_tool.items(), key=lambda kv: -kv[1]["cost"])],
         "daily": days_list,
         "prices": prices,

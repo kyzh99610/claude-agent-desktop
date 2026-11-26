@@ -1,6 +1,6 @@
 """环境检查：双击 check.bat 运行。
 
-前 5 项完全免费；第 6 项会问你要不要发两条极小的测试请求（合计约 1 美分），
+前 6 项完全免费；第 7 项会问你要不要发两条极小的测试请求（合计约 1 美分），
 用来确认额度真的能扣、Agent SDK 能正常干活。
 """
 
@@ -35,10 +35,10 @@ def main() -> int:
 
     step(1, "Python")
     v = sys.version_info
-    if v >= (3, 10):
+    if (3, 12) <= v[:2] < (3, 15):
         print(f"{OK} Python {v.major}.{v.minor}.{v.micro}（{sys.executable}）")
     else:
-        print(f"{BAD} 需要 Python 3.10 以上，当前 {v.major}.{v.minor}")
+        print(f"{BAD} 需要 Python 3.12–3.14（锁定的依赖包不支持别的版本），当前 {v.major}.{v.minor}")
         problems += 1
 
     step(2, "依赖包")

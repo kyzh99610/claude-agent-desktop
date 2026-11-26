@@ -15,12 +15,12 @@
 
 **需要准备：**
 - Windows 10 或 11
-- Python 3.10 以上（https://www.python.org/downloads/ ，安装时勾选 "Add python.exe to PATH"）
+- Python 3.12、3.13 或 3.14（推荐 3.13 或 3.14；https://www.python.org/downloads/ ，安装时勾选 "Add python.exe to PATH"）。锁定的依赖包不支持 3.11 及以下和 3.15，装别的版本 setup.bat 会提示
 - 推荐：Git for Windows（https://git-scm.com/download/win ）。自动存档和一键撤销靠它；Agent 的命令行也优先用它自带的 Git Bash（没装的话改用 PowerShell，每次请求多约 3000 token）
 - 可选：Node.js LTS（https://nodejs.org ），装了才能用生成 Word / PPT 的工具、Office 转 PDF，以及网页操作工具
 
 **步骤：**
-1. 下载本项目，解压到任意文件夹。
+1. 下载本项目，解压到一个普通文件夹（比如 `C:\Claude助手`）。不要放在 OneDrive 同步的文件夹里（Windows 11 默认会同步“桌面”）：`.env` 里的 key 和对话记录会被传到云上，OneDrive 锁文件也常让安装失败。
 2. 双击 `setup.bat`。它会自动安装所需的东西：
    - 程序本身的 Python 环境
    - Agent 写脚本时用的库：Excel、Word、PPT、PDF、画图、网页解析
@@ -202,10 +202,13 @@ Opus / Sonnet / Fable 用满 100 万也不加价（官方价格页）；Haiku �
   - 危险命令一律拦下：删除整个磁盘 / 用户目录 / 系统目录 / 程序自己的文件、格式化、改注册表、建开机任务、下载脚本直接运行、读取 API key。
 - **API key 保护**：key 只交给 Claude 程序本身（通过 `app/key_helper.py`），不放进环境变量，Agent 运行的命令继承不到；Agent 的读写、搜索工具和命令都不能碰程序自己的文件夹（`.env`、对话记录、日志）和 `.ssh` 这类存密钥的文件夹，提到这些地方的命令也会被拦下。要说清楚的一点：这些检查看的是路径和命令文字，Agent 自己写的程序和你的账号权限一样，理论上仍能读到你电脑上的文件。所以对来路不明的网页、文件，别开"全部放行"；key 最好只绑额度、不绑银行卡，万一泄露损失也有限，在 Console 里随时可以作废。
 - **打开文件**：文档、表格、图片、网页可以直接打开；`.bat`、`.vbs`、`.py`、`.exe` 这类双击会运行的文件只在文件夹里选中，由你决定。
-- **保护存档**：Agent 不能改自动存档用的 `.git`。
+- **保护存档**：Agent 不能改自动存档用的 `.git`（工具和命令都拦，删 `.git`、改 git 钩子也算）；程序自己存档时不运行仓库里的钩子。
+- **换路径写法也认得出**：`~/…`、Git Bash 的 `/c/…`、Windows 短文件名（`CLAUDE~1`）、用 `?` `*` 代替几个字、前面多个空格，指向程序文件夹或密钥文件的读、搜、命令都拦；搜索范围不能是整个用户文件夹或 AppData（2026-11-26 全盘审查时找到这些绕法，都补上了测试）。
+- **自带 Claude 设置的文件夹先问你**：换到一个里面有 `.claude/settings.json` 的文件夹时会先提醒（里面的钩子会直接运行命令，不经过本程序的检查），你确认了才换。
+- **本机网址用系统浏览器打开**：回答里指向 127.0.0.1 / localhost 的链接不在助手窗口里打开，免得窗口里的口令被带到 Agent 起的本机服务上。
 - **自动存档**：每轮都用本地 git 给工作文件夹拍快照，一键撤销，不花 token。选的是你自己的文件夹时，存档放在 `.claude-home/snapshots`，不往你的文件夹里放任何东西，也不碰它原来的 git。
 - **本机服务加固**：只监听 127.0.0.1，检查 Host 和 Origin，接口必须带口令；页面有内容安全策略（CSP），模型回答里的网络图片不会自动加载。
-- **代码审查**：后台和前台都做过独立审查，依赖包用 pip-audit / npm audit 检查过，没有已知漏洞。
+- **代码审查**：后台和前台都做过独立审查，依赖包用 pip-audit / npm audit 检查过，没有已知漏洞。2026-11-26 又做了一次全盘审查（安全、花钱记账、目标流程、界面、安装文档五块，去重后 58 条，核实后修了 54 条，详见 `workspace/output/Claude助手全盘审查-1126.md`）。
 
 ## 借鉴了哪些开源项目
 
@@ -257,7 +260,7 @@ Opus / Sonnet / Fable 用满 100 万也不加价（官方价格页）；Haiku �
 在界面的"设置"里粘贴一个新 key。
 
 **提示"key 没绑定工作区"**
-创建 key 时 Scope 选成了 Organization。重新创建一个、Scope 选 Default 即可；或者在 `.env` 的 `WORKSPACE_ID=` 后面填工作区 ID（在 <https://platform.claude.com/settings/workspaces> 的 ID 列）。
+创建 key 时 Scope 选成了 Organization。重新创建一个、Scope 选 Default 即可；或者在 设置 → 更多设置 里填工作区 ID（在 <https://platform.claude.com/settings/workspaces> 的 ID 列）。
 
 **点了创建 key 一直转圈，最后没出来**
 刷新 key 列表页看一眼。如果新 key 已经出现在列表里，说明建好了但没显示出来，它的完整内容再也看不到了，删掉重建。还不行就换个浏览器或开无痕窗口，并暂时关掉翻译、广告拦截插件。

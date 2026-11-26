@@ -60,3 +60,22 @@ import ledger  # noqa: E402
 ledger.GOALS_LOG = _LOGS / "goals.jsonl"
 ledger.GOALS_PROJECTS = _LOGS / "projects"
 gui.SUB_PROJECTS = _LOGS / "projects"
+# 账本连同“暂存账本”一起换成临时的：以前只换了 usage.csv，真实的 usage-pending.csv 会被并进临时账本再删掉，那几笔钱就丢了
+ledger.USAGE_CSV = _LOGS / "usage.csv"
+ledger.PENDING_CSV = _LOGS / "usage-pending.csv"
+# 设置也换成一份空的 .env：测试结果不随你在“更多设置”里改的选项变，改设置的测试也只写这份临时文件。
+# 你 .env 里的值在导入时已经进了环境变量，这里一并去掉（包括可能配的中转地址，免得盖掉上面那个不存在的本机地址）
+from dotenv import dotenv_values  # noqa: E402
+
+for _k in (dotenv_values(common.ENV_FILE, interpolate=False) if common.ENV_FILE.exists() else {}):
+    if _k != "ANTHROPIC_BASE_URL":
+        os.environ.pop(_k, None)
+_ENV = _LOGS / ".env"
+_ENV.write_text("ANTHROPIC_API_KEY=sk-ant-test-not-a-real-key\n", encoding="utf-8")   # 假 key：真用到的测试只连本机的假服务
+common.ENV_FILE = gui.ENV_FILE = _ENV
+os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
+# 自动存档默认关掉、指向临时文件夹：以前目标相关的测试会对你真实的工作文件夹跑 git（有没存档的改动时还会提交一份）
+import snapshots  # noqa: E402
+
+snapshots._available = False
+snapshots.GIT_DIR = _LOGS / "no-snapshots.git"

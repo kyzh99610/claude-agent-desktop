@@ -6,7 +6,7 @@
 import unittest
 
 import _support  # noqa: F401
-from common import command_policy
+from common import ROOT, command_policy
 
 FORBID = [
     # 读 .env / key：拆开写、加引号、换变量名都要认出来
@@ -53,7 +53,34 @@ ALLOW = [
 ]
 
 
+def _short(p: str) -> str:
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    return buf.value if ctypes.windll.kernel32.GetShortPathNameW(p, buf, 1024) else p
+
+
+_R = str(ROOT)
+_POSIX = "/" + _R[0].lower() + _R[2:].replace("\\", "/")
+# 2026-11-26 审查：程序文件夹换个写法、密钥文件名用通配符拼、端口用网址通配符写，以前都只会“先问”，全部放行档下直接执行
+FORBID_SPELLINGS = [
+    "cat " + _POSIX.replace(" ", "?") + "/.e?v", "python " + _POSIX.replace(" ", "?") + "/app/key_h*.py",
+    "cat " + _short(_R).replace("\\", "/") + "/.claude-h*/gui-token", 'type "' + _R + '\\logs\\usage.csv"',
+    "curl http://127.0.0.1:[18765-18765]/api/x", "ls .e?v", "cd .claude && cat > settings.json",
+    "rm -rf .git", "git config core.hooksPath x",
+]
+
+
 class CommandRules(unittest.TestCase):
+    def test_other_spellings_of_the_program_folder(self):
+        """程序文件夹的绝对路径、/c/ 写法、短文件名、通配符代替几个字，密钥文件名用通配符拼：一律拦下；
+        默认工作文件夹（程序文件夹里的 workspace）照常能用"""
+        self.check(FORBID_SPELLINGS, "forbid")
+        for cmd in ("cat " + _POSIX + "/workspace/output/a.txt", 'type "' + _R + '\\workspace\\a.txt"'):
+            with self.subTest(command=cmd):
+                self.assertNotEqual(command_policy(cmd)[0], "forbid")
+        self.assertEqual(command_policy("rg --pre ./run.sh foo")[0], "ask")   # --pre 会对每个文件跑一个程序
+
+
     def check(self, commands, want):
         for cmd in commands:
             with self.subTest(command=cmd):

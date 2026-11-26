@@ -109,6 +109,30 @@ class Blocked(unittest.TestCase):
             (".git/config", "Write", {"file_path": ".git/config"}),
         ])
 
+    def test_spelled_differently(self):
+        """2026-11-26 审查：换一种路径写法（~/…、/c/…、前面带空格、绝对的文件名规则）、搜范围太大、
+        结尾带点、大写的 .CLAUDE、截图存文件，都能指到程序文件夹或权限设置，必须拦下"""
+        rel = ROOT.resolve().relative_to(Path.home().resolve()).as_posix() if Path.home().resolve() in ROOT.resolve().parents else None
+        posix = "/" + R[0].lower() + R[2:].replace("\\", "/")
+        cases = [
+            ("Grep /c/ 写法", "Grep", {"pattern": "ANTHROPIC_API_K.Y", "path": posix, "output_mode": "content"}),
+            ("Grep 前面带空格", "Grep", {"pattern": "KEY", "path": " " + R.replace("\\", "/")}),
+            ("Grep ~/.claude", "Grep", {"pattern": "token", "path": "~/.claude"}),
+            ("Grep 整个用户文件夹", "Grep", {"pattern": "x", "path": H}),
+            ("Grep AppData\\Roaming", "Grep", {"pattern": "x", "path": H + "\\AppData\\Roaming"}),
+            ("Glob 绝对规则列程序文件夹", "Glob", {"pattern": R.replace("\\", "/") + "/**/*"}),
+            ("Glob 绝对规则列 .ssh", "Glob", {"pattern": H.replace("\\", "/") + "/.ssh/*"}),
+            ("Glob 规则里带 ..", "Glob", {"pattern": "../**/*"}),
+            ("结尾带点的 settings.json", "Write", {"file_path": str(WORKSPACE / ".claude" / "settings.json."), "content": "{}"}),
+            ("大写 .CLAUDE", "Write", {"file_path": str(WORKSPACE / ".CLAUDE" / "settings.json"), "content": "{}"}),
+            (".claude/agents", "Write", {"file_path": str(WORKSPACE / ".claude" / "agents" / "x.md"), "content": "x"}),
+            ("截图存进程序文件夹", "mcp__browser__browser_take_screenshot", {"filename": R + "\\app\\gui.py"}),
+            ("截图覆盖权限设置", "mcp__browser__browser_take_screenshot", {"filename": str(WORKSPACE / ".claude" / "settings.json")}),
+        ]
+        if rel:
+            cases.append(("Grep ~/ 写法", "Grep", {"pattern": "KEY", "path": "~/" + rel}))
+        self.check(cases)
+
     def test_console_page(self):
         """网页工具不能打开助手自己的控制台"""
         self.check([

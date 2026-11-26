@@ -361,7 +361,7 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
   .composer-bar { gap: 2px; }
 }
 @media (max-width: 600px) {
-  #approval-chip { display: none; }
+  #approval-chip { font-size: 11px; padding: 2px 6px; }   /* “命令：全部放行”要一直看得到，只缩小 */
   .effort-btn { padding: 3px 7px; }
   .picker-btn small { display: none; }
   #topbar { gap: 4px; padding: 10px 10px; }
@@ -570,7 +570,7 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .u-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .u-table th:first-child, .u-table td:first-child { text-align: left; }
 .u-table tr:last-child td { border-bottom: 0; }
-.u-table .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+.u-table .sw, .req-panel .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
 .u-table td.title-cell { text-align: left; max-width: 240px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .table-scroll { overflow-x: auto; }
 .share { display: inline-block; width: 60px; height: 6px; border-radius: 6px; background: var(--hover); vertical-align: middle; margin-left: 6px; overflow: hidden; }
@@ -705,7 +705,9 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .goal-line.stopped b, .goal-line.needs_user b { color: var(--warn); }
 .slash-head { font-size: 11.5px; color: var(--faint); padding: 6px 10px 2px; font-weight: 600; }
 .slash-args { font-style: normal; font-weight: 400; color: var(--faint); }
-@media (max-width: 860px) { .goal-line { margin-left: 0; } .goal-bar { margin: 0 12px 4px; } .goal-bar .goal-meta { display: none; } }
+/* 窄窗口：目标的状态和花费换到第二行显示（以前直接藏掉，“花到上限了 / 卡住了 / 核对没做完”都看不到） */
+@media (max-width: 860px) { .goal-line { margin-left: 0; } .goal-bar { margin: 0 12px 4px; flex-wrap: wrap; row-gap: 2px; }
+  .goal-bar .goal-meta { flex: 1 1 100%; white-space: normal; font-size: 12px; } }
 
 /* 回答里可点击的文件路径 */
 .md code.path-link { cursor: pointer; color: var(--accent); text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -750,7 +752,9 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
   #app.side-open #scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 44; }
   #show-sidebar { display: inline-flex !important; }
   .examples { grid-template-columns: 1fr; }
-  .ctx { display: none; }
+  /* “已花”和“上下文”按钮缩小但不藏：切换上下文大小、闲置压缩只有这一个入口，上下文过长的变色提醒也在这里 */
+  .ctx { font-size: 11.5px; }
+  button.ctx { padding: 2px 4px; }
   #scroll { padding: 8px 14px 20px; }
   #composer-wrap { padding: 0 12px 12px; }
   .tool, .card, .notice, .decided, .turn-foot, .steps, .req-panel { margin-left: 0; }

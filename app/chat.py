@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import dataclasses
 import os
 import sys
@@ -78,6 +79,13 @@ class SessionState:
         self.turn = 0
         self.allow_all_commands = False
         self.nudged = False
+        self.given = None             # 连接时交给 Claude 程序的额度、当时它报的累计、那天的日期
+        self.seen0 = 0.0
+        self.day = ""
+
+
+class Reconnect(Exception):
+    """额度变了（过了午夜、别处又花了钱）：重新连接拿新的额度，接着同一个对话再发这句话"""
 
 
 STATE = SessionState()
@@ -230,15 +238,15 @@ def show(msg) -> None:
 def explain_error(msg: ResultMessage) -> None:
     text = " ".join(msg.errors or []) + " " + (msg.result or "")
     if msg.subtype == "error_max_budget_usd" and (hit := ledger.spend_cap_hit(S)):   # 是每月 / 每日上限到了
-        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。"
-                                                    if hit[0] == "month" else "明天会自动恢复；着急的话在 .env 里调高 DAILY_CAP_USD。"))
+        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。"
+                                                    if hit[0] == "month" else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。"))
     elif msg.subtype == "error_max_budget_usd":
         print(f"{RED}[到达单次对话花费上限 ${S['budget']:.0f}]{RESET} 输入 /new 开新对话，"
-              f"或在 .env 里调高 SESSION_BUDGET_USD。")
+              f"或在图形界面的 设置 → 花费上限 里调高单个对话上限。")
     elif known := api_error_help(text, msg.api_error_status):
         hint, action = known
         if action == "settings":
-            hint += "（命令行版：改 .env 里的设置，或者在图形界面的“设置”里改）"
+            hint += "（在图形界面的“设置”里改，命令行版也会用同样的设置）"
         elif action == "new":
             hint += "（命令行版：输入 /new 开新对话）"
         print(f"{RED}[出错了]{RESET} {hint}")
@@ -294,13 +302,28 @@ async def maybe_nudge(client: ClaudeSDKClient) -> None:
 # 对话主循环
 # ---------------------------------------------------------------------------
 
+def budget_left() -> float:
+    left = [S["budget"] - STATE.cost_seen, S["monthly_cap"] - ledger.spent_this_cycle()]
+    if S.get("daily_cap"):
+        left.append(S["daily_cap"] - ledger.spent_today())
+    return min(left)
+
+
 async def run_turn(client: ClaudeSDKClient, text: str) -> None:
     hit = ledger.spend_cap_hit(S)      # 每月、每日花费上限（和图形界面同一套设置）
     if hit:
         print(f"{RED}{hit[1]}，这句话没有发出去。"
-              + ("在 .env 里调高 MONTHLY_CAP_USD，或者等下个月额度到账。" if hit[0] == "month"
-                 else "明天会自动恢复；着急的话在 .env 里调高 DAILY_CAP_USD。") + RESET)
+              + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if hit[0] == "month"
+                 else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。") + RESET)
         return
+    if STATE.cost_seen >= S["budget"] - 0.005 and text != HANDOFF_PROMPT:
+        # 和图形界面一样：到了这个对话的上限就不发（以前照样发，每句话都要多花一次请求才被挡下）
+        print(f"{RED}这个对话已经花到上限 ${S['budget']:g}，这句话没有发出去。输入 /handoff 交接给新对话接着做，"
+              f"或者 /new 开新对话；也可以在图形界面的 设置 → 花费上限 里调高单个对话上限。{RESET}")
+        return
+    if STATE.given is not None and (STATE.day != dt.date.today().isoformat()
+                                    or budget_left() < STATE.given - (STATE.cost_seen - STATE.seen0) - 0.02):
+        raise Reconnect(text)          # Claude 程序手里的额度比真剩的多（或过了午夜）：重新连接拿新的
     snapshots.snapshot_user_changes()
     started = time.time()
     await client.query(text)
@@ -335,18 +358,27 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
         if base:
             STATE.cost_seen = base[0]
             ledger.model_deltas(STATE.model_prev, base[1])
+            missing = ledger.backfill_missing("chat", resume, base[0], S.get("main_model", ""))
+            if missing:      # 上次按 Ctrl+C 停下的那一轮没记上：补上（每月、每日上限才算得准）
+                print(f"{GRAY}  补记了上次中断那一轮没记上的 ${missing:.4f}。{RESET}")
+        STATE.session_id = resume
     options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
     # 交给 Claude 程序的上限：这个对话（接着旧对话时扣掉之前已经花的）、这个月、今天剩下的额度里最少的那个
-    left = [S["budget"] - (ledger.session_cost(resume) if resume else 0), S["monthly_cap"] - ledger.spent_this_cycle()]
+    spent_conv = max(ledger.session_cost(resume), STATE.cost_seen) if resume else 0.0
+    left = [S["budget"] - spent_conv, S["monthly_cap"] - ledger.spent_this_cycle()]
     if S.get("daily_cap"):
         left.append(S["daily_cap"] - ledger.spent_today())
-    options = dataclasses.replace(options, max_budget_usd=max(0.05, min(left)))
+    STATE.given, STATE.seen0, STATE.day = max(0.05, min(left)), STATE.cost_seen, dt.date.today().isoformat()
+    options = dataclasses.replace(options, max_budget_usd=STATE.given)
 
     async with ClaudeSDKClient(options=options) as client:
         if resume:
             print(f"{GRAY}  已接上次的对话。{RESET}")
-        if first_prompt:
-            await run_turn(client, first_prompt)
+        try:
+            if first_prompt:
+                await run_turn(client, first_prompt)
+        except Reconnect as r:
+            return ("reconnect", r.args[0])
         if one_shot:
             return ("exit", None)
 
@@ -356,6 +388,8 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
                 continue
             try:
                 action = await handle_input(client, text)
+            except Reconnect as r:
+                return ("reconnect", r.args[0])
             except ResultError as e:             # 这一轮出错了（比如额度、网络），提示后继续
                 known = api_error_help(str(e))
                 print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
@@ -443,10 +477,15 @@ async def main_async(argv: list[str]) -> None:
         first, one_shot = " ".join(argv), True
 
     while True:
-        action, _ = await run_session(resume=resume, first_prompt=first, one_shot=one_shot)
+        action, arg = await run_session(resume=resume, first_prompt=first, one_shot=one_shot)
+        was_one_shot = one_shot
         resume, first, one_shot = None, None, False
         if action == "exit":
             break
+        if action == "reconnect":       # 额度变了：接着同一个对话，用新的额度把这句话再发一次
+            print(f"{GRAY}  额度变了（过了午夜，或者别处又花了钱），重新连接一下，接着这个对话。{RESET}")
+            resume, first, one_shot = STATE.session_id, arg, was_one_shot
+            continue
         if action == "new":
             print(f"{GRAY}  ── 新对话 ──{RESET}")
         elif action == "resume":

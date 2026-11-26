@@ -26,7 +26,8 @@ GIT_DIR = (CLAUDE_HOME / "snapshots" / hashlib.sha1(str(WORKSPACE).lower().encod
 def _git(*args: str, check: bool = False) -> subprocess.CompletedProcess:
     where = ["--git-dir", str(GIT_DIR), "--work-tree", str(WORKSPACE)] if CUSTOM_WS else []
     return subprocess.run(
-        ["git", "-C", str(WORKSPACE), *where, *args],
+        # 不跑仓库里的钩子、fsmonitor：Agent 在工作文件夹里改过 .git 设置的话，程序自己存档时也不会替它执行任何程序
+        ["git", "-C", str(WORKSPACE), "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", *where, *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=check,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),   # 不弹黑色命令行窗口
     )
@@ -87,8 +88,9 @@ def snapshot_agent_turn(turn: int, prompt: str) -> bool:
         return False
     title = " ".join(prompt.split())[:50]
     _git("add", "-A")
-    _git("commit", "-q", "-m", f"{AGENT_TAG} 第{turn}轮：{title}")
-    return True
+    # 看提交成没成功（残留的 index.lock、文件夹里套着别的 git 仓库都会失败）：以前照样说“改了”，
+    # 轮次卡片列的是上一次存档的文件，还显示“撤销”
+    return _git("commit", "-q", "-m", f"{AGENT_TAG} 第{turn}轮：{title}").returncode == 0
 
 
 def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]:

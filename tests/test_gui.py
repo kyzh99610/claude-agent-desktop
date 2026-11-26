@@ -104,7 +104,7 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
                 "goal_budget": 10, "monthly_cap": 200, "daily_cap": 20}
         good = {"deep_checker_model": "claude-opus-5-5", "checker_model": "claude-sonnet-5-5", "scout_model": "claude-haiku-5-5",
                 "batch_effort": "high", "cache_1h": False, "idle_compact": True, "monthly_credit": 150, "cycle_day": 3}
-        bad = [{"deep_checker_model": "gpt-9"}, {"batch_effort": "turbo"}, {"monthly_credit": 0}, {"cycle_day": 31},
+        bad = [{"deep_checker_model": "gpt-9"}, {"batch_effort": "turbo"}, {"monthly_credit": 0}, {"cycle_day": 32},
                {"cycle_day": 2.5}, {"monthly_credit": None}]
         with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "update_env") as upd, \
                 mock.patch.object(r, "set_model", mock.AsyncMock()), mock.patch.object(r, "set_effort", mock.AsyncMock()):
@@ -121,9 +121,34 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
                 resp = await self.window.post("/api/settings", json=dict(body, more=b), headers={"X-Token": gui.TOKEN})
                 self.assertFalse((await resp.json())["ok"], b)
             upd.assert_not_called()
+            for b in ({"workspace_id": "abc"}, {"workspace_id": "wrkspc_x y"}):   # 工作区 ID 只认 wrkspc_ 开头
+                resp = await self.window.post("/api/settings", json=dict(body, more=b), headers={"X-Token": gui.TOKEN})
+                self.assertFalse((await resp.json())["ok"], b)
+            upd.assert_not_called()
+            resp = await self.window.post("/api/settings", json=dict(body, more={"workspace_id": "wrkspc_01AbCd"}),
+                                          headers={"X-Token": gui.TOKEN})
+            self.assertEqual(upd.call_args[0][0]["WORKSPACE_ID"], "wrkspc_01AbCd")
         more = gui.settings_json(r.s)["more"]                               # 设置页拿得到现在的值
         self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "idle_compact",
-                                                                         "monthly_credit", "cycle_day"})
+                                                                         "monthly_credit", "cycle_day", "workspace_id"})
+
+    async def test_saving_settings_keeps_this_conversation_and_switches_approval_live(self):
+        """2026-11-26 审查：保存设置不再把当前对话的模型换回默认；审批方式马上切换（正在干活的这一轮也是）；
+        只改每月额度时，原本等于额度的每月上限跟着改"""
+        r = gui.Runner()
+        r.s.update(main_model="claude-opus-5-5", main_effort="medium", approval_mode="bypass", monthly_cap=200.0)
+        r.model = "claude-sonnet-5-5"                                       # 这个对话里自己换成了 Sonnet
+        body = {"main_model": "claude-opus-5-5", "main_effort": "medium", "approval_mode": "auto", "budget": 20,
+                "goal_budget": 10, "monthly_cap": 200, "daily_cap": 20, "more": {"monthly_credit": 100}}
+        with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "update_env") as upd, \
+                mock.patch.object(gui.ledger, "monthly_credit", return_value=200.0), \
+                mock.patch.object(r, "set_model", mock.AsyncMock()) as sm, \
+                mock.patch.object(r, "set_approval", mock.AsyncMock()) as sa:
+            resp = await self.window.post("/api/settings", json=body, headers={"X-Token": gui.TOKEN})
+            self.assertTrue((await resp.json())["ok"])
+            sm.assert_not_called()                                          # 默认模型没改：当前对话照旧用 Sonnet
+            sa.assert_awaited_once_with("auto")                             # 审批方式马上切换
+            self.assertEqual(upd.call_args[0][0]["MONTHLY_CAP_USD"], "100")  # 上限跟着额度改
 
     async def test_tidy_sessions_in_bulk(self):
         """整理对话：一次归档 / 恢复 / 永久删除好几个；正在干活的对话不动；参数不对就拒绝"""
