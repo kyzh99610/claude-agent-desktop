@@ -822,7 +822,10 @@ Reply in the report's language, one line per item: item number or short title - 
 # 深度核对员：2026-11-19 实测，同样是 Opus，照这份“逐条细查”的要求、开高思考档，在两份有标准答案的报告上全抓中 8 处（共 12 处），
 # 用普通核对要求只抓中 4 处，三个 Haiku 合起来 5 处；一份约 $0.9。
 # 审改动的那几句（a/b/c）：2026-11-26 拿一份漏了两个真 bug 的“审改动”报告对照，原来的要求一个也没补出来（$1.06），
-# 加上以后补出“援军进了被围的盟城照样吃不到粮”（$1.31）；另一个“新上货单的木炭不在价表里”还是漏了，(b) 因此改成连“新加进单子的”也查
+# 加上以后补出“援军进了被围的盟城照样吃不到粮”（$1.31）；另一个“新上货单的木炭不在价表里”还是漏了，(b) 因此改成连“新加进单子的”也查。
+# 11-27 复测：另一份审改动报告上新旧各跑一次，漏掉的主 bug（强制换威仪项链摘掉长寿护符→当场老死）两边都没补出，
+# 新版多抓到一个真副作用（夺取名器不清“传国”标记），$1.07 对 $1.29；默认流程里审第三份时也没补出它漏的那条。
+# 合计：新版补回 1/4、旧版 0/3，钱差不多，保留。漏的多是“A 功能改了、B 功能跟着出事”的跨功能连锁，靠提示词补不太动
 DEEP_CHECKER_DEFAULT = "claude-sonnet-5-5"
 DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
 Do not trust the report, including any summary of earlier checks at its top.
