@@ -289,6 +289,9 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
     """把 Claude 程序报的 API 错误翻译成大白话。返回（说明，建议的按钮：settings / new / None）；认不出就返回 None。
     这些原文是用假的本机服务器让 Claude 程序实际报出来的（tests/test_errors.py 里有原样的例子）。"""
     low = (text or "").lower()
+    if "exceeded maximum buffer size" in low:
+        return ("Agent 刚才拿回来的一段内容太大（比如一张很大的截图或图片），超过了程序能接收的上限，这一轮停下了。"
+                "做到的部分都还在：点“继续目标”或者直接说“接着做”就行；尽量让它把大图存成文件再看。"), None
     if "credit balance" in low:
         return ("API 额度不足：本月额度可能用完了，或者 key 不属于绑定额度的那个组织。"
                 "可以去 https://platform.claude.com/settings/billing 查看。"), None
@@ -369,6 +372,8 @@ APPEND_PROMPT = """
   - 多步骤的数据处理（批量读表格、统计、格式转换），写一个 Python 脚本一次跑完，只打印摘要，
     不要逐个文件反复调用工具。
 - 需要打开网页、点按钮、填表、给网页截图时，用浏览器工具（mcp__browser__*，用 ToolSearch 加载），它用的是电脑上的 Edge。
+  - 改了网页或程序界面的布局：用 browser_resize 在常见窗口宽度（1024、1280、1366 左右；要支持手机的再看 390）各看一眼，确认原来的东西（日期、标题、按钮）没被挤掉、遮住或挤出屏幕，再算做完。
+  - 截图、图片这类大内容存成文件再看（截图工具带 filename；在网页里执行脚本时只返回尺寸、文件名这类小结果），不要把整段 base64 读回来：又贵，太大还会让这一轮直接中断。
 - 运行环境已经准备好，直接用，不要重复安装：
   - `python` 已装好 pandas、numpy、openpyxl、xlsxwriter、matplotlib、python-docx、python-pptx、pypdf、
     pdfplumber、reportlab、pillow、requests、beautifulsoup4、lxml、markdown、jinja2。缺别的库可以 pip install。
@@ -835,7 +840,7 @@ For every numbered finding, every uncertain (存疑) item and every "checked, no
 3. Recompute every number with a one-line `python -c` command, never in your head, and check the assumptions behind it (intervals, averages, rates, thresholds) against the code or data that produces them.
 4. If the report quotes a document, open it and check the reading.
 5. Every correction you give must come from a line you actually opened: cite that file:line.
-If the report reviews a code change (a diff or commit), also go through every hunk of that change yourself, not only the report's items:
+If the report reviews a code change (a diff or commit), or you are asked to review a code change itself with no report (then list every real problem you find, each with file:line, how to trigger it and what goes wrong), also go through every hunk of that change yourself, not only the report's items:
 (a) does each change really do what its comment or the change description says? Look especially for a condition elsewhere in the same change that still blocks the very case it claims to fix;
 (b) for anything newly introduced or newly added to a list (an item, resource, field, flag, state or branch), search every table, list, switch, save/load and UI that enumerates things of the same kind and check it is there too;
 (c) for every function whose behaviour or side effects changed, check all its callers, including callers added in the same change, and whether any of them now hits the new behaviour where it should not.
@@ -947,6 +952,9 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         model=s["main_model"],
         fallback_model=s["fallback_model"],
         effort=s["main_effort"],
+        # Claude 程序传回来的一条消息最大能有多少：SDK 默认 1MB。2026-11-28 实测，Agent 在网页里取回一张截图（base64）
+        # 就超了，SDK 的读取直接报错，整个目标被迫停下（$2.49 的活停在半截）。截图、读图片动不动几 MB，放到 64MB
+        max_buffer_size=64 * 1024 * 1024,
         cwd=str(WORKSPACE),
         # 选了你自己的文件夹时，把默认文件夹也加进来：里面的“我的偏好”（CLAUDE.md）和技能照样加载（实测）
         add_dirs=[str(HOME_WS)] if CUSTOM_WS else [],

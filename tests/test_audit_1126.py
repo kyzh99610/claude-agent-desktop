@@ -239,5 +239,28 @@ class Project(unittest.TestCase):
         self.assertNotIn("Python 3.10 以上", readme)
 
 
+class CodeGoalsGetReviewed(unittest.TestCase):
+    def test_big_code_changes_are_reviewed_after_the_goal(self):
+        """2026-11-28 大功能练习：做完导航五个功能、自己在浏览器里也测过，独立审查十几分钟就找出两个高危 bug
+        （换世界后大事提示全哑、默认窗口下日期被挤没）。较大的代码改动验收后不再自己跳过核对，请核对员审一遍改动"""
+        self.assertIn("较大的代码改动", gui.VERIFY_PROMPT)
+        self.assertIn("换一个世界或文件、刷新、读旧档", gui.VERIFY_PROMPT)
+        self.assertIn("改了一两处代码", gui.VERIFY_PROMPT)                 # 小修小补照旧可以跳过
+        import common
+        self.assertIn("review a code change itself with no report", common.DEEP_CHECKER_PROMPT)
+
+
+class BigMessages(unittest.TestCase):
+    def test_big_tool_results_do_not_kill_the_run(self):
+        """2026-11-28 大功能练习：Agent 在网页里取回一张截图（base64，超过 1MB），SDK 默认的读取上限一超就报错，整个目标停下。
+        现在上限放到 64MB；万一还超，提示说人话、告诉你接着做就行"""
+        import common
+        opts = common.build_options(dict(gui.Runner().s, api_key="sk-ant-test"))
+        self.assertGreaterEqual(opts.max_buffer_size, 16 * 1024 * 1024)
+        msg = gui.explain_exception(Exception("Failed to decode JSON: JSON message exceeded maximum buffer size of 1048576 bytes..."))
+        self.assertNotIn("出错了：", msg)
+        self.assertIn("继续目标", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
