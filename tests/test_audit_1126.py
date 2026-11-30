@@ -239,6 +239,28 @@ class Project(unittest.TestCase):
         self.assertNotIn("Python 3.10 以上", readme)
 
 
+class SelfReview1130(unittest.TestCase):
+    """2026-11-30 让助手审自己旧版代码时，它找到、对照现在的代码核实还在的几条"""
+
+    def test_random_port_is_also_off_limits(self):
+        """18765 被占用、界面换了随机端口后，那个端口一样不许 Agent 访问（以前规则只认 18765）"""
+        import common
+        common.LIVE_PORTS.add(23456)
+        try:
+            self.assertEqual(common.command_policy("curl http://127.0.0.1:23456/api/settings")[0], "forbid")
+        finally:
+            common.LIVE_PORTS.discard(23456)
+
+    def test_deep_checker_tries_to_get_past_checks(self):
+        """说“某个检查挡得住”的结论，深度核对员要换几种写法真去试（这次最严重的漏洞就是被核成了“做得好”）"""
+        import common
+        self.assertIn("actually try to get past it", common.DEEP_CHECKER_PROMPT)
+
+    def test_reserved_device_names_in_uploads(self):
+        """上传的文件名是 CON、NUL.txt 这类 Windows 设备名时改个名，不然写不成文件"""
+        self.assertEqual([gui.safe_name(n) for n in ("CON", "nul.txt", "console.txt")], ["_CON", "_nul.txt", "console.txt"])
+
+
 class CodeGoalsGetReviewed(unittest.TestCase):
     def test_big_code_changes_are_reviewed_after_the_goal(self):
         """2026-11-28 大功能练习：做完导航五个功能、自己在浏览器里也测过，独立审查十几分钟就找出两个高危 bug

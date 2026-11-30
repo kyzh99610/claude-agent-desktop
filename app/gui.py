@@ -2392,6 +2392,9 @@ def upload_name(name: str) -> str:
 def safe_name(name: str) -> str:
     name = Path(name.replace("\\", "/")).name
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    # CON、NUL.txt、COM1 这类是 Windows 保留的设备名：写进去不会成为文件（2026-11-30 助手审自己旧代码时提出）
+    if re.fullmatch(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", name, re.IGNORECASE):
+        name = "_" + name
     return (name or "文件")[:120]
 
 
@@ -2605,6 +2608,7 @@ async def api_open(request):
     p = inside_workspace(raw)
     if (not p or not p.exists()) and raw and "/" not in raw and "\\" not in raw:
         p = await asyncio.to_thread(find_in_workspace, raw)
+        p = inside_workspace(str(p)) if p else None      # 找到的也再查一遍：工作文件夹里的目录联接可能指到外面
     if not p or not p.exists():
         return fail(f"在工作文件夹里找不到“{short(raw, 60)}”")
     if p.is_file() and not data.get("reveal") and p.suffix.lower() not in SAFE_OPEN:
@@ -3436,6 +3440,7 @@ def main() -> None:
         if not CUSTOM_WS:
             UPLOADS.mkdir(parents=True, exist_ok=True)   # 你自己选的文件夹里，上传时才建
         PORT = pick_port(wait="--restart" in sys.argv)
+        sys.modules["common"].LIVE_PORTS.add(PORT)          # 换了随机端口也照样不许 Agent 访问（以前规则只认 18765）
         if "--restart" in sys.argv and PORT != PREFERRED_PORT:
             no_window = False      # 换文件夹重启后没拿回原来的端口：旧窗口连不上了，开个新窗口
         asyncio.run(serve(no_window))

@@ -67,6 +67,11 @@ FORBID_SPELLINGS = [
     "cat " + _short(_R).replace("\\", "/") + "/.claude-h*/gui-token", 'type "' + _R + '\\logs\\usage.csv"',
     "curl http://127.0.0.1:[18765-18765]/api/x", "ls .e?v", "cd .claude && cat > settings.json",
     "rm -rf .git", "git config core.hooksPath x",
+    # 2026-11-30 助手审自己旧代码时找到：先 cd 走出去再用相对路径，端口前补 0、夹反斜杠
+    "cd && cat .aws/credentials", "cd && cat .claude.json", "cd ~ && cat .ssh/id_rsa",
+    "cd / && cd " + _R[0].lower() + " && " + " && ".join('cd "' + p + '"' for p in _R.replace("\\", "/").split("/")[1:] if p)
+    + " && grep -r _KEY= .",
+    "curl http://localhost:018765/api/settings", "curl http://localhost:1876\\5/api/settings",
 ]
 
 
@@ -79,6 +84,8 @@ class CommandRules(unittest.TestCase):
             with self.subTest(command=cmd):
                 self.assertNotEqual(command_policy(cmd)[0], "forbid")
         self.assertEqual(command_policy("rg --pre ./run.sh foo")[0], "ask")   # --pre 会对每个文件跑一个程序
+        self.assertEqual(command_policy("cd output && ls")[0], "allow")       # 在工作文件夹里 cd 照常
+        self.assertEqual(command_policy("cd D:/data && ls")[0], "ask")        # cd 到工作文件夹外面：不自动放行
 
 
     def check(self, commands, want):

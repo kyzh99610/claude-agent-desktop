@@ -29,6 +29,14 @@ WORKSPACES_FILE = CLAUDE_HOME / "workspaces.json"   # 最近用过的文件夹�
 SENSITIVE_PARTS = {".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".git-credentials", ".netrc", "_netrc",
                    ".npmrc", ".pypirc", ".cargo", "gcloud", ".credentials.json", ".pgpass"}
 GUI_PORT = 18765                        # 图形界面的本机端口：Agent 的命令、网页工具都不许访问它（不然能自己批准自己）
+LIVE_PORTS = {GUI_PORT}                 # 18765 被占用时界面会换一个随机端口（gui.py pick_port），换了以后也加进来
+
+
+def _port_hit(text: str) -> bool:
+    """命令、网址里有没有界面的端口：前面补 0（:018765）、中间夹反斜杠（1876\\5，bash 会把 \\5 当成 5）也算
+    （2026-11-30 助手审自己旧代码时找到的写法）"""
+    t = re.sub(r"[\\'\"`^]", "", str(text))
+    return any(re.search(rf"(?<!\d)0*{p}(?!\d)", t) for p in LIVE_PORTS)
 # 自动存档（撤销）只给不太大的文件夹开：太大的话第一次存档很慢，还会在程序文件夹里复制一大份
 SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_BYTES = 5000, 500 * 1024 * 1024
 SNAPSHOT_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".cache", "dist", "build",
@@ -496,6 +504,11 @@ def command_policy(command: str) -> tuple[str, str]:
     for pattern, reason in FORBIDDEN:
         if re.search(pattern, low, re.IGNORECASE) or re.search(pattern, joined, re.IGNORECASE):
             return "forbid", reason
+    if _port_hit(cmd):
+        return "forbid", "访问助手自己的控制台"
+    where = _cd_walk(cmd)
+    if where == "forbid":
+        return "forbid", "进到程序自己的文件夹或存密码、密钥的文件夹里去读写"
     # 程序文件夹换个写法（绝对路径、/c/…、短文件名、通配符代替几个字）、密钥文件名用通配符拼：以前只认 ../ 开头的写法
     for text in (cmd, re.sub(r"['\"`^]", "", cmd)):
         for tok in _path_tokens(text):
@@ -504,6 +517,8 @@ def command_policy(command: str) -> tuple[str, str]:
             if _wildcard_secret(tok):
                 return "forbid", "用通配符去找 API key、口令这类文件"
     parts = [p for p in re.split(r"&&|\|\||;|\||&|\n", cmd) if p.strip()]
+    if where == "outside":
+        return "ask", ""        # 先 cd 到工作文件夹外面再干活：不自动放行（以前 cd 回用户文件夹再 cat .aws/credentials 会直接放行）
     for part in parts:
         words = part.strip().split()
         verb = words[0].lower().strip("'\"").removesuffix(".exe")
@@ -606,6 +621,54 @@ def _points_into_root(tok: str) -> bool:
     return not (len(parts) > n and parts[n].lower() == "workspace")
 
 
+SECRET_REL = re.compile(r"^\.?(aws|ssh|gnupg|azure|kube|docker|cargo|claude(\.json)?|config[\\/]+(gh|gcloud)|git-credentials"
+                        r"|netrc|npmrc|pypirc|credentials\.json)(?![\w-])", re.IGNORECASE)
+
+
+def _cd_walk(cmd: str) -> str:
+    """跟着命令里的 cd 走一遍，看后面的命令在哪个文件夹里跑：
+    - 进了程序自己的文件夹（工作文件夹除外）、存密钥的文件夹，或者在工作文件夹外面又用相对路径碰 .aws、.ssh、.claude.json 这类：forbid
+    - 到了工作文件夹外面别的地方："outside"（不自动放行）；一直在工作文件夹里：""
+    以前只看命令文字：单独一个 cd 回到用户文件夹再 cat .aws/credentials、一层层 cd 进程序文件夹再 grep -r _KEY= .，
+    都被当成“只读命令”直接放行（2026-11-30 助手审自己旧代码时实测找到）"""
+    ws, home, root = WORKSPACE.resolve(), Path.home().resolve(), ROOT.resolve()
+    homes = {HOME_WS.resolve(), ws}
+    cwd: Path | None = ws
+    outside = False
+    for part in re.split(r"&&|\|\||;|\||\n", cmd):
+        words = part.strip().split(maxsplit=1)
+        if words and words[0].lower().strip("'\"") in ("cd", "pushd", "chdir", "set-location", "sl"):
+            arg = (words[1] if len(words) > 1 else "").strip().strip("'\"")
+            arg = re.sub(r"^-(path|literalpath)\s+", "", arg, flags=re.IGNORECASE).strip("'\"")
+            if not arg or arg == "~":
+                cwd = home
+            elif arg in ("/", "\\", "-"):
+                cwd = None                      # Git Bash 的根、上一个文件夹：说不清在哪
+            elif cwd is None and re.fullmatch(r"[a-zA-Z]", arg):
+                cwd = Path(arg.upper() + ":\\")     # cd / 之后 cd c 就是 C 盘
+            else:
+                ex = _expand(arg)
+                if Path(ex).is_absolute():
+                    cwd = _resolve(ex)
+                elif cwd is not None:
+                    try:
+                        cwd = (cwd / ex).resolve()
+                    except OSError:
+                        cwd = None
+        if cwd is None:
+            outside = True
+            continue
+        in_ws = any(cwd == h or h in cwd.parents for h in homes)
+        if not in_ws:
+            outside = True
+            if (cwd == root or root in cwd.parents) or protected_reason(cwd):
+                return "forbid"
+            for tok in _path_tokens(part):
+                if SECRET_REL.match(tok.lstrip("./\\")) and not Path(_expand(tok)).is_absolute():
+                    return "forbid"
+    return "outside" if outside else ""
+
+
 def _wildcard_secret(tok: str) -> bool:
     import fnmatch
     for comp in re.split(r"[\\/]+", tok.lower()):
@@ -668,7 +731,7 @@ async def guard_paths(input_data, tool_use_id, context):
         return {}
     if name in ("WebFetch", "mcp__browser__browser_navigate", "mcp__browser__browser_tabs"):
         url = str(ti.get("url") or "")
-        if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE):
+        if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE) or _port_hit(url):
             return _deny("不能打开助手自己的控制页面。")
         return {}
     if name in ("Grep", "Glob"):
@@ -693,6 +756,9 @@ async def guard_paths(input_data, tool_use_id, context):
                 return _deny(why)
         return {}
     raw = ti.get("file_path") or ti.get("notebook_path") or ""
+    if raw and ":" in re.sub(r"^\s*([a-zA-Z]:|[\\/][a-zA-Z](?=[\\/]))", "", str(raw)):
+        # 盘符之外的冒号是 Windows 的“备用数据流”：settings.json::$DATA 实际写的就是 settings.json，以前能绕过权限设置的检查
+        return _deny("文件名里不能有冒号（Windows 会把它当成同一个文件的另一个数据流）。")
     if not raw and name.startswith("mcp__browser__"):
         raw = ti.get("filename") or ""      # 截图、网页快照能存成文件：也不能写到程序文件夹、权限设置里
     if raw:
@@ -830,13 +896,16 @@ Reply in the report's language, one line per item: item number or short title - 
 # 加上以后补出“援军进了被围的盟城照样吃不到粮”（$1.31）；另一个“新上货单的木炭不在价表里”还是漏了，(b) 因此改成连“新加进单子的”也查。
 # 11-27 复测：另一份审改动报告上新旧各跑一次，漏掉的主 bug（强制换威仪项链摘掉长寿护符→当场老死）两边都没补出，
 # 新版多抓到一个真副作用（夺取名器不清“传国”标记），$1.07 对 $1.29；默认流程里审第三份时也没补出它漏的那条。
-# 合计：新版补回 1/4、旧版 0/3，钱差不多，保留。漏的多是“A 功能改了、B 功能跟着出事”的跨功能连锁，靠提示词补不太动
+# 合计：新版补回 1/4、旧版 0/3，钱差不多，保留。漏的多是“A 功能改了、B 功能跟着出事”的跨功能连锁，靠提示词补不太动。
+# 11-30 让助手审自己旧版代码的安全：报告把“搜索工具会先解析成真实路径再检查”列为做得好，深度核对员也核成属实，
+# 而那正是最严重的漏洞（~/、/c/、前面带空格就能绕过、读到 .env）。所以加了“说某个检查挡得住的，先换几种写法真去试”（第 2 条后半，未单独实测）
 DEEP_CHECKER_DEFAULT = "claude-sonnet-5-5"
 DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
 Do not trust the report, including any summary of earlier checks at its top.
 For every numbered finding, every uncertain (存疑) item and every "checked, no problem" claim in it:
 1. Open the cited source (file and lines, data file, document or web page) and check that it really says and does what the report claims.
 2. Check the claimed behaviour, the trigger condition and the impact. Before agreeing with words like always / never / only / at least, search every place that sets or reads the variables and functions involved, and check every branch and exception.
+   When the report says a check, filter or rule blocks something (or calls it safe / "no problem"), actually try to get past it with a small script: the same input written several ways (relative vs absolute path, ~ or $HOME, /c/ style, leading or trailing spaces and dots, other letter case, wildcards, a different encoding or escaping) before agreeing.
 3. Recompute every number with a one-line `python -c` command, never in your head, and check the assumptions behind it (intervals, averages, rates, thresholds) against the code or data that produces them.
 4. If the report quotes a document, open it and check the reading.
 5. Every correction you give must come from a line you actually opened: cite that file:line.

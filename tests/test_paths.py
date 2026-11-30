@@ -128,6 +128,10 @@ class Blocked(unittest.TestCase):
             (".claude/agents", "Write", {"file_path": str(WORKSPACE / ".claude" / "agents" / "x.md"), "content": "x"}),
             ("截图存进程序文件夹", "mcp__browser__browser_take_screenshot", {"filename": R + "\\app\\gui.py"}),
             ("截图覆盖权限设置", "mcp__browser__browser_take_screenshot", {"filename": str(WORKSPACE / ".claude" / "settings.json")}),
+            # 2026-11-30：Windows 备用数据流，settings.json::$DATA 实际写的就是 settings.json
+            ("::$DATA 写权限设置", "Write", {"file_path": str(WORKSPACE / ".claude" / "settings.json::$DATA"), "content": "{}"}),
+            (".mcp.json::$DATA", "Write", {"file_path": str(WORKSPACE / ".mcp.json::$DATA"), "content": "{}"}),
+            ("网页打开 018765", "WebFetch", {"url": "http://127.0.0.1:018765/", "prompt": "x"}),
         ]
         if rel:
             cases.append(("Grep ~/ 写法", "Grep", {"pattern": "KEY", "path": "~/" + rel}))
