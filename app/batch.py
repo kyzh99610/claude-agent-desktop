@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ledger  # noqa: E402
-from common import (ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
+from common import (PRICES, ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
                     load_settings, require_api_key)
 
 import anthropic  # noqa: E402
@@ -76,12 +76,16 @@ def system_blocks(instructions: str) -> list:
     ]
 
 
-def batch_price(model: str, usage) -> float | None:
+def price_for(model: str, prompt_tokens: int = 0):
+    """价格表里没有的模型（新出的、在 .env 里手填的）按最贵的那个算：宁可多记，不能不记。
+    以前价格是空的，提交前估价 $0（上限拦不住），取回时每份也按 $0 记，这一批完全不进账本（2026-12-01 助手审自己旧代码时提出）"""
+    return model_price(model, prompt_tokens) or max(PRICES.values(), key=lambda v: v[1])
+
+
+def batch_price(model: str, usage) -> float:
     # 按这条请求的输入长度取价格：Haiku 一次输入超过 10 万 token 整条按高一档算（以前一律按低档，估少了）
     prompt = usage.input_tokens + (usage.cache_read_input_tokens or 0) + (usage.cache_creation_input_tokens or 0)
-    p = model_price(model, prompt)
-    if not p:
-        return None
+    p = price_for(model, prompt)
     inp, out, cache_read = p
     cache_write = inp * 1.25
     cost = (usage.input_tokens * inp + usage.output_tokens * out
@@ -131,7 +135,9 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
     if len(jobs) > 50:
         in_tokens = in_tokens * len(jobs) // 50
     avg_in = in_tokens // max(1, len(jobs))
-    price = model_price(model, avg_in)     # 按平均每份的长度取价格档
+    if not model_price(model):
+        print(f"价格表里没有 {model}，花费按最贵的模型估算和记账（实际以 Console 账单为准）。")
+    price = price_for(model, avg_in)     # 按平均每份的长度取价格档
     est = 0.0
     if price:
         # 输出也估进去：每份按输入长度估、至少 1000、至多 4000 token（输出价是输入的 5 倍，以前只估输入，预估常常只有实际的一两成）
@@ -225,6 +231,15 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         else:
             problems.append(f"{name}：{r.result.type}")
 
+    # 同一批次在两个窗口里一起等结果（第一个窗口还开着，又双击了一次 batch.bat）：只让先拿到记录的那个记账。
+    # 改名是原子的，另一个窗口再改就找不到文件了。以前两边都走到这里，这笔钱记两次（2026-12-01 助手审自己旧代码时提出）
+    claimed = STATE_FILE.with_name("state-collecting.json")
+    try:
+        STATE_FILE.replace(claimed)
+    except FileNotFoundError:
+        print()
+        print(f"结果在 {OUTPUT}。这一批已经由另一个 batch.bat 窗口取回并记过账了。")
+        return
     # 提交时已经按估价记过一笔：这里补上差额（实际比估价少就记负数），合起来就是实际花费
     diff = total_cost - float(state.get("est") or 0)
     if diff >= 0:
@@ -232,7 +247,7 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
     else:   # 估多了：用量照记，多记的钱单独记一行往回减（用量页把它当校准一类，不画成负的柱子）
         ledger.record("batch", batch_id, 0.0, usage_sum, model)
         ledger.record("adjust", batch_id, diff, {}, "批量处理估价多记")
-    STATE_FILE.unlink(missing_ok=True)
+    claimed.unlink(missing_ok=True)
     print(f"\n完成：成功 {ok} 个，结果在 {OUTPUT}")
     print(f"本批花费约 ${total_cost:.4f}（五折后）。{ledger.cycle_summary()}")
     if problems:

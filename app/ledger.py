@@ -31,7 +31,8 @@ def _cycle_day() -> int:
 
 def monthly_credit() -> float:
     try:
-        return float(os.environ.get("MONTHLY_CREDIT_USD", "200"))
+        v = float(os.environ.get("MONTHLY_CREDIT_USD", "200"))
+        return v if 0 < v < float("inf") else 200.0      # 手改成 inf、nan、负数：按默认
     except ValueError:
         return 200.0
 
@@ -62,17 +63,33 @@ def _write_rows(path, rows: list[dict]) -> None:
 
 
 def _read(path) -> list[dict]:
-    """读一份账本；没有或者读不了就当空的。"""
+    """读一份账本；没有或者读不了就当空的。
+    utf-8-sig：在 Excel 里把账本另存为“CSV UTF-8”，开头会多一个看不见的 BOM 字符，第一列的列名跟着变样；
+    以前每一行都读不出时间，整本账算成 $0，每月、每日上限全部失效（2026-12-01 助手审自己旧代码时提出，实测）。
+    errors="replace"：存成别的编码时中文那几列会乱，时间和金额都是英文数字，照样读得出，不会整个出错"""
     try:
-        with path.open(newline="", encoding="utf-8") as f:
+        with path.open(newline="", encoding="utf-8-sig", errors="replace") as f:
             return list(csv.DictReader(f))
     except OSError:
         return []
 
 
+def _row_key(row: dict) -> tuple:
+    return tuple(row.get(k) for k in FIELDS)
+
+
 def _all_raw() -> list[dict]:
-    """账本的全部记录：usage.csv 加上它被锁住期间暂记的那些。"""
-    return _read(USAGE_CSV) + _read(PENDING_CSV)
+    """账本的全部记录：usage.csv 加上它被锁住期间暂记的那些。
+    一模一样的行只算一次：暂存的记录并回 usage.csv 以后，暂存文件删不掉也清不掉（它自己也被 Excel 开着），
+    或者两个程序同时把它并回去，以前之后每记一笔都会把暂存的再算一遍（实测 $6 记成 $11、再记一笔成 $17）。
+    每一行都有精确到秒的时间、对话编号、精确到百万分之一美元的金额，真正不同的两笔不会一模一样"""
+    seen, out = set(), []
+    for row in _read(USAGE_CSV) + _read(PENDING_CSV):
+        key = _row_key(row)
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    return out
 
 
 def _append(tool: str, session_id: str, cost: float, usage: dict, models: str) -> None:
@@ -89,17 +106,24 @@ def _append(tool: str, session_id: str, cost: float, usage: dict, models: str) -
     }
     # usage.csv 正被 Excel 之类的程序打开（Windows 上写不进去）时，先记到暂存文件，能写了再并回去。
     # 以前直接出错：这一笔没记上，花费上限少算，界面还可能一直卡在“正在干活”
-    pending = _read(PENDING_CSV) if PENDING_CSV.exists() else []
+    had_pending = PENDING_CSV.exists()
+    pending = _read(PENDING_CSV) if had_pending else []
+    if pending:      # 上次并回去以后暂存文件没删掉：已经在 usage.csv 里的不再并一次
+        have = {_row_key(r) for r in _read(USAGE_CSV)}
+        pending = [r for r in pending if _row_key(r) not in have]
     try:
         _write_rows(USAGE_CSV, pending + [row])
     except OSError:
         _write_rows(PENDING_CSV, [row])
         return
-    if pending:
+    if had_pending:
         try:
             PENDING_CSV.unlink()
         except OSError:
-            PENDING_CSV.write_text(",".join(FIELDS) + "\n", encoding="utf-8")   # 删不掉就清空，免得下次重复并入
+            try:
+                PENDING_CSV.write_text(",".join(FIELDS) + "\n", encoding="utf-8")   # 删不掉就清空，免得下次重复并入
+            except OSError:
+                pass   # 也清不掉（它自己也被别的程序开着）：留着，读的时候一模一样的行只算一次。以前这里出错，这一轮收尾跟着出错
 
 
 def restored_cost(session_id: str | None, projects=None) -> tuple[float, dict] | None:
@@ -394,6 +418,15 @@ def record_models(tool: str, session_id: str, deltas: dict, fallback_cost: float
         record(tool, session_id, fallback_cost, {}, "")
 
 
+def _tok(v) -> int:
+    """token 数读不出来（手改过账本，写成“1,234”之类）按 0 算：这一行的钱照样算上。
+    以前整行被丢掉，用量页的“已用”就比左下角少（两边对同一行的处理不一样）"""
+    try:
+        return int(float(str(v or 0).replace(",", "")))
+    except (ValueError, OverflowError):      # “inf” 转整数是 OverflowError
+        return 0
+
+
 def _rows() -> list[dict]:
     rows = []
     for r in _all_raw():
@@ -403,10 +436,10 @@ def _rows() -> list[dict]:
                 "tool": r.get("tool") or "",
                 "session_id": r.get("session_id") or "",
                 "cost": float(r.get("cost_usd") or 0),
-                "input": int(r.get("input") or 0),
-                "output": int(r.get("output") or 0),
-                "cache_read": int(r.get("cache_read") or 0),
-                "cache_write": int(r.get("cache_write") or 0),
+                "input": _tok(r.get("input")),
+                "output": _tok(r.get("output")),
+                "cache_read": _tok(r.get("cache_read")),
+                "cache_write": _tok(r.get("cache_write")),
                 "model": (r.get("models") or "").split(",")[0].strip() or "其他",
             })
         except (KeyError, ValueError, TypeError):
@@ -459,6 +492,7 @@ def usage_report(days, titles: dict | None = None) -> dict:
         day[r["model"]] = day.get(r["model"], 0.0) + r["cost"]
 
     first = start_date or min((r["time"].date() for r in rows), default=today)
+    chart_clipped = first < today - dt.timedelta(days=89)     # 图最多画 90 天：更早的算进合计、不在图上，页面上要说一声
     first = max(first, today - dt.timedelta(days=89))
     days_list = []
     d = first
@@ -509,6 +543,7 @@ def usage_report(days, titles: dict | None = None) -> dict:
         "adjust": round(adjust, 4),
         "tools": [{"tool": t, **u} for t, u in sorted(by_tool.items(), key=lambda kv: -kv[1]["cost"])],
         "daily": days_list,
+        "chart_clipped": chart_clipped,
         "prices": prices,
         "recent": recent,
         "cycle": {"start": cs.isoformat(), "next": nxt.isoformat(), "spent": spent, "credit": credit,

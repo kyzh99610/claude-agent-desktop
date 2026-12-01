@@ -261,6 +261,109 @@ class SelfReview1130(unittest.TestCase):
         self.assertEqual([gui.safe_name(n) for n in ("CON", "nul.txt", "console.txt")], ["_CON", "_nul.txt", "console.txt"])
 
 
+class SelfReview1201(tm.WithTempLedger):
+    """2026-12-01 让助手审自己旧版的花钱和记账时，它（和核对它的）找到、对照现在的代码核实还在的几条"""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(ledger, "PENDING_CSV", self.tmp / "usage-pending.csv")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_excel_bom_does_not_zero_the_ledger(self):
+        """在 Excel 里把账本另存为“CSV UTF-8”，开头多一个 BOM：以前整本账读成 $0，每月、每日上限全部失效"""
+        self.spend_this_month(50)
+        self.csv.write_bytes(b"\xef\xbb\xbf" + self.csv.read_bytes())
+        self.assertAlmostEqual(ledger.spent_this_cycle(), 50)
+        self.spend_this_month(1)                     # 之后接着记的也算得上
+        self.assertAlmostEqual(ledger.spent_this_cycle(), 51)
+        self.assertAlmostEqual(ledger.usage_report("cycle")["cycle"]["spent"], 51)
+
+    def test_stuck_pending_file_is_not_counted_again(self):
+        """暂存账本并回去以后删不掉、也清不掉（它自己也被 Excel 开着）：以前每记一笔就把它再算一遍（$6 记成 $11、$17），还报错"""
+        ledger._write_rows(ledger.PENDING_CSV, [{
+            "time": dt.datetime.now().isoformat(timespec="seconds"), "tool": "gui", "session_id": "p",
+            "cost_usd": "5.000000", "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "models": "m"}])
+        from pathlib import Path
+        real_unlink, real_write = Path.unlink, Path.write_text
+
+        def locked(real):
+            def f(path, *a, **k):
+                if path == ledger.PENDING_CSV:
+                    raise PermissionError("locked")
+                return real(path, *a, **k)
+            return f
+        with mock.patch.object(Path, "unlink", locked(real_unlink)), \
+                mock.patch.object(Path, "write_text", locked(real_write)):
+            ledger.record("gui", "s", 1.0, {}, "m")
+            ledger.record("gui", "s", 2.0, {}, "m")
+        self.assertAlmostEqual(ledger.spent_this_cycle(), 8.0)
+        self.assertAlmostEqual(ledger.usage_report("cycle")["cycle"]["spent"], 8.0)
+
+    def test_hand_edited_token_column_still_counts(self):
+        """账本里 token 数被手改成“1,234”：用量页以前整行丢掉，和左下角的“已用”对不上"""
+        self.spend_this_month(1)
+        text = self.csv.read_text(encoding="utf-8").splitlines()
+        self.csv.write_text(text[0] + "\n" + text[1] + "\n" + text[1].replace(",0,0,0,0,", ',"1,234",0,0,0,') + "\n",
+                            encoding="utf-8")
+        self.assertAlmostEqual(ledger.spent_this_cycle(), 2.0)
+        self.assertAlmostEqual(ledger.usage_report("cycle")["cycle"]["spent"], 2.0)
+
+    def test_infinite_cap_in_env_falls_back(self):
+        """.env 里每月上限写成 inf、1e999：以前照收，等于不设上限"""
+        import common
+        for raw in ("inf", "Infinity", "1e999", "nan"):
+            self.assertEqual(common._num(raw, 200.0), 200.0, raw)
+        with mock.patch.dict(gui.os.environ, {"MONTHLY_CREDIT_USD": "inf"}):
+            self.assertEqual(ledger.monthly_credit(), 200.0)
+        # 深度核对员当时看了这几行、核成“没问题”，没去试 inf：“真去试着绕过”的要求补上数字和账本文件的写法
+        self.assertIn("inf, nan, 1e999", common.DEEP_CHECKER_PROMPT)
+
+    async def test_calibrating_at_zero_left_keeps_spend_over_credit(self):
+        """网页剩 $0 时校准：本机记的比额度多就不往回扣（以前一律拉回到额度，超出额度的花费从账上消失）"""
+        import json
+        req = mock.Mock()
+        self.r.emit_meta = mock.AsyncMock()
+        with mock.patch.object(gui, "RUNNER", self.r), mock.patch.dict(gui.os.environ, {"MONTHLY_CREDIT_USD": "200"}):
+            self.spend_this_month(250)
+            req.json = mock.AsyncMock(return_value={"remaining": 0})
+            data = json.loads((await gui.api_calibrate(req)).text)
+            self.assertTrue(data["ok"] and data["note"])
+            self.assertAlmostEqual(ledger.spent_this_cycle(), 250)
+            req.json = mock.AsyncMock(return_value={"remaining": 50})        # 平常照旧：按网页拉到 $150
+            data = json.loads((await gui.api_calibrate(req)).text)
+            self.assertAlmostEqual(ledger.spent_this_cycle(), 150)
+            self.assertEqual(data["note"], "")
+
+    def test_batch_collected_in_two_windows_is_recorded_once(self):
+        """同一批次在两个 batch.bat 窗口里一起等结果：只有先拿到记录的那个记账（以前两边都记，钱算两次）"""
+        import json
+        import batch
+        out, state = self.tmp / "out", self.tmp / "state.json"
+        state.write_text(json.dumps({"batch_id": "b1", "model": "claude-haiku-5-5", "files": {"file-00000": "a.txt"},
+                                     "est": 0.0002, "created": "2026-12-01T09:00:00"}), encoding="utf-8")
+        usage = SimpleNamespace(input_tokens=10_000, output_tokens=2000, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        result = SimpleNamespace(custom_id="file-00000", result=SimpleNamespace(type="succeeded", message=SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="ok")], stop_reason="end_turn", usage=usage)))
+        calls = []
+
+        def results(batch_id):
+            calls.append(batch_id)
+            if len(calls) == 1:                       # 第一个窗口取结果的时候，第二个窗口整个跑完
+                batch.wait_and_collect(client)
+            return [result]
+        client = SimpleNamespace(messages=SimpleNamespace(batches=SimpleNamespace(
+            retrieve=lambda bid: SimpleNamespace(processing_status="ended",
+                                                 request_counts=SimpleNamespace(processing=0, succeeded=1, errored=0)),
+            results=results)))
+        with mock.patch.object(batch, "STATE_FILE", state), mock.patch.object(batch, "OUTPUT", out), \
+                mock.patch("builtins.print"):
+            batch.wait_and_collect(client)
+        self.assertEqual(len(calls), 2)
+        self.assertAlmostEqual(ledger.spent_this_cycle(), batch.batch_price("claude-haiku-5-5", usage) - 0.0002)
+        self.assertFalse(state.exists() or state.with_name("state-collecting.json").exists())
+
+
 class CodeGoalsGetReviewed(unittest.TestCase):
     def test_big_code_changes_are_reviewed_after_the_goal(self):
         """2026-11-28 大功能练习：做完导航五个功能、自己在浏览器里也测过，独立审查十几分钟就找出两个高危 bug

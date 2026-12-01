@@ -2755,10 +2755,19 @@ async def api_calibrate(request):
         return fail("请填网页上显示的剩余额度（数字，比如 179.19）")
     if not 0 <= remaining <= credit:
         return fail(f"剩余额度应该在 $0 到每月额度 ${credit:g} 之间")
-    diff = await asyncio.to_thread(ledger.calibrate, round(credit - remaining, 6))
+    spent, note = round(credit - remaining, 6), ""
+    if remaining <= 0:
+        # 网页剩 $0：额度用完了，每月上限比额度高时还会接着另外扣钱，网页上这个数只能说明“至少花了额度那么多”。
+        # 本机记的更多就不往回扣：以前一律拉回到额度，超出额度的花费从账上消失，每月上限跟着放松
+        # （2026-12-01 助手审自己旧代码时提出：实际花 $250、额度 $200、上限 $300，校准后以为还能花 $100）
+        here = await asyncio.to_thread(ledger.spent_this_cycle)
+        if here > spent:
+            spent = round(here, 6)
+            note = "网页剩 $0 只能说明额度用完了，本机记的比额度多，没往回扣；超出额度另外扣了多少，以 Console 的 Cost 页为准"
+    diff = await asyncio.to_thread(ledger.calibrate, spent)
     _cycle_cache["v"] = None
     await RUNNER.emit_meta()
-    return ok(diff=round(diff, 4), spent=round(credit - remaining, 4))
+    return ok(diff=round(diff, 4), spent=round(spent, 4), note=note)
 
 
 async def api_usage(request):

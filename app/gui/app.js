@@ -1381,7 +1381,7 @@
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
             <h4>额度</h4>
             <div class="more-row"><span>每月额度</span><span class="unit">$</span><input id="more-monthly_credit" class="input" type="number" min="1" max="10000" step="10" value="${s.more.monthly_credit}" style="max-width:110px"></div>
-            <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="31" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”（月份没那么多天时按月末算）</span></div>
+            <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="31" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”（月份没那么多天时按月末算）。改了以后本周期从新的日子算起，已用和每月上限都按新周期重算，别填错</span></div>
             <h4>API key</h4>
             <div class="more-row"><span>工作区 ID</span><input id="more-workspace_id" class="input" placeholder="一般留空" value="${esc(s.more.workspace_id || '')}" style="max-width:220px"><span class="card-tip">只有 key 创建时 Scope 选了 Organization、报“没有绑定工作区”时才填（wrkspc_ 开头，在 Console 的 Workspaces 页能看到）</span></div>
           </details>
@@ -1591,7 +1591,9 @@
     try { u = (await api(`/api/usage?range=${usageRange}`)).usage; } catch (e) { body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; return; }
     const t = u.totals, c = u.cycle;
     const pct = c.credit ? Math.min(100, (c.spent / c.credit) * 100) : 0;
-    const daysLeft = Math.max(0, Math.round((new Date(c.next + 'T00:00:00') - new Date()) / 86400000));
+    // 按日历天数：以前拿“现在”算再四舍五入，到账前一天中午以后就显示“0 天后到账”（其实是明天）
+    const today0 = new Date(); today0.setHours(0, 0, 0, 0);
+    const daysLeft = Math.max(0, Math.round((new Date(c.next + 'T00:00:00') - today0) / 86400000));
     const tokensAll = t.input + t.output + t.cache_read + t.cache_write;
     body.innerHTML = `${plainSummary(u, daysLeft)}
       <div class="tiles">
@@ -1607,7 +1609,7 @@
         <div class="tile"><div class="t-label">缓存命中率${helpIcon('hit')}</div><div class="t-num">${t.hit === null ? '—' : Math.round(t.hit * 100) + '%'}</div>
           <div class="t-sub">缓存帮你省了约 ${fmtMoney(t.saved_by_cache)}</div></div>
       </div>
-      <div class="u-card viz"><h2>每天花费</h2><p class="u-sub">按模型分颜色堆叠。把鼠标放到柱子上看明细。按这个速度，本周期预计花 ${fmtMoney(c.projected)}${helpIcon('projected')}。</p>
+      <div class="u-card viz"><h2>每天花费</h2><p class="u-sub">按模型分颜色堆叠。把鼠标放到柱子上看明细。${u.chart_clipped ? '图上只画最近 90 天，更早的算在上面的合计里。' : ''}按这个速度，本周期预计花 ${fmtMoney(c.projected)}${helpIcon('projected')}。</p>
         <div class="legend">${legendHtml(u)}</div><div class="chart" id="daily-chart"></div></div>
       <div class="u-card viz"><h2>按模型</h2><p class="u-sub">主 agent 用 Opus 动脑子，读文件交给 Haiku，查资料和干活交给 Sonnet。“实际均价”是总花费 ÷ 总 token，缓存命中越高越便宜。</p>
         <div class="table-scroll">${modelTable(u)}</div></div>
@@ -1626,7 +1628,7 @@
       if (v === null || !v.trim()) return;
       try {
         const r = await post('/api/calibrate', { remaining: Number(v.replace(/[$,\s]/g, '')) });
-        toast(Math.abs(r.diff) < 0.005 ? '和网页一致，不用校准' : `已校准：本周期实际已用 ${fmtMoney(r.spent)}（补记 ${r.diff > 0 ? '+' : ''}${fmtMoney(r.diff)}）`, 'ok', 5000);
+        toast(r.note || (Math.abs(r.diff) < 0.005 ? '和网页一致，不用校准' : `已校准：本周期实际已用 ${fmtMoney(r.spent)}（补记 ${r.diff > 0 ? '+' : ''}${fmtMoney(r.diff)}）`), 'ok', r.note ? 8000 : 5000);
         loadUsage();
       } catch (e) { toast(e.message, 'error', 5000); }
     };

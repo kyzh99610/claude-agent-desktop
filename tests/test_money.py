@@ -991,7 +991,8 @@ class BatchPrice(unittest.TestCase):
         self.assertAlmostEqual(batch.batch_price("claude-haiku-5-5", u), (120_000 * 0.50 + 1000 * 2.50) / 1e6 * 0.5)
         u.input_tokens = 5000
         self.assertAlmostEqual(batch.batch_price("claude-haiku-5-5", u), (5000 * 0.10 + 1000 * 0.50) / 1e6 * 0.5)
-        self.assertIsNone(batch.batch_price("gpt-x", u))
+        # 价格表里没有的模型按最贵的算（以前是 None，这一批按 $0 记，完全不进账本）
+        self.assertAlmostEqual(batch.batch_price("gpt-x", u), (5000 * 8.00 + 1000 * 40.00) / 1e6 * 0.5)
 
 
 class ResumedCost(unittest.IsolatedAsyncioTestCase):

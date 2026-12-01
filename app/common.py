@@ -259,7 +259,8 @@ def _num(raw: str | None, default: float) -> float:
     mult = 1000 if text.endswith("k") else 1
     try:
         val = float(text.rstrip("k")) * mult
-        return val if val > 0 else default
+        # 写成 inf、1e999 是“无穷大”：以前照收，每月上限就等于没有（2026-12-01 助手审自己旧代码时核对员发现）
+        return val if 0 < val < float("inf") else default
     except ValueError:
         return default
 
@@ -906,6 +907,7 @@ For every numbered finding, every uncertain (存疑) item and every "checked, no
 1. Open the cited source (file and lines, data file, document or web page) and check that it really says and does what the report claims.
 2. Check the claimed behaviour, the trigger condition and the impact. Before agreeing with words like always / never / only / at least, search every place that sets or reads the variables and functions involved, and check every branch and exception.
    When the report says a check, filter or rule blocks something (or calls it safe / "no problem"), actually try to get past it with a small script: the same input written several ways (relative vs absolute path, ~ or $HOME, /c/ style, leading or trailing spaces and dots, other letter case, wildcards, a different encoding or escaping) before agreeing.
+   Numbers and settings too: try 0, negative, empty, inf, nan, 1e999, "1,234"; files edited elsewhere (saved by Excel with a BOM or another encoding, locked by another program). When it calls an allowed range or limit fine, ask whether a real user's value can fall outside it.
 3. Recompute every number with a one-line `python -c` command, never in your head, and check the assumptions behind it (intervals, averages, rates, thresholds) against the code or data that produces them.
 4. If the report quotes a document, open it and check the reading.
 5. Every correction you give must come from a line you actually opened: cite that file:line.
