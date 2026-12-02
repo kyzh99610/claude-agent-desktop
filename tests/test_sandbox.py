@@ -124,6 +124,32 @@ class Labels(unittest.TestCase):
         sandbox.write_protected(srv, json.dumps({"token": "TOKEN-FAKE"}))
         self.assertIn("Permission", self.low(f"print(open(r'{srv}').read())"))
 
+    def test_other_secret_stores_on_the_computer(self):
+        """~/.claude（Claude Code 的登录信息、文件备份）、~/.claude.json、~/.ssh：沙盒里的程序也读不到，以后新建的文件也带上；
+        不存在的跳过；某一处标不上只记一笔，沙盒照常开"""
+        fake_claude, fake_json = self.tmp / "u" / ".claude", self.tmp / "u" / ".claude.json"
+        (fake_claude / "file-history").mkdir(parents=True)
+        (fake_claude / "file-history" / "backup@v1").write_text("ANTHROPIC_API_KEY=" + FAKE, encoding="utf-8")
+        fake_json.write_text('{"oauthAccount": {}}', encoding="utf-8")
+        missing = self.tmp / "u" / ".ssh"
+        self.assertEqual(sandbox.protect_user_secrets([fake_claude, fake_json, missing], log=lambda m: None), [])
+        (fake_claude / ".credentials.json").write_text('{"token": "FAKE"}', encoding="utf-8")     # 标完以后新建的
+        for p in (fake_claude / "file-history" / "backup@v1", fake_json, fake_claude / ".credentials.json"):
+            with self.subTest(path=p.name):
+                self.assertIn("Permission", self.low(f"print(open(r'{p}').read())"))
+        real = sandbox.set_label
+
+        def flaky(path, sddl):
+            if Path(path) == fake_json:
+                raise OSError(5, "locked")
+            return real(path, sddl)
+        with mock.patch.object(sandbox, "set_label", flaky), \
+                mock.patch.object(sandbox, "agent_cli", lambda home: home / "agent-bin" / "claude.exe"):
+            st = sandbox.prepare(root=self.tmp, home=self.home, workspaces=[self.ws], secrets=[self.env],
+                                 user_secrets=[fake_claude, fake_json], log=lambda m: None)
+        self.assertTrue(st["ok"])
+        self.assertEqual(len(st["warnings"]), 1)
+
     def test_low_process_cannot_read_another_programs_memory(self):
         """同一个账号的普通程序能读出别的程序内存里的 key（实测）；低级别的程序打不开普通级别的进程"""
         holder = subprocess.Popen([sys.executable, "-c", f"import time; s = {FAKE!r}; time.sleep(60)"])

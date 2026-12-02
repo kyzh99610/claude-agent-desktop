@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEEP_CHECKER_DEFAULT, api_error_help, cache_write_mult, model_price  # noqa: E402
+from common import DEEP_CHECKER_DEFAULT, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask,
@@ -322,8 +322,10 @@ def sandbox_status(s: dict) -> str:
     if SANDBOX_TASK is not None and not SANDBOX_TASK.done():
         return "正在准备（第一次要给工作文件夹设置权限）"
     if sandbox.STATE.get("ok") and keyproxy.ACTIVE is not None:
-        return ("已开启：Agent 的命令在低级别沙盒里跑，读不到 .env 和界面口令；Claude 程序不拿真 key。"
-                "沙盒里没有浏览器工具（Edge 在沙盒里起不来），要操作网页时临时关掉沙盒")
+        warn = sandbox.STATE.get("warnings") or []
+        return ("已开启：Agent 的命令在低级别沙盒里跑，读不到 .env、界面口令和 ~/.claude、~/.ssh、~/.aws；Claude 程序不拿真 key。"
+                "沙盒里没有浏览器工具（Edge 在沙盒里起不来），要操作网页时临时关掉沙盒"
+                + (f"。有 {len(warn)} 处没标上：{'；'.join(warn)[:200]}" if warn else ""))
     return sandbox.STATE.get("problem") or "没准备好"
 
 
@@ -331,7 +333,8 @@ def prepare_sandbox() -> dict:
     """打好安全沙盒要的标记（sandbox.prepare）：存密钥的文件不让沙盒读，工作文件夹和 Claude 程序的配置文件夹让它写。"""
     return sandbox.prepare(root=ROOT, home=CLAUDE_HOME,
                            workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
-                           secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", SERVER_FILE], log=log)
+                           secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", SERVER_FILE],
+                           user_secrets=SANDBOX_USER_SECRETS, log=log)
 PORT = 0
 STARTED = str(int(time.time()))
 

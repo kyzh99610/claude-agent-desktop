@@ -1126,6 +1126,10 @@ SANDBOX_NOTE = ("\n- 你在 Windows 安全沙盒里运行：命令用 PowerShell
                 "确实要点按钮、填表、给网页截图时，告诉用户可以在 设置 → 更多设置 里临时关掉安全沙盒。")
 
 
+# 你电脑上别的存密钥的地方：安全沙盒里的程序也不准读（用户 2026-12-02 同意）。~/.claude 里有 Claude Code 的登录信息
+SANDBOX_USER_SECRETS = [Path.home() / ".ssh", Path.home() / ".aws", USER_CLAUDE, Path.home() / ".claude.json"]
+
+
 def sandbox_cli() -> str:
     import sandbox
     return sandbox.STATE["cli"]

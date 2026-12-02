@@ -137,10 +137,30 @@ def agent_cli(home: Path) -> Path:
     return dst
 
 
-def prepare(*, root: Path, home: Path, workspaces: list[Path], secrets: list[Path], log=print) -> dict:
+def protect_user_secrets(paths: list[Path], log=print) -> list[str]:
+    """你电脑上别的存密钥的地方（~/.ssh、~/.aws、~/.claude……，用户 2026-12-02 同意加的）：沙盒不准读写。
+    文件夹连里面的文件一起标，以后新建的也自动带上；不存在的跳过（以后出现了，下次启动时再标）。
+    这些在程序文件夹外面，标不上（比如个别文件被别的程序锁着）只记一笔，不影响沙盒本身。返回标不上的。"""
+    failed = []
+    for p in paths:
+        try:
+            if p.is_dir():
+                set_label(p, PROTECT_TREE)
+            elif p.is_file():
+                set_label(p, PROTECT)
+        except OSError as e:
+            failed.append(f"{p}（{e}）")
+            log(f"sandbox: could not protect {p}: {e!r}")
+    return failed
+
+
+def prepare(*, root: Path, home: Path, workspaces: list[Path], secrets: list[Path],
+            user_secrets: list[Path] | None = None, log=print) -> dict:
     """打好所有标记，准备好低级别的 Claude 程序。第一次要把工作文件夹里已有的文件都改一遍（大文件夹要几十秒），
     之后只在换了新文件夹时才做；存密钥的文件每次启动都再标一遍（便宜）。返回 STATE。"""
-    STATE.update(ok=False, problem="", cli="", tmp="")
+    STATE.update(ok=False, problem="", cli="", tmp="", warnings=[])
+    if supported() and user_secrets:
+        STATE["warnings"] = protect_user_secrets(user_secrets, log)
     if not supported():
         STATE["problem"] = "不是 Windows，没有这种沙盒"
         return STATE

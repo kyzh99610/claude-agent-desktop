@@ -537,11 +537,11 @@ async def start_sandbox():
     """Windows 安全沙盒（和图形界面同一套，见 sandbox.py）：打标记、开本机 key 转发。没准备好就照原来的方式跑，并说一声。"""
     if not (sandbox.supported() and S.get("sandbox", True)):
         return None
-    from common import ENV_FILE, HOME_WS
+    from common import ENV_FILE, HOME_WS, SANDBOX_USER_SECRETS
     st = await asyncio.to_thread(sandbox.prepare, root=Path(__file__).resolve().parent.parent, home=CLAUDE_HOME,
                                  workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
                                  secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", CLAUDE_HOME / "gui-server.json"],
-                                 log=lambda m: None)
+                                 user_secrets=SANDBOX_USER_SECRETS, log=lambda m: None)
     if not st.get("ok"):
         print(f"{YELLOW}  {st.get('problem')}。这次按原来的方式运行（只靠检查命令文字，挡不住所有读 key 的写法）。{RESET}")
         return None
