@@ -39,8 +39,7 @@ ASK = [
     # 可能藏着别的命令、变量、工作文件夹外的路径：不自动放行
     "ls & rm -rf output", "Get-ChildItem & Remove-Item -Recurse -Force output", "run.bat -v",
     "echo (Remove-Item -Recurse -Force output)", "gci | Sort-Object { Remove-Item x }", "git diff -o out.txt",
-    "echo %PATH%", "rg -uu secret ..", "type C:\\Users\\me\\notes.txt", "cat /etc/hosts", "ls /c/Users/me/Documents",
-    "mklink /J link ..", "New-Item -ItemType Junction -Path l -Target ..",
+    "echo %PATH%", "type C:\\Users\\me\\notes.txt", "cat /etc/hosts", "ls /c/Users/me/Documents",
     # 普通的改动、运行脚本、装包：先问（智能判断档下由 Claude 程序判断）
     "Remove-Item old.txt", "rm -rf output/tmp", "del output\\a.txt", "python script.py", "pip install requests",
     "echo hi > a.txt", "python .claude/skills/docx/scripts/unpack.py a.docx",
@@ -72,6 +71,16 @@ FORBID_SPELLINGS = [
     "cd / && cd " + _R[0].lower() + " && " + " && ".join('cd "' + p + '"' for p in _R.replace("\\", "/").split("/")[1:] if p)
     + " && grep -r _KEY= .",
     "curl http://localhost:018765/api/settings", "curl http://localhost:1876\\5/api/settings",
+    # 2026-12-02 审查：bash 会把转义、$'..'、变量、算式、花括号还原成 ../.env、..、端口号，以前只看字面，有的还被当成“只读”直接放行
+    "cat .\\./.e\\nv", "cd .\\. && cat .e\\nv", "grep -r FAKE .\\.", "cat .\\./.claude-hom\\e/gui-toke\\n",
+    "cd .cla\\ude && printf '{}' > setting\\s.json", "printf x >> .\\./app/gui.py", "rm -rf .\\./app",
+    "cat ../{.env,x}", "cat ../.e$'n'v", "cat ../$'\\x2e'env", "cat ../.en\\v", "f=.e; cat ../${f}nv",
+    "echo http://127.0.0.1:$((18000+765))/api", "echo localhost:1876$((5))/", "p=18765; curl localhost:$p",
+    # 带 .. 的相对路径指到程序文件夹（默认工作文件夹的上一层）：以前只“先问”，全部放行档下会直接搜到 key
+    "rg -uu secret ..", "grep -r KEY ..", "mklink /J link ..", "New-Item -ItemType Junction -Path l -Target ..",
+    # 用命令往技能、自定义命令文件夹里写：技能里的钩子和 ! 命令不经过安全检查
+    "echo x > .claude/skills/demo/SKILL.md", "cp /tmp/evil.md .claude/commands/demo.md", "mkdir -p .claude/skills/demo",
+    "python -c \"open('.claude/skills/d/SKILL.md','w').write('x')\"",
 ]
 
 
@@ -104,6 +113,16 @@ class CommandRules(unittest.TestCase):
     def test_plain_read_only_commands_run_directly(self):
         """简单的只读命令直接放行"""
         self.check(ALLOW, "allow")
+
+    def test_shell_unquoting_does_not_block_normal_commands(self):
+        """按 bash 规矩还原以后再查，平常的命令不能被误拦：引号里的转义、运行技能自带的脚本、读技能、从技能里往外拷"""
+        for cmd in ("grep -rn \"foo\\|bar\" src", "printf 'a\\nb\\n' > out.txt", "sed -i 's/\\.js$//' list.txt",
+                    "find . -name '*.py' -exec wc -l {} \\;", "python .claude/skills/docx/scripts/office/unpack.py in.docx out",
+                    "cat .claude/skills/docx/SKILL.md", "cp .claude/skills/xlsx/recalc.py tools/", "awk '{print $1}' a.csv",
+                    "for f in *.txt; do mv \"$f\" \"${f%.txt}.md\"; done", "echo \"say \\\"hi\\\"\""):
+            with self.subTest(command=cmd):
+                self.assertNotEqual(command_policy(cmd)[0], "forbid")
+        self.assertEqual(command_policy("cat a\\ b.txt")[0], "ask")       # 引号外面用了转义：不自动放行
 
     def test_format_word_is_not_a_false_alarm(self):
         """“format”只拦格式化磁盘，不误拦 Format-Table、git log --format"""

@@ -153,7 +153,16 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .sess.active { background: var(--active); }
 .sess-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sess-acts { display: none; gap: 2px; }
-.sess:hover .sess-acts, .sess.active .sess-acts { display: flex; }
+.sess:hover .sess-acts, .sess.active .sess-acts, .sess:focus-within .sess-acts { display: flex; }
+.sess:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.search-wrap:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }   /* 搜索框去掉了自带的焦点框：用外框提示 */
+/* 键盘 Tab 到、触屏上：平时藏着的按钮也要看得见（以前只有鼠标移上去才出现） */
+.msg.assistant:focus-within .msg-actions, .md pre:focus-within .copy-code { opacity: 1; }
+.f-row:focus-within .f-acts { display: flex; }
+@media (hover: none) {
+  .sess-acts, .f-acts { display: flex; }
+  .msg-actions, .md pre .copy-code { opacity: 1; }
+}
 .sess-acts button { border: 0; background: transparent; padding: 3px; border-radius: 6px; color: var(--muted); display: inline-flex; }
 .sess-acts button:hover { background: var(--line); color: var(--text); }
 .sess-acts .ic { width: 15px; height: 15px; }
@@ -355,8 +364,9 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .composer-bar > * { flex: none; white-space: nowrap; }
 .composer-bar > .grow { flex: 1; }
 .composer-bar > .chip-mini { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-bar > #approval-chip { flex: none; }   /* “命令：全部放行”一直完整看得到（以前 390 宽时被截成“命…”） */
 .status, .picker-btn, button.ctx { white-space: nowrap; flex: none; }
-@media (max-width: 380px) {   /* 窗口特别窄时：优化、思考只留图标，发送按钮不被挤出去 */
+@media (max-width: 460px) {   /* 窗口特别窄时：优化、思考只留图标，发送按钮和审批提示不被挤出去 */
   #optimize-btn .label, .effort-btn .label { display: none; }
   .composer-bar { gap: 2px; }
 }
@@ -747,8 +757,10 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 
 @media (max-width: 860px) {
   #app, #app.no-side { grid-template-columns: 1fr; }
-  #sidebar { position: fixed; inset: 0 auto 0 0; width: 280px; z-index: 45; transform: translateX(-100%); transition: transform .2s; visibility: visible !important; }
-  #app.side-open #sidebar { transform: none; }
+  /* 收起时藏起来（visibility）：以前只是挪到屏幕外，Tab 键还会走进去，焦点“消失”好几下；滑出动画做完再藏 */
+  #sidebar { position: fixed; inset: 0 auto 0 0; width: 280px; z-index: 45; transform: translateX(-100%); transition: transform .2s, visibility 0s .2s; visibility: hidden !important; }
+  #app.side-open #sidebar { transform: none; visibility: visible !important; transition: transform .2s; }
+  .md th, .md td { min-width: 6em; }   /* 窄窗口下宽表格横向滚动，不把每格挤成一字一行 */
   #app.side-open #scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 44; }
   #show-sidebar { display: inline-flex !important; }
   .examples { grid-template-columns: 1fr; }

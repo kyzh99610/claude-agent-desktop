@@ -122,12 +122,16 @@ def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]
     return out
 
 
-def undo_last_agent_turn() -> str:
+def undo_last_agent_turn(expect: str = "") -> str:
+    """expect：要撤销的那一轮的存档编号（卡片上记着）。最新存档不是它就不撤：两个窗口各点一次“撤销”时，
+    以前第二次会把再上一轮的改动也撤掉，还提示“已撤销这一轮”（2026-12-02 审查实测）"""
     if not available():
         return "没装 git，无法撤销。"
     head = _git("log", "-1", "--format=%s").stdout.strip()
     if not head.startswith(AGENT_TAG):
         return "最近一次存档不是 agent 的改动，没有可撤销的内容。"
+    if expect and _git("rev-parse", "--short", "HEAD").stdout.strip() != expect:
+        return "这一轮已经撤销过了，或者之后又有了新的存档，为了不撤错，这次不自动撤销。"
     snapshot_user_changes_after_agent = _dirty()
     if snapshot_user_changes_after_agent:
         return "你在 agent 改完之后又手动改过文件，为了不丢你的改动，这次不自动撤销。"

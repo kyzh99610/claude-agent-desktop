@@ -3,20 +3,28 @@ setlocal
 title Setup - Claude Agent
 cd /d "%~dp0"
 
+rem Prefer a supported Python (3.14, then 3.13, then 3.12) even when a newer one such as 3.15 is installed:
+rem plain "py -3" picks the newest version, which the locked packages do not support yet.
+rem A version that is not installed just fails quietly (input from nul, so a hidden question can never wait forever).
+if not exist ".venv\Scripts\python.exe" echo Creating Python environment ^(this can take a minute^)...
+for %%V in (3.14 3.13 3.12) do if not exist ".venv\Scripts\python.exe" py -%%V -m venv .venv <nul >nul 2>&1
+if not exist ".venv\Scripts\python.exe" py -3 -m venv .venv
+if not exist ".venv\Scripts\python.exe" python -m venv .venv
 if not exist ".venv\Scripts\python.exe" (
-  echo Creating Python environment...
-  py -3 -m venv .venv
-  if errorlevel 1 python -m venv .venv
-)
-if not exist ".venv\Scripts\python.exe" (
-  echo Could not create the Python environment. Install Python from https://www.python.org/downloads/ and try again.
+  echo Could not create the Python environment. Install Python 3.14 and try again:
+  echo   - download "Windows installer (64-bit)" under Python 3.14 at https://www.python.org/downloads/windows/
+  echo   - or, if you have the Python install manager, run   py install 3.14   in a command window.
   pause
   exit /b 1
 )
 ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)"
 if errorlevel 1 (
   echo Python 3.12, 3.13 or 3.14 is required ^(3.13 or 3.14 recommended^); some locked packages do not support other versions.
-  echo Install it from https://www.python.org/downloads/ , delete the .venv folder, and run setup.bat again.
+  echo You do not need to uninstall other versions: setup.bat uses 3.14, 3.13 or 3.12 first when one is installed.
+  echo To get Python 3.14:
+  echo   - download "Windows installer (64-bit)" under Python 3.14 at https://www.python.org/downloads/windows/
+  echo   - or, if you have the Python install manager, run   py install 3.14   in a command window.
+  echo Then delete the .venv folder and run setup.bat again.
   pause
   exit /b 1
 )

@@ -79,14 +79,15 @@
   function fmtTok(n) {
     n = Number(n || 0);
     if (n < 10000) return n.toLocaleString('zh-CN');
-    if (n < 1e8) return (n / 1e4).toFixed(n < 1e5 ? 1 : 0) + ' 万';
+    if (n < 99995000) return (n / 1e4).toFixed(n < 1e5 ? 1 : 0) + ' 万';     // 以前 9999.9 万四舍五入成“10000 万”
     return (n / 1e8).toFixed(2) + ' 亿';
   }
   const fmtMoney = (v) => {
     v = Number(v || 0);
     if (v < 0) return '-' + fmtMoney(-v);
     if (v > 0 && v < 0.0001) return '<$0.0001';
-    return '$' + (v === 0 ? '0' : v < 0.01 ? v.toFixed(4) : v < 10 ? v.toFixed(3) : v.toFixed(2));
+    // 9.9996 以前显示成“$10.000”（三位小数）：按四舍五入后的大小选位数
+    return '$' + (v === 0 ? '0' : v < 0.00995 ? v.toFixed(4) : v < 9.9995 ? v.toFixed(3) : v.toFixed(2));
   };
 
   // 主题：跟随系统 / 浅色 / 深色（黑底白字）
@@ -110,8 +111,10 @@
   }
   const post = (path, body) => api(path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
 
-  function toast(text, level = 'info', ms = 3200) {
-    const el = h(`<div class="toast ${level}">${esc(text)}</div>`);
+  function toast(text, level = 'info', ms) {
+    // 出错的提示多停一会儿（以前一律 3.2 秒，长一点的报错来不及看完）；读屏软件也能读到
+    ms = ms || (level === 'error' ? 6500 : 3200);
+    const el = h(`<div class="toast ${level}" role="${level === 'error' ? 'alert' : 'status'}">${esc(text)}</div>`);
     $('#toasts').appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
@@ -249,6 +252,12 @@
       case 'reset':
         if (m.meta && m.meta.version && m.meta.version !== VERSION) { reloading = true; location.reload(); return; }  // 程序更新过：刷新成新版
         warmed = false;
+        if (m.meta && m.meta.session_id !== meta.session_id) {
+          // 换了对话（新对话、打开历史）：上一个对话的“还原”原文、还没发的附件不带过来
+          // （以前 60 秒内点“还原”会把上一个对话的原文盖进来；附件会跟着发到别的对话里）。断线重连是同一个对话，不清
+          $('#restore-btn').hidden = true;
+          if (attachments.length) { attachments = []; renderAttachments(); }
+        }
         items = m.items; setMeta(m.meta); renderAll(); loadSessions();
         if (document.activeElement === input) warmUp();
         break;
@@ -549,10 +558,17 @@
     });
     md.querySelectorAll('a').forEach((a) => {
       const href = a.getAttribute('href') || '';
-      if (/^https?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)([:/?#]|$)/i.test(href)) {
+      // 先按浏览器的规矩把网址规范一下再判断：127.1、2130706433、0x7f000001 浏览器都当成 127.0.0.1，
+      // 以前只认四段写法，这些写法会在助手窗口里打开，口令 cookie 跟着带过去（2026-12-02 审查实测）
+      let local = '';
+      try {
+        const u = new URL(href);
+        if (/^https?:$/.test(u.protocol) && /^(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname)) local = u.href;
+      } catch (e) { /* 不是完整网址：下面按相对链接处理 */ }
+      if (local) {
         // 本机网址（Agent 起的预览服务）：用系统浏览器打开。助手窗口里的口令 cookie 不分端口，在这里打开会被带过去
         a.title = '用系统浏览器打开（本机网址）';
-        a.onclick = (e) => { e.preventDefault(); post('/api/open-url', { url: href }).catch((err) => toast(err.message, 'error')); };
+        a.onclick = (e) => { e.preventDefault(); post('/api/open-url', { url: local }).catch((err) => toast(err.message, 'error')); };
         return;
       }
       if (/^(https?:|mailto:)/i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; return; }
@@ -796,7 +812,7 @@
     }
     // 每日上限：用到八成变黄、到了变红（到了就不再发新消息，明天自动恢复）
     const dayPct = c.daily_cap ? (c.today || 0) / c.daily_cap * 100 : 0;
-    const dayLine = c.daily_cap ? `<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${money(c.today || 0)} / $${c.daily_cap}${dayPct >= 100 ? '（到上限了，明天恢复）' : ''}</div>` : '';
+    const dayLine = c.daily_cap ? `<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${fmtMoney(c.today || 0)} / $${(+c.daily_cap).toFixed(2).replace(/\.00$/, '')}${dayPct >= 100 ? '（到上限了，明天恢复）' : ''}</div>` : '';
     $('#credit').innerHTML = `<div class="row"><span>本月额度已用</span><span>${money(c.spent)} / $${c.credit || 200}</span></div>
       <div class="meter ${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i style="width:${Math.max(pct, 0.5)}%"></i></div>${dayLine}${keyLine}`;
   }
@@ -832,15 +848,13 @@
       <div class="modal-body"><p>之后 Agent 就在这个文件夹里读写文件。${target.home ? '' : `<span class="ws-path">${esc(target.path)}</span>`}</p>
       <p class="u-sub">每个文件夹有自己的历史对话，当前对话会留在原来的文件夹里，切回去就能看到。“我的偏好”和技能在哪个文件夹都能用。程序会自动重启，几秒钟。</p></div>
       <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn primary" data-a="go">换过去</button></div></div></div>`);
-    $('#modal-root').appendChild(back);
-    const choice = await new Promise((res) => back.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => res(b.dataset.a)));
-    back.remove();
+    const choice = await askChoice(back);
     if (choice !== 'go') return;
     try {
       let r = await post('/api/workspace', target);
       if (r.needs_confirm) {
         const yes = await confirmBox('这个文件夹自带 Claude 的设置',
-          `里面有 ${r.files.join('、')}。这些设置会直接生效，其中的“钩子”能在每次开对话时运行命令，不经过本程序的安全检查和审批。` +
+          `里面有 ${r.files.join('、')}。这些设置、技能会直接生效，其中的“钩子”和技能里写的命令能自己运行，不经过本程序的安全检查和审批。` +
           '自己的项目可以放心；从网上下载的项目，先用记事本打开看看里面写了什么。', '我看过了，换过去');
         if (!yes) return;
         r = await post('/api/workspace', { ...target, confirm_settings: true });
@@ -885,9 +899,7 @@
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(conv / 1000)}K token 的内容。换档后这部分缓存要重写一次，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
         <p class="u-sub">最省钱的换档时机：对话刚开始，或者刚用 /compact 压缩完。</p></div>
         <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn primary" data-a="go">直接换</button></div></div></div>`);
-      $('#modal-root').appendChild(back);
-      const choice = await new Promise((res) => back.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => res(b.dataset.a)));
-      back.remove();
+      const choice = await askChoice(back);
       if (choice !== 'go') return;
     }
     if (send({ type: 'effort', effort: v })) toast(`思考强度：${label}（从下一句话开始）`, 'ok');
@@ -895,15 +907,14 @@
   async function switchModel(id) {
     const ctx = meta.context_tokens || 0;
     if (meta.session_id && ctx > 20000 && MODEL_PRICE[id]) {
-      const p = MODEL_PRICE[id];
+      // Haiku 一次输入超过 10 万 token 整次按高一档（和后台价格表一样；以前按低档，少估 5 倍）
+      const p = id === 'claude-haiku-5-5' && ctx > 100000 ? [0.50, 2.50, 0.05] : MODEL_PRICE[id];
       const extra = ctx * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6;
       const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换成 ${esc(modelName(id))}？</h2></div>
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(ctx / 1000)}K token 的上下文。换模型后缓存要重新建立，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
         <p class="u-sub">如果接下来要做的是另一件事，开新对话再换更省钱。</p></div>
         <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn" data-a="new">开新对话再换</button><button class="btn primary" data-a="go">直接换</button></div></div></div>`);
-      $('#modal-root').appendChild(back);
-      const choice = await new Promise((res) => back.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => res(b.dataset.a)));
-      back.remove();
+      const choice = await askChoice(back);
       if (choice === 'cancel') return;
       if (choice === 'new') { if (meta.busy) return toast('Agent 正在干活，等它做完', 'error'); send({ type: 'new' }); }
     }
@@ -969,7 +980,8 @@
     for (const s of list) {
       const g = s.pinned ? '置顶' : groupLabel(s.updated);
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
-      const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
+      // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
+      const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
         ${tidy || showArchived ? '' : `<span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名">${icon('pencil')}</button><button data-a="delete" title="删除">${icon('trash')}</button></span>`}</div>`);
       el.onclick = async (e) => {
         if (tidy) {                       // 整理时点一行 = 选中 / 取消
@@ -980,7 +992,9 @@
           if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
           try { await post('/api/sessions-bulk', { action: 'restore', ids: [s.id] }); } catch (err) { return toast(err.message, 'error'); }
           showArchived = false; loadSessions();
+          showUsage(false);                         // 和打开普通对话一样：关掉用量页、窄窗口下收起侧栏
           send({ type: 'open', id: s.id });
+          $('#app').classList.remove('side-open');
           return;
         }
         const a = e.target.closest('button') && e.target.closest('button').dataset.a;
@@ -992,6 +1006,9 @@
         if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
         send({ type: 'open', id: s.id });
         $('#app').classList.remove('side-open');
+      };
+      el.onkeydown = (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); el.onclick(e); }
       };
       nav.appendChild(el);
     }
@@ -1053,11 +1070,11 @@
   async function renameSession(s) {
     const title = await promptBox('重命名对话', s.title);
     if (!title) return;
-    try { await post(`/api/sessions/${s.id}/rename`, { title }); loadSessions(); } catch (e) { toast(e.message, 'error'); }
+    try { await post(`/api/sessions/${s.id}/rename`, { title }); loadSessions(); } catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
   async function deleteSession(s) {
     if (!(await confirmBox('删除这个对话？', `“${short(s.title, 40)}”的聊天记录会被永久删除，无法恢复。（它做出来的文件不受影响）`, '删除', true))) return;
-    try { await post(`/api/sessions/${s.id}/delete`); loadSessions(); toast('已删除', 'ok'); } catch (e) { toast(e.message, 'error'); }
+    try { await post(`/api/sessions/${s.id}/delete`); loadSessions(); toast('已删除', 'ok'); } catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
 
   function newChat() {
@@ -1126,6 +1143,7 @@
     askNotifyPermission();
     input.value = '';
     store.set('draft', '');
+    $('#restore-btn').hidden = true;      // 发出去以后再点“还原”会把原文塞回输入框，容易重复发送
     attachments = [];
     renderAttachments();
     autosize();
@@ -1198,6 +1216,7 @@
   // ------------------------------------------------------------------ 文件面板
   async function openFiles() {
     $('#files-panel').hidden = false;
+    $('#app').classList.remove('side-open');   // 窄窗口下在侧栏里点“文件”：以前面板被侧栏和遮罩盖住，看不见也点不到
     const body = $('#files-body');
     body.innerHTML = '<div class="f-empty">读取中…</div>';
     try {
@@ -1233,7 +1252,7 @@
 
   // ------------------------------------------------------------------ 弹窗
   function modal(html, cls = '') {
-    const back = h(`<div class="modal-back"><div class="modal ${cls}">${html}</div></div>`);
+    const back = h(`<div class="modal-back"><div class="modal ${cls}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`);
     const close = () => { back.remove(); document.removeEventListener('keydown', onKey); };
     const onKey = (e) => {
       if (e.key !== 'Escape' || $('#modal-root').lastElementChild !== back) return;   // 只关最上面那个
@@ -1245,7 +1264,29 @@
     back.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { close(); back.dispatchEvent(new Event('closed')); });
     $('#modal-root').appendChild(back);
     back.close = close;
+    // 焦点移进窗口：用 /settings 打开时光标以前还留在后面的聊天框里，按回车就把框里的字发给了 Agent（2026-12-02 审查实测）
+    setTimeout(() => {
+      if (back.isConnected && !back.contains(document.activeElement)) {
+        (back.querySelector('input:not([type=hidden]), select, textarea') || back.querySelector('.modal-foot button, button') || $('.modal', back)).focus();
+      }
+    }, 0);
     return back;
+  }
+  // 自己拼的确认框（换文件夹、换思考强度、换模型）：Esc、点背景都算取消，打开时焦点放在“取消”上
+  // （以前这三个没走 modal()，Esc 和点背景都关不掉，焦点也不在框里）
+  function askChoice(back) {
+    back.querySelector('.modal').setAttribute('role', 'dialog');
+    $('#modal-root').appendChild(back);
+    return new Promise((res) => {
+      const done = (v) => { document.removeEventListener('keydown', onKey); back.remove(); res(v); };
+      const onKey = (e) => {
+        if (e.key === 'Escape' && $('#modal-root').lastElementChild === back) { e.stopPropagation(); done('cancel'); }
+      };
+      document.addEventListener('keydown', onKey);
+      back.addEventListener('mousedown', (e) => { if (e.target === back) done('cancel'); });
+      back.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => done(b.dataset.a); });
+      ($('[data-a=cancel]', back) || $('[data-a]', back)).focus();
+    });
   }
   function confirmBox(title, text, okLabel = '确定', danger = false) {
     return new Promise((resolve) => {
@@ -1585,10 +1626,14 @@
     loadUsage();
   };
 
+  let usageSeq = 0;
   async function loadUsage() {
     const body = $('#usage-body');
     let u;
-    try { u = (await api(`/api/usage?range=${usageRange}`)).usage; } catch (e) { body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; return; }
+    // 只用最后一次的结果：连着点“全部”“本周期”，慢的那次后回来，以前会把按钮是“本周期”、数字是“全部”的页面画出来
+    const seq = ++usageSeq;
+    try { u = (await api(`/api/usage?range=${usageRange}`)).usage; } catch (e) { if (seq === usageSeq) body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; return; }
+    if (seq !== usageSeq) return;
     const t = u.totals, c = u.cycle;
     const pct = c.credit ? Math.min(100, (c.spent / c.credit) * 100) : 0;
     // 按日历天数：以前拿“现在”算再四舍五入，到账前一天中午以后就显示“0 天后到账”（其实是明天）
@@ -1821,7 +1866,11 @@
     const qs = new URLSearchParams({ range: act.range, model: act.model, who: act.who, sid: act.sid, kind: act.err ? 'error' : '', offset: reset ? 0 : act.rows.length, limit: 60 });
     let d;
     const seq = ++act.seq;          // 只认最后一次请求的结果：先发的慢、后发的快时，旧结果不能盖掉新的
-    try { d = await api(`/api/activity?${qs}`); } catch (e) { if (seq === act.seq) body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; return; }
+    try { d = await api(`/api/activity?${qs}`); } catch (e) {
+      // “再显示”失败（比如后台刚好重启）：只提示，已经翻出来的表格留着（以前整张表被换成一行报错）
+      if (seq === act.seq) { if (reset) body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; else toast(e.message, 'error'); }
+      return;
+    }
     if (seq !== act.seq) return;
     if (!reset) {           // “加载更多”：只往表格后面接；中间有新请求进来、列表整体往后挪了，跳过已经显示过的
       const fresh = d.rows.filter((r) => !act.keys.has(actKey(r)));
@@ -2277,7 +2326,7 @@
         : `<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`}`;
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
       const a = b.dataset.a;
-      if (a === 'stop') { send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对' : '已退出目标模式：这一步做完就停', 'ok'); }
+      if (a === 'stop') { send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对' : '已停止目标，正在中断这一步（文件可能改到一半，留意一下）', 'ok'); }
       else if (a === 'resume') { if (meta.busy) return toast('等它做完再继续目标', 'error'); send({ type: 'goal_resume' }); }
       else { goalHiddenKey = key; bar.hidden = true; }
     });
@@ -2333,6 +2382,11 @@
     b.innerHTML = '<span class="spin"></span>优化中';
     try {
       const r = await post('/api/rewrite', { text });
+      if (input.value.trim() !== text) {
+        // 等结果的时候你又改了文字、或者已经发出去了：不拿旧文字的改写结果去盖（以前会盖掉新打的字、或冒回空输入框）
+        toast('等优化结果时输入框里的文字变了，这次的优化结果没有放进去', 'info', 5000);
+        return;
+      }
       beforeOptimize = input.value;
       setInput(r.text);
       autosize();
@@ -2344,9 +2398,10 @@
       clearTimeout(restoreTimer);
       restoreTimer = setTimeout(() => { rb.hidden = true; }, 60000);
       toast(`已优化（花费 ${fmtMoney(r.cost)}）。看看对不对，可以再改，确认后按 Enter 发送`, 'ok', 5000);
-    } catch (e) { toast(e.message, 'error', 5000); }
-    b.disabled = false;
-    b.innerHTML = `${icon('spark')}<span class="label">优化</span>`;
+    } catch (e) { toast(e.message, 'error', 5000); } finally {
+      b.disabled = false;
+      b.innerHTML = `${icon('spark')}<span class="label">优化</span>`;
+    }
   };
   $('#restore-btn').onclick = () => {
     if (beforeOptimize !== null) { input.value = beforeOptimize; beforeOptimize = null; autosize(); input.focus(); }
@@ -2373,7 +2428,7 @@
   }
   async function pinSession(s) {
     try { await post(`/api/sessions/${s.id}/pin`, { pinned: !s.pinned }); loadSessions(); toast(s.pinned ? '已取消置顶' : '已置顶', 'ok'); }
-    catch (e) { toast(e.message, 'error'); }
+    catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
 
   // 截图提问（借鉴豆包、Kimi）：打开 Windows 截图，截好的图自动加到消息里
@@ -2425,7 +2480,8 @@
       return;
     }
     if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented && !typingElsewhere && !modalOpen && $('#slash').hidden) {
-      if (!$('#files-panel').hidden) $('#files-panel').hidden = true;
+      if ($('#app').classList.contains('side-open')) $('#app').classList.remove('side-open');   // 窄窗口展开的侧栏：Esc 先收起它
+      else if (!$('#files-panel').hidden) $('#files-panel').hidden = true;
       else if (!$('#act-drawer').hidden) closeActDrawer();
       else if (!$('#usage-view').hidden || !$('#activity-view').hidden) { showView(null); input.focus(); }   // 用量页按 Esc 是“返回”，不是停止
       else if (meta.busy && (target === input || target === document.body)) { send({ type: 'stop' }); toast('已停止（Esc）', 'ok'); }

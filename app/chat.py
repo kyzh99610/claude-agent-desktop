@@ -15,24 +15,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ledger  # noqa: E402
-import snapshots  # noqa: E402
-from common import (CLAUDE_HOME, LOGS, WORKSPACE, api_error_help, build_options,  # noqa: E402
-                    command_policy, load_settings, require_api_key)
+try:
+    import ledger  # noqa: E402
+    import snapshots  # noqa: E402
+    from common import (CLAUDE_HOME, LOGS, PRICES, WORKSPACE, api_error_help, build_options,  # noqa: E402
+                        command_policy, load_settings, model_price, require_api_key)
 
-from claude_agent_sdk import (  # noqa: E402
-    AssistantMessage,
-    ClaudeSDKClient,
-    CLINotFoundError,
-    PermissionResultAllow,
-    PermissionResultDeny,
-    ProcessError,
-    ResultError,
-    ResultMessage,
-    SystemMessage,
-    TextBlock,
-    ToolUseBlock,
-)
+    from claude_agent_sdk import (  # noqa: E402
+        AssistantMessage,
+        ClaudeSDKClient,
+        CLINotFoundError,
+        PermissionResultAllow,
+        PermissionResultDeny,
+        ProcessError,
+        ResultError,
+        ResultMessage,
+        SystemMessage,
+        TextBlock,
+        ToolUseBlock,
+    )
+except ModuleNotFoundError as _e:
+    # 2026-12-02 审查发现：setup.bat 装依赖包时断网、被杀毒软件拦了，包没装全，以前这里直接甩出一大段英文报错
+    if __name__ != "__main__":
+        raise
+    print(f"[缺少依赖包 {_e.name}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。")
+    sys.exit(1)
 
 LAST_SESSION = CLAUDE_HOME / "last_session.txt"
 STDERR_LOG = LOGS / "cli-stderr.log"
@@ -57,6 +64,7 @@ HELP = f"""
   /history       查看自动存档记录
   /paste         粘贴多行文字（粘完后单独一行输入 /end）
   /exit          退出
+  Ctrl+C         马上停下，但会退出整个程序（命令行版没法只停这一轮）；下次双击 resume.bat 接着这个对话
 小技巧：把文件放进 workspace 文件夹，然后直接说“帮我看看 xxx.xlsx”。
 """.rstrip()
 
@@ -82,6 +90,7 @@ class SessionState:
         self.given = None             # 连接时交给 Claude 程序的额度、当时它报的累计、那天的日期
         self.seen0 = 0.0
         self.day = ""
+        self.model: str | None = None  # /model 换过的主模型（重连时接着用）
 
 
 class Reconnect(Exception):
@@ -241,7 +250,8 @@ def explain_error(msg: ResultMessage) -> None:
         print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。"
                                                     if hit[0] == "month" else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。"))
     elif msg.subtype == "error_max_budget_usd":
-        print(f"{RED}[到达单次对话花费上限 ${S['budget']:.0f}]{RESET} 输入 /new 开新对话，"
+        # 上限用 :g 显示：界面里能填 $0.5、$2.5 这样的小数，以前 :.0f 显示成 “$0”“$2”（2026-12-02 审查发现）
+        print(f"{RED}[到达单次对话花费上限 ${S['budget']:g}]{RESET} 输入 /new 开新对话，"
               f"或在图形界面的 设置 → 花费上限 里调高单个对话上限。")
     elif known := api_error_help(text, msg.api_error_status):
         hint, action = known
@@ -269,7 +279,7 @@ def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
     STATE.turn += 1
     changed = snapshots.snapshot_agent_turn(STATE.turn, prompt)
 
-    parts = [f"本轮 ${delta:.4f}", f"本次对话 ${total:.3f}（上限 ${S['budget']:.0f}）"]
+    parts = [f"本轮 ${delta:.4f}", f"本次对话 ${total:.3f}（上限 ${S['budget']:g}）"]
     hit = ledger.cache_hit_rate(turn_usage)
     if hit is not None:
         parts.append(f"缓存命中 {hit:.0%}")
@@ -306,33 +316,70 @@ def budget_left() -> float:
     left = [S["budget"] - STATE.cost_seen, S["monthly_cap"] - ledger.spent_this_cycle()]
     if S.get("daily_cap"):
         left.append(S["daily_cap"] - ledger.spent_today())
-    return min(left)
+    # 和连接时交出去的额度一样至少 $0.05（图形界面的 cli_budget_left 也是）。2026-12-02 审查发现：以前这里没有下限，
+    # 只剩一两美分时“真剩的”永远比“交出去的 $0.05”少，每句话刚连上就要求重连，无限循环，一句也发不出去
+    return max(0.05, min(left))
 
 
-async def run_turn(client: ClaudeSDKClient, text: str) -> None:
+async def run_turn(client: ClaudeSDKClient, text: str) -> bool:
+    """发一句话。这一轮正常做完（拿到成功的结果）返回 True；被上限拦下没发、或者这一轮出错停下返回 False。"""
     hit = ledger.spend_cap_hit(S)      # 每月、每日花费上限（和图形界面同一套设置）
     if hit:
         print(f"{RED}{hit[1]}，这句话没有发出去。"
               + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if hit[0] == "month"
                  else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。") + RESET)
-        return
+        return False
     if STATE.cost_seen >= S["budget"] - 0.005 and text != HANDOFF_PROMPT:
         # 和图形界面一样：到了这个对话的上限就不发（以前照样发，每句话都要多花一次请求才被挡下）
         print(f"{RED}这个对话已经花到上限 ${S['budget']:g}，这句话没有发出去。输入 /handoff 交接给新对话接着做，"
               f"或者 /new 开新对话；也可以在图形界面的 设置 → 花费上限 里调高单个对话上限。{RESET}")
-        return
+        return False
     if STATE.given is not None and (STATE.day != dt.date.today().isoformat()
                                     or budget_left() < STATE.given - (STATE.cost_seen - STATE.seen0) - 0.02):
         raise Reconnect(text)          # Claude 程序手里的额度比真剩的多（或过了午夜）：重新连接拿新的
     snapshots.snapshot_user_changes()
     started = time.time()
+    ok = False
     await client.query(text)
     async for msg in client.receive_response():
         if isinstance(msg, ResultMessage):
             on_result(msg, text, started)
+            ok = not msg.is_error and msg.subtype == "success"
         else:
             show(msg)
     await maybe_nudge(client)
+    return ok
+
+
+async def handoff(client: ClaudeSDKClient) -> tuple[str, str | None] | None:
+    """交接：这一轮正常做完（进度写进了 PROGRESS.md）才开新对话，和图形界面一样。
+    2026-12-02 审查发现：以前不管写没写成都开新对话——到了花费上限、交接这一轮被停下时，新对话照样去读
+    PROGRESS.md，读到的可能是以前别的任务留下的旧进度，照着它接错活、白花钱"""
+    if await run_turn(client, HANDOFF_PROMPT):
+        return ("handoff", None)
+    print(f"{YELLOW}  交接没完成（{HANDOFF_FILE} 可能没写好），还留在原来的对话里。{RESET}")
+    return None
+
+
+def report_error(e: Exception) -> None:
+    known = api_error_help(str(e))
+    print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
+
+
+async def guarded(coro):
+    """跑一轮。这一轮出的错（额度、网络、key 这类）用中文说明后返回 None，不退出程序；
+    要重新连接、找不到 Claude 程序、Claude 程序本身起不来，照样往外抛"""
+    try:
+        return await coro
+    except Reconnect:
+        raise
+    except ResultError as e:             # 这一轮出错了（比如额度、网络），提示后继续
+        report_error(e)
+    except (CLINotFoundError, ProcessError):
+        raise
+    except Exception as e:  # noqa: BLE001  网络断开、认证失败等：提示后继续，不退出程序
+        report_error(e)
+    return None
 
 
 async def read_paste() -> str:
@@ -347,8 +394,9 @@ async def read_paste() -> str:
 
 
 async def run_session(resume: str | None = None, first_prompt: str | None = None,
-                      one_shot: bool = False) -> tuple[str, str | None]:
-    """跑一个会话。返回下一步动作：("exit"|"new"|"resume"|"handoff", 参数)。"""
+                      one_shot: bool = False, model: str | None = None) -> tuple[str, str | None]:
+    """跑一个会话。返回下一步动作：("exit"|"new"|"resume"|"handoff"|"reconnect", 参数)。
+    model：重新连接时接着用 /model 换过的主模型（不传就按设置里的默认模型）。"""
     global STATE
     STATE = SessionState()
     if resume:
@@ -363,6 +411,12 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
                 print(f"{GRAY}  补记了上次中断那一轮没记上的 ${missing:.4f}。{RESET}")
         STATE.session_id = resume
     options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
+    if model:
+        # 2026-12-02 审查发现：以前重连（过了午夜、别处又花了钱）时按设置里的默认模型重建，/model 换成 Haiku 的
+        # 悄悄换回 Opus（贵 40 倍）。备用模型和主模型一样时 Claude 程序不接受，去掉（图形界面也这样做）
+        options = dataclasses.replace(options, model=model,
+                                      fallback_model=None if options.fallback_model == model else options.fallback_model)
+        STATE.model = model
     # 交给 Claude 程序的上限：这个对话（接着旧对话时扣掉之前已经花的）、这个月、今天剩下的额度里最少的那个
     spent_conv = max(ledger.session_cost(resume), STATE.cost_seen) if resume else 0.0
     left = [S["budget"] - spent_conv, S["monthly_cap"] - ledger.spent_this_cycle()]
@@ -374,11 +428,17 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
     async with ClaudeSDKClient(options=options) as client:
         if resume:
             print(f"{GRAY}  已接上次的对话。{RESET}")
-        try:
-            if first_prompt:
-                await run_turn(client, first_prompt)
-        except Reconnect as r:
-            return ("reconnect", r.args[0])
+        if first_prompt:
+            # 第一句（一次性任务、交接后的第一句、重连后补发的那句）和打字输入的一样处理出错。2026-12-02 审查发现：
+            # 以前这里只接住了 Reconnect，额度不足、断网这些错误一路冒到 main()，提示成“Agent 进程出错，去跑 check.bat”
+            # 或者一大段英文，程序直接退出。交接那句碰上重连，重连后接着把交接做完
+            try:
+                action = await guarded(handoff(client) if first_prompt == HANDOFF_PROMPT
+                                       else run_turn(client, first_prompt))
+            except Reconnect as r:
+                return ("reconnect", r.args[0])
+            if isinstance(action, tuple):
+                return action
         if one_shot:
             return ("exit", None)
 
@@ -387,19 +447,9 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
             if not text:
                 continue
             try:
-                action = await handle_input(client, text)
+                action = await guarded(handle_input(client, text))
             except Reconnect as r:
                 return ("reconnect", r.args[0])
-            except ResultError as e:             # 这一轮出错了（比如额度、网络），提示后继续
-                known = api_error_help(str(e))
-                print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
-                action = None
-            except (CLINotFoundError, ProcessError):
-                raise
-            except Exception as e:  # 网络断开、认证失败等：提示后继续，不退出程序
-                known = api_error_help(str(e))
-                print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
-                action = None
             if action:
                 return action
 
@@ -421,8 +471,7 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
     if cmd == "/resume":
         return ("resume", None)
     if cmd == "/handoff":
-        await run_turn(client, HANDOFF_PROMPT)
-        return ("handoff", None)
+        return await handoff(client)
 
     if cmd == "/help":
         print(HELP)
@@ -431,10 +480,20 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
             print("用法：/model opus 或 /model sonnet 或 /model haiku")
         else:
             model = MODEL_ALIASES.get(arg.lower(), arg)
-            await client.set_model(model)
-            print(f"{GRAY}  主模型已换成 {model}（只影响当前对话）{RESET}")
+            price = model_price(model)
+            if not price:
+                # 2026-12-02 审查发现：以前随便输入什么都直接换，打错名字要到下一轮才报错
+                print(f"不认识 {model}，没有换（是不是拼错了？）。可以输入 opus / sonnet / haiku，"
+                      f"或者完整的模型名：{' / '.join(PRICES)}")
+            else:
+                await client.set_model(model)
+                STATE.model = model
+                base = model_price(S.get("main_model"))
+                dearer = f"，是默认的 {S['main_model']} 的 {price[0] / base[0]:g} 倍" if base and price[0] > base[0] else ""
+                print(f"{GRAY}  主模型已换成 {model}（每百万 token 输入 ${price[0]:g}、输出 ${price[1]:g}{dearer}；"
+                      f"只影响当前对话）{RESET}")
     elif cmd == "/cost":
-        print(f"  本次对话：${STATE.cost_seen:.4f}（上限 ${S['budget']:.0f}）")
+        print(f"  本次对话：${STATE.cost_seen:.4f}（上限 ${S['budget']:g}）")
         print(f"  {ledger.cycle_summary()}")
         print("  实际账单：https://platform.claude.com/cost")
     elif cmd == "/context":
@@ -462,7 +521,7 @@ def banner() -> None:
     print(" Claude Agent —— 用 API 额度运行，不占 Ultra 订阅")
     print(f" 主模型 {S['main_model']}（effort {S['main_effort']}）｜帮手 scout / researcher / worker")
     print(f" 工作文件夹 {WORKSPACE}")
-    print(f" 单次对话上限 ${S['budget']:.0f}｜命令审批：{'全部放行' if S['approval_mode'] == 'bypass' else '智能判断'}"
+    print(f" 单次对话上限 ${S['budget']:g}｜命令审批：{'全部放行' if S['approval_mode'] == 'bypass' else '智能判断'}"
           f"｜浏览器工具：{'开' if S['browser'] else '关'}")
     print(f" {ledger.cycle_summary()}")
     print(" 输入 /help 查看命令，直接打字开始。")
@@ -470,21 +529,26 @@ def banner() -> None:
 
 
 async def main_async(argv: list[str]) -> None:
-    resume, first, one_shot = None, None, False
+    resume, first, one_shot, model = None, None, False, None
     if argv and argv[0] == "--resume":
         resume = LAST_SESSION.read_text(encoding="utf-8").strip() if LAST_SESSION.exists() else None
+        if not resume:
+            print("  没有找到上一次的对话，开始新对话。")
+        if argv[1:]:
+            # chat.bat --resume 帮我…：在上次的对话里做完这件事就退出（2026-12-02 审查发现：以前后面的话被丢掉）
+            first, one_shot = " ".join(argv[1:]), True
     elif argv:
         first, one_shot = " ".join(argv), True
 
     while True:
-        action, arg = await run_session(resume=resume, first_prompt=first, one_shot=one_shot)
+        action, arg = await run_session(resume=resume, first_prompt=first, one_shot=one_shot, model=model)
         was_one_shot = one_shot
-        resume, first, one_shot = None, None, False
+        resume, first, one_shot, model = None, None, False, None
         if action == "exit":
             break
-        if action == "reconnect":       # 额度变了：接着同一个对话，用新的额度把这句话再发一次
+        if action == "reconnect":       # 额度变了：接着同一个对话、同一个模型，用新的额度把这句话再发一次
             print(f"{GRAY}  额度变了（过了午夜，或者别处又花了钱），重新连接一下，接着这个对话。{RESET}")
-            resume, first, one_shot = STATE.session_id, arg, was_one_shot
+            resume, first, one_shot, model = STATE.session_id, arg, was_one_shot, STATE.model
             continue
         if action == "new":
             print(f"{GRAY}  ── 新对话 ──{RESET}")

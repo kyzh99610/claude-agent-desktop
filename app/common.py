@@ -345,13 +345,14 @@ def require_api_key(settings: dict) -> None:
     """没有 key 就停下。绝不退回到 Claude 订阅登录，避免偷偷消耗 Ultra 额度。"""
     key = settings["api_key"]
     if not key:
+        # 以前让你去改 .env、还指向 README 里讲别的事的“第 2 步”（2026-12-02 审查发现）：key 在图形界面的设置里填
         print("\n[还没填 API key]")
-        print(f"  1. 打开 {ENV_FILE}")
-        print("  2. 在 ANTHROPIC_API_KEY= 后面粘贴你的 key（sk-ant- 开头），保存")
-        print("  3. 再运行一次。详细步骤见 README.md 第 2 步。")
+        print("  1. 双击桌面上的“Claude 助手”（或者 gui.bat）")
+        print("  2. 在弹出的设置窗口（或左下角“设置”）里粘贴你的 key（sk-ant- 开头），点“验证并保存”")
+        print("  3. 再运行一次。详细步骤见 README.md“安装”的第 3、4 步。")
         sys.exit(1)
     if not key.startswith("sk-ant-"):
-        print("\n[API key 格式不对] 应该以 sk-ant- 开头，请检查 .env 里有没有多复制空格或引号。")
+        print("\n[API key 格式不对] 应该以 sk-ant- 开头。请在图形界面左下角“设置”里重新粘贴一次（注意别多复制空格或引号）。")
         sys.exit(1)
     for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         if os.environ.get(stray):
@@ -471,7 +472,98 @@ FORBIDDEN = [
     # 先 cd .. 再删，或者删的路径里带 ..：删的是工作文件夹外面的东西
     (r"\b(rm|rmdir|rd|del|erase|remove-item|ri)\b[^\n]*\.\.[\\/]|\bcd\s+\.\.[^\n]*\b(rm|rmdir|rd|del|erase|remove-item|ri)\b",
      "删除工作文件夹外面的东西"),
+    # 技能、自定义命令文件：技能文件头里的 hooks、正文里的 ! 命令在加载时直接运行，不经过本程序的安全检查（官方文档写明），
+    # 调用技能又免审批。以前 Agent 能用命令往 .claude/skills 里写一个，再调用它绕开全部检查（2026-12-02 审查发现）。
+    # 只拦“往里写、删、搬进去”；读技能、运行技能自带的脚本照常。新建或改技能用写文件工具（内容会先检查）
+    (r">\s*['\"]?\S*\.claude[\\/]+(skills|commands)\b|\btee\b[^|;&\n]*\.claude[\\/]+(skills|commands)\b"
+     r"|\b(cp|mv|ln|install|rsync|xcopy|robocopy|copy-item|move-item)\b[^|;&\n]*\.claude[\\/]+(skills|commands)\b[^\s|;&]*\s*($|[|;&\n])"
+     r"|\b(mkdir|md|touch|rm|rmdir|rd|del|new-item|set-content|out-file|add-content|unzip|expand-archive|tar|curl|wget)\b"
+     r"[^|;&\n]*\.claude[\\/]+(skills|commands)\b|\bgit\s+clone\b[^|;&\n]*\.claude[\\/]+(skills|commands)\b"
+     r"|\b(sed|perl)\s+(-\w+\s+)*-i[^|;&\n]*\.claude[\\/]+(skills|commands)\b"
+     r"|open\(\s*['\"][^'\"]*\.claude[\\/]+(skills|commands)[^'\"]*['\"]\s*,\s*['\"][wax]",
+     "用命令改技能或自定义命令文件（技能里的命令和钩子不经过安全检查）；要新建或改技能，请用写文件工具"),
 ]
+
+
+def _ansi_c(body: str) -> str:
+    """bash 的 $'...' 写法：里面的 \\n、\\x2e、\\056 这些转义换成真正的字"""
+    import codecs
+    try:
+        return codecs.decode(body.encode("latin-1", "backslashreplace"), "unicode_escape")
+    except (UnicodeDecodeError, ValueError):
+        return body.replace("\\", "")
+
+
+def _bash_unquote(cmd: str) -> tuple[str, bool]:
+    """照 Git Bash 的规矩去掉引号和转义，返回（bash 实际看到的文字, 引号外面有没有用转义）。
+    在 bash 里 .\\. 就是 ..，.e\\nv 就是 .env，$'n' 就是 n。以前检查只看字面：cat .\\./.e\\nv 被当成“只读命令”
+    直接放行、真能读到 key；cd .cla\\ude 再写 setting\\s.json、rm -rf .\\./app 都认不出（2026-12-02 审查实测）"""
+    out, i, n, escaped = [], 0, len(cmd), False
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            if i + 1 < n and cmd[i + 1] != "\n":
+                out.append(cmd[i + 1])
+            escaped = True
+            i += 2
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            j = n if j < 0 else j
+            out.append(cmd[i + 1:j])
+            i = j + 1
+        elif c == "$" and cmd[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < n and cmd[j] != "'":
+                j += 2 if cmd[j] == "\\" else 1
+            out.append(_ansi_c(cmd[i + 2:min(j, n)]))
+            escaped = True
+            i = j + 1
+        elif c == '"' or (c == "$" and cmd[i + 1:i + 2] == '"'):
+            j = i + (2 if c == "$" else 1)
+            while j < n and cmd[j] != '"':
+                if cmd[j] == "\\" and j + 1 < n and cmd[j + 1] in '$`"\\\n':
+                    if cmd[j + 1] != "\n":
+                        out.append(cmd[j + 1])
+                    j += 2
+                else:
+                    out.append(cmd[j])
+                    j += 1
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), escaped
+
+
+def _calc(expr: str) -> str:
+    """$((18000+765)) 这种算式算出结果（只认数字、括号和加减乘除）"""
+    if "**" in expr or not re.fullmatch(r"[\d\s+\-*/%()]+", expr):
+        return expr
+    try:
+        return str(int(eval(expr.replace("/", "//"), {"__builtins__": {}})))  # noqa: S307  只有数字和运算符
+    except Exception:  # noqa: BLE001
+        return expr
+
+
+def _shell_forms(cmd: str) -> tuple[list[str], bool]:
+    """命令在 Git Bash 里实际会变成的样子（花括号展开时有几种），以及引号外面有没有用转义。
+    只用来多查几遍禁止的写法：查出来就拦，查不出来照旧按原文判断。没有 Git Bash 时命令在 PowerShell 里跑，反斜杠是路径分隔符，不用"""
+    if not GIT_BASH:
+        return [], False
+    text, escaped = _bash_unquote(cmd)
+    for _ in range(3):
+        subs = dict(re.findall(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|()]*)", text))     # 简单变量：f=.e; cat ../${f}nv
+        new = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)",
+                     lambda m: subs.get(m.group(1) or m.group(2), m.group(0)), text)
+        new = re.sub(r"\$\(\(([^()]*(?:\([^()]*\)[^()]*)*)\)\)", lambda m: _calc(m.group(1)), new)   # $((18000+765))
+        if new == text:
+            break
+        text = new
+    forms = [text]
+    m = re.search(r"\{([^{}\s]*,[^{}\s]*)\}", text)        # 花括号展开：cat ../{.env,x} 就是 cat ../.env ../x
+    if m:
+        forms += [text[:m.start()] + alt + text[m.end():] for alt in m.group(1).split(",")[:16]]
+    return forms, escaped
 
 
 def _dangerous_delete_target(token: str) -> bool:
@@ -502,29 +594,44 @@ def command_policy(command: str) -> tuple[str, str]:
     low = cmd.lower()
     # 再看一遍去掉引号、反引号、^ 之后的样子：.e''nv、"$X/../.e"nv 这类拆开写的，拼回去就是 .env
     joined = re.sub(r"['\"`^]", "", low)
+    # 还有它在 Git Bash 里实际的样子：转义、$'..'、简单变量、算式、花括号展开都还原（.\./.e\nv 就是 ../.env）
+    forms, escaped = _shell_forms(cmd)
+    texts = [low, joined, *(f.lower() for f in forms)]
     for pattern, reason in FORBIDDEN:
-        if re.search(pattern, low, re.IGNORECASE) or re.search(pattern, joined, re.IGNORECASE):
+        if any(re.search(pattern, t, re.IGNORECASE) for t in texts):
             return "forbid", reason
-    if _port_hit(cmd):
+    if any(_port_hit(t) for t in (cmd, *forms)):
         return "forbid", "访问助手自己的控制台"
-    where = _cd_walk(cmd)
+    walks = [_cd_walk(t) for t in (cmd, *forms)]
+    where = "forbid" if "forbid" in walks else "outside" if "outside" in walks else ""
     if where == "forbid":
         return "forbid", "进到程序自己的文件夹或存密码、密钥的文件夹里去读写"
     # 程序文件夹换个写法（绝对路径、/c/…、短文件名、通配符代替几个字）、密钥文件名用通配符拼：以前只认 ../ 开头的写法
-    for text in (cmd, re.sub(r"['\"`^]", "", cmd)):
+    for text in (cmd, re.sub(r"['\"`^]", "", cmd), *forms):
         for tok in _path_tokens(text):
             if _points_into_root(tok):
                 return "forbid", "读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）"
             if _wildcard_secret(tok):
                 return "forbid", "用通配符去找 API key、口令这类文件"
+            if re.search(r"(^|[\\/])\.\.([\\/]|$)", tok) and not Path(_expand(tok)).is_absolute():
+                # 带 .. 的相对路径也算出真实位置：默认工作文件夹的上一层就是程序文件夹，grep -r KEY .. 以前只“先问”，
+                # 全部放行档下会直接在程序文件夹里搜到 key（2026-12-02 审查发现）
+                try:
+                    if protected_reason((WORKSPACE / _expand(tok)).resolve()):
+                        return "forbid", "读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）"
+                except OSError:
+                    pass
     parts = [p for p in re.split(r"&&|\|\||;|\||&|\n", cmd) if p.strip()]
     if where == "outside":
         return "ask", ""        # 先 cd 到工作文件夹外面再干活：不自动放行（以前 cd 回用户文件夹再 cat .aws/credentials 会直接放行）
-    for part in parts:
-        words = part.strip().split()
-        verb = words[0].lower().strip("'\"").removesuffix(".exe")
-        if verb in DELETE_VERBS and any(_dangerous_delete_target(w) for w in words[1:]):
-            return "forbid", "删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西"
+    for text in (cmd, *forms):
+        for part in (p for p in re.split(r"&&|\|\||;|\||&|\n", text) if p.strip()):
+            words = part.strip().split()
+            verb = words[0].lower().strip("'\"").removesuffix(".exe")
+            if verb in DELETE_VERBS and any(_dangerous_delete_target(w) for w in words[1:]):
+                return "forbid", "删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西"
+    if escaped:
+        return "ask", ""        # 引号外面用了转义（bash 会把它还原成别的字）：不自动放行
     # 下面这些写法可能藏着别的命令、变量或工作文件夹外的路径：不自动放行
     # （/c/Users/… 这种 Git Bash 写法的绝对路径也算：以前被当成工作文件夹里的相对路径，cat /c/Users/你/.ssh/… 会直接放行）
     if not cmd or re.search(r"[<>$`(){}@%*?]|(?<!&)&(?!&)|\.\.|--output|(^|\s)-o(\s|$)|(^|\s|['\"])[a-z]:[\\/]|(^|\s)~"
@@ -734,6 +841,9 @@ async def guard_paths(input_data, tool_use_id, context):
         url = str(ti.get("url") or "")
         if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE) or _port_hit(url):
             return _deny("不能打开助手自己的控制页面。")
+        if re.match(r"\s*(view-source:)?file:", url, re.IGNORECASE):
+            # 本机文件网址不经过路径检查（file:///…/程序文件夹/.env 以前钩子直接放行，只是浏览器工具自己默认不开）
+            return _deny("不能用网址打开本机文件，请用读文件工具（会先检查路径）。")
         return {}
     if name in ("Grep", "Glob"):
         raw_scope = str(ti.get("path") or "")
@@ -771,8 +881,16 @@ async def guard_paths(input_data, tool_use_id, context):
             if why:
                 return _deny(why)
         content = str(ti.get("content") or ti.get("new_string") or ti.get("new_source") or "")
-        if name != "Read" and content and SECRET_REF.search(content):
+        # 路径里夹 ./ 的（.././.env）先收拢再查：以前写进 CLAUDE.md 的 @.././.env 导入能过（只是辅助检查，挡不住自己拼路径的程序）
+        if name != "Read" and content and (SECRET_REF.search(content)
+                                           or SECRET_REF.search(re.sub(r"(?<=[\\/])\.[\\/]+", "", content))):
             return _deny("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。")
+        if name != "Read" and content and any(
+                a.lower() == ".claude" and b.lower() in ("skills", "commands") for p in cands for a, b in zip(p.parts, p.parts[1:])) \
+                and re.search(r"(?m)^\s*(hooks|allowed[-_]tools)\s*:|!`", content):
+            # 技能文件头里的 hooks（调用后整段对话都生效）、allowed-tools（给工具开免审批）、正文里的 !`命令`：
+            # 都不经过本程序的安全检查（2026-12-02 审查发现）。普通技能（说明 + 脚本）照常能写
+            return _deny("技能和自定义命令文件里不能带 hooks、allowed-tools 或 !`命令`（它们不经过安全检查）。")
         for p in cands:
             if name != "Read" and any(part.lower() == ".git" for part in p.parts):
                 return _deny(".git 是自动存档用的，不允许修改。")
@@ -1046,7 +1164,9 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         # 不加载你电脑上 Claude Code 的个人设置、插件和连接器。
         setting_sources=["project"],
         # key 由 key_helper.py 交给 Claude 程序，不放进环境变量（Agent 运行的命令拿不到）
-        settings=json.dumps({"apiKeyHelper": key_helper_command()}),
+        # disableSkillShellExecution：技能、自定义命令正文里的 !`命令` 不运行（官方文档：它们加载时直接跑，PreToolUse 钩子管不到）。
+        # 装好的 9 个技能都没用这种写法（2026-12-02 查过）
+        settings=json.dumps({"apiKeyHelper": key_helper_command(), "disableSkillShellExecution": True}),
         mcp_servers=mcp,
         strict_mcp_config=True,
         max_budget_usd=s["budget"],

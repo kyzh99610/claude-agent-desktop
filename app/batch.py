@@ -21,13 +21,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ledger  # noqa: E402
-from common import (PRICES, ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
-                    load_settings, require_api_key)
+try:
+    import ledger  # noqa: E402
+    from common import (PRICES, ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
+                        load_settings, require_api_key)
 
-import anthropic  # noqa: E402
-from anthropic.types.message_create_params import MessageCreateParamsNonStreaming  # noqa: E402
-from anthropic.types.messages.batch_create_params import Request  # noqa: E402
+    import anthropic  # noqa: E402
+    from anthropic.types.message_create_params import MessageCreateParamsNonStreaming  # noqa: E402
+    from anthropic.types.messages.batch_create_params import Request  # noqa: E402
+except ModuleNotFoundError as _e:
+    # 2026-12-02 审查发现：依赖包没装全（setup.bat 装到一半断网）时，以前这里直接甩出一大段英文报错
+    if __name__ != "__main__":
+        raise
+    print(f"[缺少依赖包 {_e.name}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。")
+    sys.exit(1)
 
 BATCH_DIR = ROOT / "batch"
 INPUT = BATCH_DIR / "input"
@@ -40,6 +47,7 @@ TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".html", ".htm", "
 IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
              ".webp": "image/webp"}
 MAX_FILE_MB = 20
+MAX_BATCH_MB = 250      # 官方：一批最多 256MB（整个提交请求），留一点余量
 
 
 def read_text(p: Path) -> str:
@@ -94,6 +102,37 @@ def batch_price(model: str, usage) -> float:
     return cost * 0.5  # 批量处理五折
 
 
+def cap_message(kind: str, s: dict, est: float) -> str:
+    """这一批会超过每月 / 每日上限时的说明。2026-12-02 审查发现：以前直接用共用的那句“今天已经花了约 $30”，
+    把这一批的估价也算成已经花的；这一批本身就比上限多时还让人“明天再提交”，哪天交都一样被拦下"""
+    month = kind == "month"
+    cap = s["monthly_cap"] if month else s["daily_cap"]
+    which, when = ("每月", "这个月") if month else ("每日", "今天")
+    if est >= cap:
+        return (f"这一批估计要 ${est:.2f}，比{which}上限 ${cap:g} 还多，{'等到下个月' if month else '明天'}交也一样会被拦下，没有提交。"
+                f"可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高{which}上限。")
+    spent = ledger.spent_this_cycle() if month else ledger.spent_today()
+    head = (f"{when}已经花了约 ${spent:.2f}，到了{which}上限 ${cap:g}" if spent >= cap else
+            f"{when}已经花了约 ${spent:.2f}，再加上这一批估计的 ${est:.2f} 会超过{which}上限 ${cap:g}")
+    return head + "，没有提交。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if month
+                                  else "明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。")
+
+
+def result_problem(res) -> str:
+    """没处理成功的文件说清楚原因。2026-12-02 审查发现：以前只显示 errored 这类英文单词，看不出为什么、该怎么改"""
+    if res.type == "errored":
+        err = getattr(getattr(res, "error", None), "error", None)
+        msg = (getattr(err, "message", "") or "").strip()
+        why = ("这个文件本身的问题（比如太大、格式不对），改好再单独交" if getattr(err, "type", "") == "invalid_request_error"
+               else "可能是服务器那边临时出错，可以把这个文件再交一次")
+        return f"出错了，{why}" + (f"。服务器的原话：{msg}" if msg else "")
+    if res.type == "expired":
+        return "过期了：24 小时内没处理完，可以把这个文件再交一次"
+    if res.type == "canceled":
+        return "被取消了"
+    return res.type
+
+
 # ---------------------------------------------------------------------------
 
 def submit(client: anthropic.Anthropic, s: dict) -> bool:
@@ -122,9 +161,18 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
 
     model, effort = s["batch_model"], s["batch_effort"]
     system = system_blocks(instructions)
+    # 整批太大服务器直接拒收，以前打出一句英文“API 报错”（2026-12-02 审查发现）。按要发出去的内容估一下大小
+    total_mb = sum(len(json.dumps([system, c], ensure_ascii=False).encode("utf-8")) for _, c in jobs) / 1024 / 1024
+    if total_mb > MAX_BATCH_MB:
+        print(f"这一批约 {total_mb:.0f}MB，超过了批量处理一批最多约 {MAX_BATCH_MB}MB 的限制，没有提交。"
+              "把 batch/input/ 里的文件分成几批，一批一批交。")
+        return False
 
     # 估算输入花费（count_tokens 接口免费）
     print(f"\n准备处理 {len(jobs)} 个文件，模型 {model}（effort {effort}），正在估算……")
+    samples = [p.name for p, _ in jobs if p.name.startswith("示例-")]
+    if samples:     # 程序自带的示例文件：第一次用时容易忘了删，跟着一起处理（2026-12-02 审查发现）
+        print(f"（其中 {'、'.join(samples)} 是自带的示例文件，不想处理它就先删掉，再运行。）")
     in_tokens = 0
     for p, content in jobs[:50]:
         try:
@@ -148,10 +196,10 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
               f"每份都写到最长时最多约 ${worst:.2f}")
     print(f"要求：{instructions[:120]}{'…' if len(instructions) > 120 else ''}")
     # 每月、每日花费上限（和图形界面同一套设置）：这一批的估价也算进去（以前只看已经花的，剩 $1 也能交一批 $50 的）
-    hit = ledger.spend_cap_hit(load_settings(), extra=est)
+    caps = load_settings()
+    hit = ledger.spend_cap_hit(caps, extra=est)
     if hit:
-        print(f"{hit[1]}，没有提交。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if hit[0] == "month"
-                                    else "明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。"))
+        print(cap_message(hit[0], caps, est))
         return False
     if input("确认提交吗？[y/N] ").strip().lower() not in ("y", "yes", "是"):
         print("已取消。")
@@ -229,7 +277,7 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
             if reason:
                 problems.append(f"{name}：{reason}")
         else:
-            problems.append(f"{name}：{r.result.type}")
+            problems.append(f"{name}：{result_problem(r.result)}")
 
     # 同一批次在两个窗口里一起等结果（第一个窗口还开着，又双击了一次 batch.bat）：只让先拿到记录的那个记账。
     # 改名是原子的，另一个窗口再改就找不到文件了。以前两边都走到这里，这笔钱记两次（2026-12-01 助手审自己旧代码时提出）

@@ -16,10 +16,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ledger  # noqa: E402
-from common import WORKSPACE as ROOT_WS  # noqa: E402
-from common import (CLAUDE_HOME, ENV_FILE, WORKSPACE_HELP, api_client, build_options,  # noqa: E402
-                    is_workspace_error, load_settings, mask)
+try:
+    import ledger  # noqa: E402
+    from common import WORKSPACE as ROOT_WS  # noqa: E402
+    from common import (CLAUDE_HOME, WORKSPACE_HELP, api_client, build_options,  # noqa: E402
+                        is_workspace_error, load_settings, mask)
+    MISSING = None
+except ModuleNotFoundError as _e:
+    # 2026-12-02 审查发现：依赖包没装全时（setup.bat 装到一半断网），以前开头这里就甩出英文报错，
+    # 第 2 项“没装就双击 setup.bat”永远轮不到。先记下来，到第 2 项再说
+    MISSING = _e.name
 
 OK, BAD, WARN = "  [通过]", "  [失败]", "  [注意]"
 
@@ -42,12 +48,19 @@ def main() -> int:
         problems += 1
 
     step(2, "依赖包")
+    missing = 0
     for pkg in ("claude-agent-sdk", "anthropic", "python-dotenv"):
         try:
             print(f"{OK} {pkg} {version(pkg)}")
         except Exception:
             print(f"{BAD} 没装 {pkg}，请双击 setup.bat")
-            problems += 1
+            missing += 1
+    if MISSING:
+        print(f"{BAD} 缺少 {MISSING}（安装没有完成），请双击 setup.bat")
+        missing += 1
+    if missing:
+        print("\n依赖包没装全，其余检查先跳过。双击 setup.bat 重新安装（要联网），装好后再运行一次。")
+        return 1
 
     step(3, "Claude 程序（SDK 自带）")
     import claude_agent_sdk
@@ -78,11 +91,13 @@ def main() -> int:
     s = load_settings()
     key = s["api_key"]
     if not key:
-        print(f"{BAD} .env 里还没填 key。打开 {ENV_FILE}，在 ANTHROPIC_API_KEY= 后面粘贴，保存后再运行。")
+        # key 在图形界面里粘贴（README 安装第 3、4 步），不让人去手改 .env（2026-12-02 审查发现）
+        print(f"{BAD} 还没填 API key。双击 gui.bat 打开图形界面，在“设置”里粘贴 key、点“验证并保存”"
+              "（第一次打开会自动弹出；怎么创建 key 见 README 安装第 3 步）。")
         print("\n还差这一步，其余检查先跳过。")
         return 1
     if not key.startswith("sk-ant-"):
-        print(f"{BAD} key 应该以 sk-ant- 开头，现在是 {mask(key)}")
+        print(f"{BAD} key 应该以 sk-ant- 开头，现在是 {mask(key)}。在图形界面的“设置”里重新粘贴一下。")
         return 1
     print(f"{OK} 已读取 {mask(key)}")
     if s["workspace_id"]:
@@ -107,7 +122,8 @@ def main() -> int:
               s["worker_model"], s["batch_model"]}
     print(f"{OK} key 有效，账号可用 {len(ids)} 个模型")
     for m in sorted(needed):
-        print(f"{OK if m in ids else WARN} {m}{'' if m in ids else ' —— 账号里没有这个模型，请检查 .env 拼写'}")
+        # 模型在图形界面里选，不让人去手改 .env（2026-12-02 审查发现）
+        print(f"{OK if m in ids else WARN} {m}{'' if m in ids else ' —— 账号里没有这个模型，在图形界面的 设置（帮手、批量处理等在 设置 → 更多设置）里换一个'}")
     print(f"  {ledger.cycle_summary()}")
 
     step(6, "附加工具（免费）")

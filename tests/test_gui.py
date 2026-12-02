@@ -298,8 +298,10 @@ class GoalQueue(unittest.IsolatedAsyncioTestCase):
             self.toasts.append(text)
         self.r.start_goal, self.r.toast = fake_start_goal, toast
 
-    async def finish_current_job(self):
+    async def finish_current_job(self, goal_turn=None):
         self.r.busy = True
+        # 真实流程里目标的那一轮开始时会记 goal_in_turn（排队汇总只记“刚结束的目标”，2026-12-02 改）；这里照着模拟
+        self.r.goal_in_turn = bool(self.r.goal) if goal_turn is None else goal_turn
 
         async def nothing():
             pass

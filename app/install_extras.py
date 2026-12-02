@@ -40,7 +40,7 @@ PY_PACKAGES = [   # 2026-11-14 测试过的版本
     "jinja2~=3.1.6", "tabulate~=0.10.0", "charset-normalizer~=3.5.2", "markitdown[docx,pptx,xlsx,pdf]~=0.1.9",
 ]
 NODE_OVERRIDES = {"fflate": "^0.8.3", "image-size": "^2.0.3"}
-NODE_LOCK = ROOT / "app" / "tools-node-lock.json"     # 测试过的完整依赖树（44 个包）
+NODE_LOCK = ROOT / "app" / "tools-node-lock.json"     # 测试过的完整依赖树（43 个包；锁文件里另有一条是根项目自己）
 # anthropics/skills 2026-11-14 的提交 “Update docx, pptx, xlsx, and pdf skills (#2217)”，和现在装着的一模一样
 SKILLS_COMMIT = "1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064"
 SKILLS_ZIP = f"https://github.com/anthropics/skills/archive/{SKILLS_COMMIT}.zip"
