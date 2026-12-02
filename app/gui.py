@@ -140,6 +140,45 @@ GOAL_PROMPT = """目标：{goal}
 3. 做完后自己验证（运行、打开、读回文件、检查输出）；
 4. 最后汇报：做了什么、交付物在哪里、怎么验证的。
 除非缺少只有我能提供的信息，否则不要停下来问我。"""
+# ---- /audit：分头审代码。还是一个目标（验收、预算、排队、核对都照旧），只是开头的说明换成“分角度派审查员、再推翻‘没问题’”。
+# 2026-11-30、12-01 实测一个人从头审到尾：已知问题 21 个只完整找到 6 个，报出来的 31 条 0 条错；漏掉的多半写在“查过没问题”里、
+# 或是跨几个文件和流程的连锁问题。12-01 晚上按方面分给 4 个审查同时审现版代码，找出的真问题明显多
+AUDIT_TAG = "分头审代码："        # 目标文字带这个开头就是 /audit：排队、钱不够时“仍然开始”、继续目标都原样带着，不用另记
+AUDIT_PROMPT = """目标：{goal}
+
+这是一次代码审查，请分头审。实测一个人从头读到尾，已知问题只能完整找到三分之一左右，而且报出来的几乎都对——漏掉的多半是报告里写成“查过没问题”的地方，和跨好几个文件、好几个流程的连锁问题。所以这样做：
+1. 先摸清要审的代码（可以派帮手 scout）：有哪些部分、从哪些入口进来、关键的规则和数据在哪几处被读写。用任务清单工具（TaskCreate）列计划，做的过程中用 TaskUpdate 更新。
+2. 把审查分成 3 到 5 个角度，在同一条回复里一次发出几个 Agent 调用（subagent_type 都填 reviewer），让审查员同时审。给每个审查员：要审的文件夹、它负责的角度和该从哪些入口或文件看起、我的原话要求、写实验脚本的草稿文件夹 output/审查脚本/<角度>/。不要告诉它你觉得哪里没问题。
+   - 角度按“问题会出在哪”来分，不要只按文件分；至少一个角度专门顺着流程跨文件追：同一条规则、同一份数据的所有入口（界面、命令行、批量、重试、恢复、换一天）是不是一致，一处改了状态以后别处还对不对。
+3. 审查员都交回以后，把它们说“查过、挡得住、没问题”的地方全部收集起来（包括你自己觉得没问题的），再派一个审查员（同样是 reviewer）专门去推翻这些说法：换各种写法、边界值、异常顺序真去试。它推翻的算进问题。
+4. 合并去重：每一条你都自己打开引用的那几行确认，确认不了的标“存疑”；同一个根因的合成一条。按严重程度排序，每条写清楚文件和行号、怎么触发、影响多大、建议怎么改。
+5. 报告里“查过没问题”的部分，只写真去试过的，并写明试了什么；只读过代码、没试的写“没实测”。
+6. 照我的要求保存报告（我没说放哪就放 output/），最后汇报：发现几条、最严重的是哪几条、报告在哪。
+不要修改被审的代码（实验脚本只写在草稿文件夹里）。除非缺少只有我能提供的信息，否则不要停下来问我。"""
+
+
+def is_audit(text: str) -> bool:
+    return str(text or "").startswith(AUDIT_TAG)
+
+
+def goal_prompt(text: str) -> str:
+    return AUDIT_PROMPT.format(goal=text[len(AUDIT_TAG):]) if is_audit(text) else GOAL_PROMPT.format(goal=text)
+
+
+def goal_text_of(m: dict) -> str:
+    """网页发来的目标：/audit 发的带 audit 标记，这里加上开头。钱不够时点“仍然开始”，网页把加过开头的原样发回来，不再加一次。"""
+    text = str(m.get("text", "")).strip()
+    rest = text[len(AUDIT_TAG):].strip() if is_audit(text) else text
+    if not rest:
+        return ""
+    return AUDIT_TAG + rest if m.get("audit") or is_audit(text) else text
+
+
+def goal_display(text: str) -> str:
+    """对话里、排队栏里显示的命令：/audit 去掉内部用的开头，看起来就是你打的那句。"""
+    return f"/audit {text[len(AUDIT_TAG):]}" if is_audit(text) else f"/goal {text}"
+
+
 # 验收通过后的核对：让主模型派核对员（另一个模型、全新上下文）逐条对照原始资料核对成品，再按结果改成品。
 # 实测自动审查报告里约 9% 的结论是错的、36% 只对一半（多是心算的数字、没实测的“很少发生”），验收员只看汇报查不出来
 CHECKERS_MARK = "<<派核对员>>"       # 验收后的核对、/review 里“怎么派核对员”这一句：按设置里的核对员模型换成下面的话
@@ -521,8 +560,10 @@ def req_report(reqs: list[dict], keep: int = 80) -> dict:
 
 def queue_label(q: dict) -> str:
     """排队那一栏显示的字（取消排队时也按它来对：前面那条刚发出去、位置变了也不会删错）。"""
-    prefix = "/goal " if q.get("goal") else ""
-    return prefix + short_mid(q.get("display") or q.get("text") or "（文件）", 60 - len(prefix))
+    if q.get("goal") and not q.get("display"):
+        cmd, rest = goal_display(str(q.get("text") or "")).split(" ", 1)
+        return f"{cmd} " + short_mid(rest, 59 - len(cmd))
+    return short_mid(q.get("display") or q.get("text") or "（文件）", 60)
 
 
 def dropped_note(items: list[dict]) -> str:
@@ -771,7 +812,7 @@ class Runner:
                 # “更多设置”里的帮手、核对员、备用模型和 1 小时缓存：Claude 程序连接时才拿到。以前改了不重连，
                 # 界面这边已经按新的核对员算派几个、要剩多少钱，实际跑的还是旧的
                 *(self.s.get(k) for k in ("checker_model", "deep_checker_model", "scout_model", "researcher_model",
-                                          "worker_model", "fallback_model", "cache_1h", "sandbox")))
+                                          "worker_model", "fallback_model", "reviewer_model", "cache_1h", "sandbox")))
 
     def params_with_approval(self) -> tuple | None:
         """Claude 程序那边只是切换了审批模式：连接参数里只更新这一项。以前整组换成“想要的”，
@@ -996,13 +1037,14 @@ class Runner:
         out.append((self.s["budget"] - spent, "这个对话的花费上限"))
         return sorted(out, key=lambda x: x[0])
 
-    def goal_shortfall(self, new_session: bool = False) -> str | None:
+    def goal_shortfall(self, new_session: bool = False, audit: bool = False) -> str | None:
         """开工前估一下剩的钱够不够做完一个目标：按这个模型最近做的目标一般花多少（中间值，至少 3 个才估）。
-        够（或者没有可参考的）返回 None；不够返回一句说明。目标预算不算在内：那是你有意设的，到了可以点“继续目标”。"""
+        够（或者没有可参考的）返回 None；不够返回一句说明。目标预算不算在内：那是你有意设的，到了可以点“继续目标”。
+        audit：/audit 分头审代码比一般目标贵得多，只跟以前的 /audit 比（也不把它们算进一般目标的估算）。"""
         gm = self.s.get("goal_model") or ""
         model = gm if gm in MODEL_IDS else self.model
         try:
-            fc = ledger.goal_forecast(model)
+            fc = ledger.goal_forecast(model, kind="audit" if audit else "")
         except Exception:  # noqa: BLE001   记录文件坏了之类：不估，照常开始
             log(traceback.format_exc())
             fc = None
@@ -1108,6 +1150,8 @@ class Runner:
         rec = {"id": g.get("id") or "", "t": round(time.time()), "model": g.get("model") or self.model,
                "status": g.get("status"), "cost": round(g.get("spent", 0), 5), "verify": g.get("verify") or "",
                "verify_cost": g.get("verify_cost"), "text": short(g.get("text") or "", 80)}
+        if is_audit(g.get("text") or ""):
+            rec["kind"] = "audit"            # 开工前估钱时 /audit 只跟 /audit 比
         if rec["id"]:
             await asyncio.to_thread(ledger.record_goal, rec)
         await self.emit_meta()
@@ -1216,7 +1260,7 @@ class Runner:
         await self.emit_meta()
         if await self.cancelled_before_start("这个目标"):
             return
-        self.start_job(self._turn(GOAL_PROMPT.format(goal=text), display=f"/goal {text}"))
+        self.start_job(self._turn(goal_prompt(text), display=goal_display(text)))
 
     def new_goal(self, text: str, base: str) -> dict:
         """一个新目标的进度记录。id、model 用来记花费（goals.jsonl），下次开工前按它估钱够不够。"""
@@ -1268,7 +1312,7 @@ class Runner:
             await self.drop_queue(text, f"{hit[1]}。" + ("可以在设置里调高每月上限。" if hit[0] == "month"
                                                          else "每日上限明天会自动恢复，也可以在设置里调高。"))
             return
-        short_of = None if force else await asyncio.to_thread(self.goal_shortfall, True)
+        short_of = None if force else await asyncio.to_thread(self.goal_shortfall, True, is_audit(text))
         if short_of:
             await self.drop_queue(text, f"{short_of}。没人看着的时候做到一半停下，花的钱就白花了，所以排着的先不开始。")
             return
@@ -2409,7 +2453,7 @@ def settings_json(s: dict) -> dict:
 # 设置页“更多设置”里的模型：.env 的名字 → 设置字典里的名字
 MORE_MODEL_KEYS = {"CHECKER_MODEL": "checker_model", "DEEP_CHECKER_MODEL": "deep_checker_model",
                    "SCOUT_MODEL": "scout_model", "RESEARCHER_MODEL": "researcher_model", "WORKER_MODEL": "worker_model",
-                   "FALLBACK_MODEL": "fallback_model", "BATCH_MODEL": "batch_model"}
+                   "FALLBACK_MODEL": "fallback_model", "BATCH_MODEL": "batch_model", "REVIEWER_MODEL": "reviewer_model"}
 
 
 def more_settings_env(more: dict) -> dict | str:
@@ -3246,7 +3290,7 @@ async def on_ws_message(ws, m: dict) -> None:
         return
     if kind == "goal" and r.busy:
         # 目标也能排队：一个做完接着下一个，每个在新对话里做（各管各的，不背着上一段的上下文，省钱）
-        text = str(m.get("text", "")).strip()
+        text = goal_text_of(m)
         if text:
             # 点了“仍然开始”（force）的也记着：以前排进来以后丢了这个标记，轮到它时又因为“钱估计不够”整队不做
             r.queue.append({"text": text, "files": [], "goal": True} | ({"force": True} if m.get("force") else {}))
@@ -3306,13 +3350,13 @@ async def on_ws_message(ws, m: dict) -> None:
         if text:
             await r.start_plan(text)
     elif kind == "goal":
-        text = str(m.get("text", "")).strip()
+        text = goal_text_of(m)
         if text:
             # 剩的钱估计不够做完：先问你一句（你点“仍然开始”会带着 force 再发一次）。
             # 估算要读文件（第一次还要翻以前的对话记录）：先占住，免得另一个窗口、闲置压缩这时也开始一件事
             r.busy = True
             try:
-                warn = None if m.get("force") else await asyncio.to_thread(r.goal_shortfall)
+                warn = None if m.get("force") else await asyncio.to_thread(r.goal_shortfall, False, is_audit(text))
             except Exception:  # noqa: BLE001
                 log(traceback.format_exc())
                 warn = None                    # 估不出来就照常开始，别因为估算卡住

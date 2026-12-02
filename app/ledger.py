@@ -335,11 +335,12 @@ def backfill_goals() -> int:
     return len(found)
 
 
-def goal_forecast(model: str) -> dict | None:
-    """这个模型最近做完的目标一般花多少：中间值、最少、最多。停下没做完的不算（花费只是一部分）。"""
+def goal_forecast(model: str, kind: str = "") -> dict | None:
+    """这个模型最近做完的目标一般花多少：中间值、最少、最多。停下没做完的不算（花费只是一部分）。
+    kind："audit" 只看 /audit 分头审代码（贵得多），空着只看一般目标。"""
     import statistics
     costs = [float(d.get("cost") or 0) for d in goal_rows()
-             if d.get("model") == model and d.get("status") in ("done", "unknown")]
+             if d.get("model") == model and d.get("status") in ("done", "unknown") and (d.get("kind") or "") == kind]
     costs = [c for c in costs if c > 0][-FORECAST_KEEP:]
     if len(costs) < FORECAST_MIN:
         return None

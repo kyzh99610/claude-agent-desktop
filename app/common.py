@@ -250,6 +250,8 @@ def load_settings() -> dict:
         # Opus 41 条里 6 条，两天合起来 Sonnet 74 条里 11 条（15%）、Opus 98 条里 16 条（16%）。核对员本身 Sonnet $0.59/$1.12、
         # Opus $1.65/$1.81，约一半。前天在有标准答案的两份报告上 Opus 略好（全中 8 对 6）。想要最细就填 claude-opus-5-5
         "deep_checker_model": g("DEEP_CHECKER_MODEL", DEEP_CHECKER_DEFAULT),
+        # /audit 分头审代码时派的审查员用哪个模型（高思考档，同时派几个）
+        "reviewer_model": g("REVIEWER_MODEL", REVIEWER_DEFAULT),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
@@ -999,6 +1001,20 @@ def build_agents(s: dict, shell: str | None = None) -> dict:
             effort="high",
             background=False,
         ),
+        # 审查员：/audit 分头审代码时，主模型按角度同时派几个；能写小脚本实测（只写在给它的草稿文件夹里），不改被审的代码
+        "reviewer": AgentDefinition(
+            description=(
+                "Code reviewer for one assigned angle of a codebase (used by /audit). Give it the folder to review, its "
+                "angle and the entry points or files to start from, the user's own request, and a scratch folder for its "
+                "test scripts; or a list of 'checked, no problem' claims to try to break. Do not tell it what you think "
+                "is fine. It traces flows across files, tests with small scripts, and returns problems with file:line."
+            ),
+            prompt=REVIEWER_PROMPT,
+            tools=["Read", "Glob", "Grep", "Write", shell],
+            model=s.get("reviewer_model") or REVIEWER_DEFAULT,
+            effort="high",
+            background=False,
+        ),
     }
 
 
@@ -1038,6 +1054,22 @@ If the report reviews a code change (a diff or commit), or you are asked to revi
 (c) for every function whose behaviour or side effects changed, check all its callers, including callers added in the same change, and whether any of them now hits the new behaviour where it should not.
 Do not create, modify or delete any file; run commands only to read or calculate.
 Reply in the report's language, one line per item: item | verdict (属实 / 部分属实 / 不属实 / 存疑) | evidence (file:line or URL) | what exactly must be corrected. Then one line with the count of each verdict, then the important problems the report missed, one per line with file:line (or 无)."""
+
+# 审查员（/audit 分头审代码时派）：2026-11-30、12-01 让助手审自己旧版代码，一个人从头审到尾，已知问题 21 个只完整找到 6 个
+# （报出来的 31 条 0 条错：准，但漏）；漏掉的多半写在“查过没问题 / 做得好”里，或是跨几个文件、几个流程的连锁问题。
+# 12-01 晚上把现版代码按方面分给 4 个审查同时审，找出的真问题明显多。所以分角度同时派几个审查员，再派一个专门推翻“没问题”
+REVIEWER_DEFAULT = "claude-sonnet-5-5"
+REVIEWER_PROMPT = """You review one assigned part or angle of a codebase for real problems. You did not write this code and nobody has checked it: assume nothing works until you have seen it work.
+Look for real problems: wrong results, crashes, lost or double-counted data, security holes, limits or checks that can be bypassed, behaviour that contradicts the docs or the UI text. For each one give file:line, the exact trigger (inputs or steps), what goes wrong and how bad it is, and a suggested fix.
+How to work:
+1. Follow the flow, not just the file. For every rule, check, limit or piece of data in your angle, Grep for every place that reads, writes or enforces it, including the other entry points (GUI, command line, batch jobs, retries, resume after a restart, a new day or month, a second window) and callers in other files. A check that exists on one path but not on another is a finding.
+2. Test instead of assuming. Before you call something fine (a check blocks an input, a total adds up, a limit cannot be passed), try to break it with a small script: the same input written several ways (relative and absolute paths, ~ or $HOME, /c/ style, 8.3 short names, leading or trailing spaces and dots, other letter case, wildcards, escapes and quoting), odd values (0, negative, empty, inf, nan, 1e999, huge, wrong type), files saved by other programs (BOM, other encodings, locked), and odd orders (stopped or crashed half-way, two at once, resumed after a restart).
+   Import the code's own modules or run its offline tests. Write new scripts only in the scratch folder you were given. Never edit or delete the code under review, never start its servers, and never run anything that calls a paid API.
+3. If you are given a list of "checked, no problem" claims instead of an angle, try to break each of them the same way, and report which held (and what you tried) and which broke (with the input that broke it).
+Reply in the user's language:
+- Problems, most severe first, one per line: severity | file:line | trigger | what goes wrong | fix | how you confirmed it (script output, test run, or code reading only).
+- Checked and held: what you looked at and found fine, with what you tried; mark the ones you only read and did not test as "只读过，没实测".
+- Not checked: parts of your angle you did not get to."""
 
 
 # 主 agent 可用的内置工具。只列需要的，工具越少，每次请求带的说明越短。

@@ -1407,6 +1407,8 @@
             <h4>核对员</h4>
             <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', 'Haiku 三个（推荐）：一份约 $0.3'], ['claude-sonnet-5-5', 'Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多']])}</div>
             <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.6–2.2，实测差不多准']])}</div>
+            <h4>分头审代码（/audit）</h4>
+            <div class="more-row"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', 'Sonnet（默认）：同时派几个，高思考档'], ['claude-opus-5-5', 'Opus：单价贵一倍']])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
@@ -2134,6 +2136,7 @@
     { cmd: '/goal', args: '目标', desc: '给一个目标，Agent 会一直干到验收通过（最多继续 10 次）。正在干活时也能发：排队，做完一个在新对话里接着下一个。/goal 停止 可以退出' },
     { cmd: '/plan', args: '任务', desc: '先出方案：Agent 只读文件、想清楚步骤，你批准后才动手。大任务先看方案，方向不对不白花钱' },
     { cmd: '/review', desc: '核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑；/review 深度 高思考档逐条细查（约 $0.7–1.3，抓到的错多一倍）' },
+    { cmd: '/audit', args: '要审什么', desc: '分头审代码（也可以打 /审代码）：先分成几个角度，同时派几个审查员各审一块、写小脚本实测，再派一个专门推翻“查过没问题”的说法，最后合并成一份报告。比一个人从头审到尾找得全，也贵几倍。和 /goal 一样会一直做到验收通过、能排队' },
     { cmd: '/new', desc: '开始新对话（Ctrl+N）' },
     { cmd: '/compact', desc: '压缩上下文：把前面的内容总结成要点，后面每一轮更便宜' },
     { cmd: '/handoff', desc: '把进度写进 PROGRESS.md，再开新对话接着干' },
@@ -2154,7 +2157,9 @@
 
   function runCommand(text) {
     const m = text.match(/^(\/\S+)\s*([\s\S]*)$/);
-    const name = m ? m[1].toLowerCase() : '';
+    const ALIASES = { '/审代码': '/audit' };
+    const typed = m ? m[1].toLowerCase() : '';
+    const name = ALIASES[typed] || typed;
     const arg = m ? m[2].trim() : '';
     const c = COMMANDS.find((x) => x.cmd === name);
     if (!c) { toast(`不认识 ${name}，输入 / 看看有哪些命令`, 'error'); return false; }
@@ -2171,6 +2176,11 @@
         }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
         send({ type: 'goal', text: arg }); askNotifyPermission(); stick = true; return true;
+      }
+      case '/audit': {
+        if (!arg) { toast('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output', 'info', 6000); return false; }
+        // 后台把它当成一个目标（验收、预算、排队都一样），只是开头的说明换成“分头审”；退出也用 /goal 停止
+        send({ type: 'goal', text: arg, audit: true }); askNotifyPermission(); stick = true; return true;
       }
       case '/plan': {
         if (!arg) { toast('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表', 'info', 6000); return false; }

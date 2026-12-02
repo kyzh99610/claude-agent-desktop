@@ -861,7 +861,7 @@ class GoalForecast(WithTempLedger):
         估出来钱不够、页面去问你的时候，排进来的那句接着发出去"""
         import time as _time
 
-        def slow_shortfall(new_session=False):
+        def slow_shortfall(new_session=False, audit=False):
             _time.sleep(0.3)
             return "今天的额度只剩约 $0.10"
         sent, started = [], []
