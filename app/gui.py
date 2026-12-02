@@ -43,7 +43,9 @@ os.environ.setdefault("PYTHONUTF8", "1")
 os.environ["CLAUDE_CONFIG_DIR"] = str(CLAUDE_HOME)
 
 import activity  # noqa: E402
+import keyproxy  # noqa: E402
 import ledger  # noqa: E402
+import sandbox  # noqa: E402
 import snapshots  # noqa: E402
 from aiohttp import WSMsgType, web  # noqa: E402
 from chat import HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
@@ -303,11 +305,33 @@ def load_token() -> str:
     except OSError:
         pass
     t = secrets.token_urlsafe(24)
-    f.write_text(t, encoding="utf-8")
+    sandbox.write_protected(f, t)       # 拿到口令就能自己批准自己的操作：沙盒里的程序读不到它
     return t
 
 
 TOKEN = load_token()
+SANDBOX_TASK: asyncio.Task | None = None    # 安全沙盒的准备（打标记）：serve() 里在后台开始
+
+
+def sandbox_status(s: dict) -> str:
+    """设置里显示的一句话：安全沙盒现在是什么状态。"""
+    if not sandbox.supported():
+        return "这台电脑不是 Windows，没有安全沙盒"
+    if not s.get("sandbox", True):
+        return "已关闭：Agent 的命令用你的账号直接跑，只靠检查命令文字挡读 key"
+    if SANDBOX_TASK is not None and not SANDBOX_TASK.done():
+        return "正在准备（第一次要给工作文件夹设置权限）"
+    if sandbox.STATE.get("ok") and keyproxy.ACTIVE is not None:
+        return ("已开启：Agent 的命令在低级别沙盒里跑，读不到 .env 和界面口令；Claude 程序不拿真 key。"
+                "沙盒里没有浏览器工具（Edge 在沙盒里起不来），要操作网页时临时关掉沙盒")
+    return sandbox.STATE.get("problem") or "没准备好"
+
+
+def prepare_sandbox() -> dict:
+    """打好安全沙盒要的标记（sandbox.prepare）：存密钥的文件不让沙盒读，工作文件夹和 Claude 程序的配置文件夹让它写。"""
+    return sandbox.prepare(root=ROOT, home=CLAUDE_HOME,
+                           workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
+                           secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", SERVER_FILE], log=log)
 PORT = 0
 STARTED = str(int(time.time()))
 
@@ -744,7 +768,7 @@ class Runner:
                 # “更多设置”里的帮手、核对员、备用模型和 1 小时缓存：Claude 程序连接时才拿到。以前改了不重连，
                 # 界面这边已经按新的核对员算派几个、要剩多少钱，实际跑的还是旧的
                 *(self.s.get(k) for k in ("checker_model", "deep_checker_model", "scout_model", "researcher_model",
-                                          "worker_model", "fallback_model", "cache_1h")))
+                                          "worker_model", "fallback_model", "cache_1h", "sandbox")))
 
     def params_with_approval(self) -> tuple | None:
         """Claude 程序那边只是切换了审批模式：连接参数里只更新这一项。以前整组换成“想要的”，
@@ -764,6 +788,22 @@ class Runner:
             if not self.client:
                 await self._connect()
 
+    async def wait_sandbox(self) -> None:
+        """安全沙盒第一次要把工作文件夹里已有的文件都改一遍标记（后台线程，大文件夹要几十秒）：连 Claude 程序前等它做完。
+        没准备好（比如文件夹在不支持的磁盘上）就按原来的方式跑，并说一声：安全上退了一步，你得知道"""
+        task = SANDBOX_TASK
+        if task is None:
+            return
+        if not task.done():
+            await asyncio.wait([task], timeout=2)
+        if not task.done():
+            await self.notice("info", "第一次开启安全沙盒：正在给工作文件夹设置权限，稍等一会儿（只有这一次）。")
+            await asyncio.shield(task)
+        if not sandbox.STATE.get("ok") and not getattr(self, "sandbox_warned", False):
+            self.sandbox_warned = True
+            await self.notice("error", f"{sandbox.STATE.get('problem') or '安全沙盒没准备好'}。这次按原来的方式运行"
+                                       "（只靠检查命令文字，挡不住所有读 key 的写法）。可以在 设置 → 更多设置 里看沙盒状态。")
+
     async def warm(self) -> None:
         """你开始打字时，提前把 Agent 程序启动好，第一句回得更快（启动不花钱）。"""
         # 正在打开历史对话时不预先启动：以前这时连上，起点按 0 算，“已花”会算成两倍（审查时实测 $5.3 显示成 $10.3）
@@ -777,6 +817,8 @@ class Runner:
     async def _connect(self) -> None:
         params = self.wanted_params()
         s = dict(self.s, cache_1h=False) if self.short_cache else self.s
+        if s.get("sandbox", True):
+            await self.wait_sandbox()
         opts = build_options(s, can_use_tool=self.can_use_tool, resume=self.session_id, stderr=log_stderr)
         # 单个对话的花费上限按整个对话算：重新连接时只给剩下的额度；也不超过这个月、今天剩下的额度
         # （一个 /goal 会在一轮里接着干好几次，中间不经过“发消息前检查”，这里兜底）
@@ -796,6 +838,9 @@ class Runner:
                                    include_partial_messages=True, hooks=hooks)
         client = ClaudeSDKClient(options=opts)
         await client.connect()
+        if opts.cli_path and keyproxy.ACTIVE is not None:
+            # 本机 key 转发只认这个进程的连接：Agent 自己拿替身口令去用会被拒
+            keyproxy.ACTIVE.allow(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
         self.client = client
         self.client_params = params
         # 接着旧对话时，新进程会从对话记录里恢复这个对话的累计花费，报告的累计数从那里接着加（实测）：
@@ -2332,9 +2377,8 @@ def update_env(changes: dict[str, str]) -> None:
     for k, v in changes.items():
         if k not in done:
             lines.append(f"{k}={env_quote(v)}")
-    tmp = ENV_FILE.with_name(".env.tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.replace(tmp, ENV_FILE)
+    # 先建空的临时文件、打上“沙盒不准读”的标记再写 key 进去（以前直接写临时文件再改名，新的 .env 不带标记）
+    sandbox.write_protected(ENV_FILE, "\n".join(lines) + "\n")
 
 
 def settings_json(s: dict) -> dict:
@@ -2349,10 +2393,11 @@ def settings_json(s: dict) -> dict:
         "key_expires": os.environ.get("KEY_EXPIRES", "").strip(), "models": MODELS, "efforts": EFFORTS,
         "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
         "memory": MEMORY_FILE.read_text(encoding="utf-8") if MEMORY_FILE.exists() else "",
+        "sandbox_status": sandbox_status(s),
         # “更多设置”：以前只能在 .env 里改的（你说“怎么天天让我在代码里改，不能做成界面吗”）
         "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
-            "idle_compact": s.get("idle_compact", True),
+            "idle_compact": s.get("idle_compact", True), "sandbox": s.get("sandbox", True),
             "monthly_credit": ledger.monthly_credit(), "cycle_day": ledger._cycle_day(),
             "workspace_id": s.get("workspace_id") or ""},
     }
@@ -2376,7 +2421,7 @@ def more_settings_env(more: dict) -> dict | str:
         if more["batch_effort"] not in EFFORTS:
             return "批量处理的思考深度不对，请重新选一下"
         out["BATCH_EFFORT"] = more["batch_effort"]
-    for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact")):
+    for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact"), ("SANDBOX", "sandbox")):
         if key in more:
             out[env] = "1" if more[key] else "0"
     if "workspace_id" in more:
@@ -3399,13 +3444,19 @@ def pick_port(wait: bool = False) -> int:
 
 
 async def serve(no_window: bool) -> None:
-    global RUNNER
+    global RUNNER, SANDBOX_TASK
     RUNNER = Runner()
+    # Windows 安全沙盒：本机 key 转发（真 key 只在这个进程里），再在后台打标记（第一次要几十秒；连 Claude 程序前会等它）
+    proxy = None
+    if sandbox.supported():
+        proxy = await keyproxy.KeyProxy(lambda: RUNNER.s.get("api_key") or "", log=log).start()
+        SANDBOX_TASK = asyncio.create_task(asyncio.to_thread(prepare_sandbox))
     app = make_app()
     web_runner = web.AppRunner(app, access_log=None)
     await web_runner.setup()
     await web.TCPSite(web_runner, "127.0.0.1", PORT).start()
-    SERVER_FILE.write_text(json.dumps({"port": PORT, "token": TOKEN, "pid": os.getpid()}), encoding="utf-8")
+    # 里面有界面口令：先打上“沙盒不准读”的标记再写（退出时会删掉，下次启动重新建）
+    sandbox.write_protected(SERVER_FILE, json.dumps({"port": PORT, "token": TOKEN, "pid": os.getpid()}))
     log(f"started on {PORT}" + (f" in {WORKSPACE}" if CUSTOM_WS else ""))
     window = None if no_window else open_window(PORT)
     awake, ledger_seen = False, ledger.stamp()
@@ -3452,6 +3503,8 @@ async def serve(no_window: bool) -> None:
         await RUNNER.stop()
         await RUNNER.close_client()
         await web_runner.cleanup()
+        if proxy is not None:
+            await proxy.stop()
         try:
             if json.loads(SERVER_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 SERVER_FILE.unlink()

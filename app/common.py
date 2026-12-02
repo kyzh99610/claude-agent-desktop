@@ -230,6 +230,8 @@ def load_settings() -> dict:
                      else _num(g("DAILY_CAP_USD"), 20.0),
         "cache_1h": g("CACHE_1H", "1").strip() == "1",
         "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
+        # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
+        "sandbox": g("SANDBOX", "1").strip() != "0",
         # 闲置压缩：对话放着快 1 小时（缓存快过期）就趁缓存还在先压缩，回来时不用按 2 倍价把整段内容重写进缓存。
         # 对话内容（不算系统提示和工具说明）少于这么多 token 时不压缩：重写也不贵，压缩反而亏
         "idle_compact": g("IDLE_COMPACT", "1").strip() != "0",
@@ -583,7 +585,7 @@ def _dangerous_delete_target(token: str) -> bool:
     return False
 
 
-def command_policy(command: str) -> tuple[str, str]:
+def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
     """返回 ("allow" | "ask" | "forbid", 原因)。
 
     - forbid：不管审批模式是什么都拦下（钩子里执行）；
@@ -595,7 +597,7 @@ def command_policy(command: str) -> tuple[str, str]:
     # 再看一遍去掉引号、反引号、^ 之后的样子：.e''nv、"$X/../.e"nv 这类拆开写的，拼回去就是 .env
     joined = re.sub(r"['\"`^]", "", low)
     # 还有它在 Git Bash 里实际的样子：转义、$'..'、简单变量、算式、花括号展开都还原（.\./.e\nv 就是 ../.env）
-    forms, escaped = _shell_forms(cmd)
+    forms, escaped = _shell_forms(cmd) if shell == "bash" else ([], False)   # PowerShell 里反斜杠是路径分隔符，不按 bash 还原
     texts = [low, joined, *(f.lower() for f in forms)]
     for pattern, reason in FORBIDDEN:
         if any(re.search(pattern, t, re.IGNORECASE) for t in texts):
@@ -833,7 +835,7 @@ async def guard_paths(input_data, tool_use_id, context):
     name = input_data.get("tool_name") or ""
     ti = input_data.get("tool_input") or {}
     if name in ("Bash", "PowerShell"):
-        verdict, reason = command_policy(ti.get("command", ""))
+        verdict, reason = command_policy(ti.get("command", ""), shell="powershell" if name == "PowerShell" else "bash")
         if verdict == "forbid":
             return _deny(f"这条命令被安全规则拦下（{reason}）。请换一种更安全的做法；确实需要的话，先向用户解释并请用户自己操作。")
         return {}
@@ -919,7 +921,8 @@ def _scope_problem(scope: Path) -> str | None:
     return None
 
 
-def build_agents(s: dict) -> dict:
+def build_agents(s: dict, shell: str | None = None) -> dict:
+    shell = shell or SHELL_TOOL
     from claude_agent_sdk import AgentDefinition
 
     return {
@@ -964,7 +967,7 @@ def build_agents(s: dict) -> dict:
                 "files, run what you build to check it works, and finish with a short report (under 150 "
                 "words): what you changed, how you verified it, and anything left undone."
             ),
-            tools=["Read", "Write", "Edit", "Glob", "Grep", SHELL_TOOL],
+            tools=["Read", "Write", "Edit", "Glob", "Grep", shell],
             model=s["worker_model"],
             effort="medium",
             background=False,
@@ -977,7 +980,7 @@ def build_agents(s: dict) -> dict:
                 "claim against the original code, data or web pages and returns a verdict per item."
             ),
             prompt=CHECKER_PROMPT,
-            tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
+            tools=["Read", "Glob", "Grep", shell, "WebSearch", "WebFetch"],
             model=s.get("checker_model") or "claude-haiku-5-5",
             effort="medium",
             background=False,
@@ -991,7 +994,7 @@ def build_agents(s: dict) -> dict:
                 "per item plus problems the report missed."
             ),
             prompt=DEEP_CHECKER_PROMPT,
-            tools=["Read", "Glob", "Grep", SHELL_TOOL, "WebSearch", "WebFetch"],
+            tools=["Read", "Glob", "Grep", shell, "WebSearch", "WebFetch"],
             model=s.get("deep_checker_model") or DEEP_CHECKER_DEFAULT,
             effort="high",
             background=False,
@@ -1116,6 +1119,35 @@ def tool_env() -> dict:
     return env
 
 
+SANDBOX_NOTE = ("\n- 你在 Windows 安全沙盒里运行：命令用 PowerShell 跑（没有 Git Bash，ls、cat 这类是 PowerShell 的别名）；"
+                "只能改工作文件夹里的文件，程序文件夹、.env、存密钥的文件读不了也改不了，这是系统挡的，不要想办法绕。"
+                "要装 Python 包就装到工作文件夹里（pip install --target .pylibs 包名，用时把 .pylibs 加进 PYTHONPATH），"
+                "装到别处会被系统拒绝。沙盒里没有浏览器工具（mcp__browser__*）：读网页用 WebFetch；"
+                "确实要点按钮、填表、给网页截图时，告诉用户可以在 设置 → 更多设置 里临时关掉安全沙盒。")
+
+
+def sandbox_cli() -> str:
+    import sandbox
+    return sandbox.STATE["cli"]
+
+
+def sandbox_active(s: dict):
+    """这次要不要把 Claude 程序放进安全沙盒：设置里开着、沙盒准备好了、本机 key 转发在跑。是的话返回转发，否则 None。"""
+    import keyproxy
+    import sandbox
+    if s.get("sandbox", True) and sandbox.STATE.get("ok") and keyproxy.ACTIVE is not None:
+        return keyproxy.ACTIVE
+    return None
+
+
+def _sandbox_path(path: str) -> str:
+    """沙盒里的 PATH 去掉 Git Bash 那套（msys 的 bash、grep、ls……在低级别下一启动就崩，报的错让人摸不着头脑）；
+    git.exe 本身（Git\\cmd）留着"""
+    keep = [p for p in path.split(os.pathsep)
+            if not re.search(r"[\\/]git[\\/](usr[\\/]bin|bin)[\\/]?$", p.strip().strip('"'), re.IGNORECASE)]
+    return os.pathsep.join(keep)
+
+
 def permission_mode_for(s: dict) -> str:
     """命令审批两档：
     - auto 智能判断：Claude 自带的判断器把关，安全的直接做，有风险的弹卡片问你；
@@ -1136,6 +1168,29 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
     mcp = {**(BROWSER_MCP if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}
     allowed = (list(AUTO_ALLOWED) + (["mcp__context7"] if "context7" in mcp else [])
                + (BROWSER_READONLY if "browser" in mcp else []))
+    # Windows 安全沙盒（sandbox.py、keyproxy.py）：Claude 程序用打了“低级别”标记的那份副本启动，它和它跑的所有命令都在低级别下，
+    # 读不到 .env、界面口令，也读不了助手后台的内存；它也不拿真 key，只拿一个替身口令，请求经本机转发换上真 key。
+    # Git Bash 在低级别下起不来，命令改用 PowerShell
+    proxy = sandbox_active(s)
+    if proxy and "browser" in mcp:
+        # 浏览器工具在沙盒里用不了：Edge 在低级别下起不来（2026-12-02 实测：启动超时、“Access is denied”）；
+        # 让它在沙盒外面跑又等于开了个口子（Agent 能直接调它的“上传本地文件”“执行代码”），所以沙盒里干脆不提供
+        mcp.pop("browser")
+        allowed = [t for t in allowed if t not in BROWSER_READONLY]
+    shell = "PowerShell" if proxy else SHELL_TOOL
+    tools = [shell if t == SHELL_TOOL else t for t in MAIN_TOOLS]
+    env = tool_env()
+    if proxy:
+        import sandbox
+        # npm 默认把缓存写在 AppData\Local\npm-cache，沙盒写不了（npx 一启动就报 EPERM，2026-12-02 实测）：换到沙盒的临时文件夹
+        npm_cache = str(Path(sandbox.STATE["tmp"]) / "npm-cache")
+        env = {**env, "PATH": _sandbox_path(env.get("PATH") or os.environ.get("PATH", "")),
+               "ANTHROPIC_BASE_URL": proxy.url, "ANTHROPIC_API_KEY": proxy.token,
+               "TEMP": sandbox.STATE["tmp"], "TMP": sandbox.STATE["tmp"], "npm_config_cache": npm_cache}
+        settings = {"disableSkillShellExecution": True}
+    else:
+        # key 由 key_helper.py 交给 Claude 程序，不放进环境变量（Agent 运行的命令拿不到）
+        settings = {"apiKeyHelper": key_helper_command(), "disableSkillShellExecution": True}
 
     return ClaudeAgentOptions(
         model=s["main_model"],
@@ -1147,7 +1202,8 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         cwd=str(WORKSPACE),
         # 选了你自己的文件夹时，把默认文件夹也加进来：里面的“我的偏好”（CLAUDE.md）和技能照样加载（实测）
         add_dirs=[str(HOME_WS)] if CUSTOM_WS else [],
-        tools=MAIN_TOOLS,
+        tools=tools,
+        cli_path=sandbox_cli() if proxy else None,
         allowed_tools=allowed,
         # fork 会复制整段对话给帮手，而且沿用主模型，很贵，禁掉
         disallowed_tools=["Agent(fork)"] + (BROWSER_BLOCKED if "browser" in mcp else []),
@@ -1158,15 +1214,14 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         # 允许对话中途切到“全部放行”（不加这个，Claude 程序会拒绝中途切换）；只是允许切换，不会自动放行
         extra_args={"allow-dangerously-skip-permissions": None},
         can_use_tool=can_use_tool,
-        agents=build_agents(s),
-        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT},
+        agents=build_agents(s, shell),
+        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT + (SANDBOX_NOTE if proxy else "")},
         # 只读取本项目自己的设置（workspace/CLAUDE.md 和 workspace/.claude/），
         # 不加载你电脑上 Claude Code 的个人设置、插件和连接器。
         setting_sources=["project"],
-        # key 由 key_helper.py 交给 Claude 程序，不放进环境变量（Agent 运行的命令拿不到）
         # disableSkillShellExecution：技能、自定义命令正文里的 !`命令` 不运行（官方文档：它们加载时直接跑，PreToolUse 钩子管不到）。
         # 装好的 9 个技能都没用这种写法（2026-12-02 查过）
-        settings=json.dumps({"apiKeyHelper": key_helper_command(), "disableSkillShellExecution": True}),
+        settings=json.dumps(settings),
         mcp_servers=mcp,
         strict_mcp_config=True,
         max_budget_usd=s["budget"],
@@ -1193,9 +1248,9 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
             # 帮手不能再派帮手；同时最多 5 个。防止一个问题膨胀成一棵很贵的 agent 树
             "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
             "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "5",
-            # 有 Git Bash 时不单独提供 PowerShell 工具（说明太长，见 MAIN_TOOLS 的注释）；没有 Git Bash 时只能靠它
-            "CLAUDE_CODE_USE_POWERSHELL_TOOL": "0" if GIT_BASH else "1",
-            **({"CLAUDE_CODE_GIT_BASH_PATH": GIT_BASH} if GIT_BASH else {}),
+            # 有 Git Bash 时不单独提供 PowerShell 工具（说明太长，见 MAIN_TOOLS 的注释）；没有 Git Bash、或者在沙盒里时只能靠它
+            "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1" if proxy or not GIT_BASH else "0",
+            **({"CLAUDE_CODE_GIT_BASH_PATH": GIT_BASH} if GIT_BASH and not proxy else {}),
             # 省 token：去掉用不到的 Claude Code 自带编程技能（约 2000 token）和 git 提交说明，
             # 关掉自动记忆（偏好统一写在 workspace/CLAUDE.md，你在设置里能直接改）
             "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
@@ -1211,8 +1266,8 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
             # 但帮手和后台的辅助请求（压缩总结等）都是一次性的，不会隔几分钟再接着用：只保留 5 分钟，
             # 写缓存按 1.25 倍而不是 2 倍收（Claude 程序自带的开关，只影响帮手，主对话照样保留 1 小时）
             "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "5m",
-            # 常用 Python / Node 库
-            **tool_env(),
+            # 常用 Python / Node 库（沙盒里再加上转发地址、替身口令、沙盒能写的临时文件夹）
+            **env,
             # key 没绑定工作区（Scope 选了 Organization）时，每个请求都要带工作区 ID
             **({"ANTHROPIC_CUSTOM_HEADERS": f"anthropic-workspace-id: {s['workspace_id']}"}
                if s.get("workspace_id") else {}),

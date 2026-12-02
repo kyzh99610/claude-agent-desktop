@@ -846,7 +846,7 @@
     const name = target.home ? 'workspace（默认）' : target.path.split(/[\\/]/).filter(Boolean).pop();
     const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换到“${esc(name)}”？</h2></div>
       <div class="modal-body"><p>之后 Agent 就在这个文件夹里读写文件。${target.home ? '' : `<span class="ws-path">${esc(target.path)}</span>`}</p>
-      <p class="u-sub">每个文件夹有自己的历史对话，当前对话会留在原来的文件夹里，切回去就能看到。“我的偏好”和技能在哪个文件夹都能用。程序会自动重启，几秒钟。</p></div>
+      <p class="u-sub">每个文件夹有自己的历史对话，当前对话会留在原来的文件夹里，切回去就能看到。“我的偏好”和技能在哪个文件夹都能用。程序会自动重启，几秒钟。${target.home ? '' : '开着安全沙盒时，会给这个文件夹加一个“沙盒里的 Agent 可以写”的权限标记（只影响低级别的程序，你平时用不受影响）；第一次换过去要多等一会儿。'}</p></div>
       <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn primary" data-a="go">换过去</button></div></div></div>`);
     const choice = await askChoice(back);
     if (choice !== 'go') return;
@@ -1417,6 +1417,9 @@
               <option value="1" ${s.more.cache_1h ? 'selected' : ''}>1 小时（默认）：适合看一看、想一想再回复</option>
               <option value="0" ${s.more.cache_1h ? '' : 'selected'}>5 分钟：写缓存便宜些，但隔久了回复要重写缓存</option></select></div>
             <label class="switch" style="margin-bottom:8px;font-size:13.5px"><input id="more-idle_compact" type="checkbox" ${s.more.idle_compact ? 'checked' : ''}><span>闲置压缩：对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写缓存</span></label>
+            <h4>安全</h4>
+            <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，没有浏览器工具（读网页照常能用）</span></label>
+            <div class="card-tip" style="margin:0 0 10px">现在：${esc(s.sandbox_status || '')}</div>
             <h4>批量处理（batch.bat，五折）</h4>
             <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>

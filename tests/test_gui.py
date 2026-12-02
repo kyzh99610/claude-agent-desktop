@@ -130,7 +130,8 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(upd.call_args[0][0]["WORKSPACE_ID"], "wrkspc_01AbCd")
         more = gui.settings_json(r.s)["more"]                               # 设置页拿得到现在的值
         self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "idle_compact",
-                                                                         "monthly_credit", "cycle_day", "workspace_id"})
+                                                                         "monthly_credit", "cycle_day", "workspace_id",
+                                                                         "sandbox"})
 
     async def test_saving_settings_keeps_this_conversation_and_switches_approval_live(self):
         """2026-11-26 审查：保存设置不再把当前对话的模型换回默认；审批方式马上切换（正在干活的这一轮也是）；
