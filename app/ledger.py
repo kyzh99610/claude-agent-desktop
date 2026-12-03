@@ -7,10 +7,13 @@
 from __future__ import annotations
 
 import calendar
+import contextlib
 import csv
 import datetime as dt
+import math
 import os
 import threading
+import time
 
 from common import LOGS
 
@@ -18,6 +21,78 @@ USAGE_CSV = LOGS / "usage.csv"
 PENDING_CSV = LOGS / "usage-pending.csv"   # usage.csv 被别的程序锁住时先记在这里，能写了自动并回去
 _lock = threading.Lock()   # 账本可能被几个线程同时写
 FIELDS = ["time", "tool", "session_id", "cost_usd", "input", "output", "cache_read", "cache_write", "models"]
+UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
+# Excel 打开再保存会把时间改成本机的写法（还去掉秒）。2026-12-03 /audit 审旧版时实测：以前这些行整行丢掉，账本算成 $0
+TIME_FORMATS = ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M", "%m/%d/%Y")
+
+
+def parse_time(s) -> dt.datetime:
+    """账本里的时间：程序写的是 2026-12-03T09:48:00；Excel 存过的可能是 2026/12/3 9:48 或 12/3/2026 9:48。读不懂抛 ValueError"""
+    s = str(s or "").strip()
+    try:
+        return dt.datetime.fromisoformat(s)
+    except ValueError:
+        pass
+    for fmt in TIME_FORMATS:
+        try:
+            return dt.datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    raise ValueError(f"读不懂的时间：{s[:40]}")
+
+
+def parse_cost(v) -> float:
+    """金额：空着算 0；nan、inf、读不懂的抛 ValueError（以前 nan 让合计变成 nan，上限永远不触发）"""
+    x = float(str(v or 0).replace("$", "").replace(",", "").strip() or 0)
+    if not math.isfinite(x):
+        raise ValueError(f"读不懂的金额：{v}")
+    return x
+
+
+def is_calibration(row: dict) -> bool:
+    """按网页余额校准补记的那一笔。以前按“模型”一列写的“校准”两个字认：账本在 Excel 里存成 GBK 以后这两个字成了乱码，
+    整笔校准差额被算进“今天”，每日上限被误拦（2026-12-03 /audit 审旧版时实测）。改按 tool=adjust、没有对话编号认"""
+    return row.get("tool") == "adjust" and not (row.get("session_id") or "").strip()
+
+
+@contextlib.contextmanager
+def _file_lock(wait: float = 3.0):
+    """跨程序的锁：界面、命令行版、批量处理可能同时记账。以前只有本程序里的线程锁，
+    几个程序同时写时会丢行、出现重复的表头（2026-12-03 /audit 审旧版时实测，6 个程序各记 40 笔只剩 200 来笔）。
+    等不到锁（另一个程序卡住了）就照常写：宁可有极小概率乱一行，也不让记账卡住"""
+    try:
+        import msvcrt
+    except ImportError:          # 不是 Windows
+        yield
+        return
+    f = None
+    locked = False
+    try:
+        f = open(USAGE_CSV.with_name("usage.lock"), "a+b")     # 跟着账本放（几个程序同时记账时轮流来）
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if f is not None:
+            if locked:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            f.close()
 
 
 def _cycle_day() -> int:
@@ -49,16 +124,38 @@ def cycle_start(today: dt.date | None = None) -> dt.date:
 
 def record(tool: str, session_id: str, cost: float, usage: dict | None = None, models: str = "") -> None:
     usage = usage or {}
-    with _lock:
+    try:
+        cost = float(cost)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(cost):      # nan / inf 记进去以后整本账的合计都成了 nan，上限再也不触发
+        return
+    with _lock, _file_lock():
         _append(tool, session_id, cost, usage, models)
 
 
 def _write_rows(path, rows: list[dict]) -> None:
-    new = not path.exists()
+    """往账本末尾追加。2026-12-03 /audit 审旧版时实测的几种情况：
+    文件被清空成 0 字节：以前不写表头，下一笔被当成表头，之后每一笔都读不出；
+    最后一行没有换行（手改过）：以前下一笔粘在它后面，两行都坏了；
+    被另存成 UTF-16：以前往里追加 UTF-8，越写越坏，现在当成写不进去，先记到暂存文件"""
+    head, tail = b"", b"\n"
+    try:
+        with path.open("rb") as f:
+            head = f.read(2)
+            if head:
+                f.seek(-1, os.SEEK_END)
+                tail = f.read(1)
+    except FileNotFoundError:
+        pass
+    if head.startswith(UTF16_BOMS):
+        raise OSError(f"{path.name} 存成了 UTF-16")
     with path.open("a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
-        if new:
+        if not head:
             w.writeheader()
+        elif tail not in (b"\n", b"\r"):
+            f.write("\r\n")
         w.writerows(rows)
 
 
@@ -72,6 +169,54 @@ def _read(path) -> list[dict]:
             return list(csv.DictReader(f))
     except OSError:
         return []
+
+
+def ledger_problem() -> str | None:
+    """账本读不懂的地方，给人看的一句话（哪里不对 + 怎么恢复）；都好返回 None。"""
+    p = _ledger_problem()
+    return f"{p[0]}，为了不超支先按到了上限处理。{p[1]}" if p else None
+
+
+def _ledger_problem() -> tuple[str, str] | None:
+    """（哪里不对，怎么恢复），都好返回 None。读不懂时花费上限按“已经到了”处理：
+    以前读不懂的行直接跳过、读不了的文件当空的，账本算成 $0，每月、每日上限静默失效
+    （2026-12-03 /audit 审旧版时实测：清空成 0 字节、Excel 改了时间写法、另存成 UTF-16、被独占打开、手写 nan，都是这样）"""
+    for path in (USAGE_CSV, PENDING_CSV):
+        name = f"logs\\{path.name}"
+        try:
+            with path.open("rb") as f:
+                head = f.read(4)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return f"账本 {name} 读不了（可能正被别的程序独占打开着）", "把那个程序关掉就恢复。"
+        if not head:
+            continue
+        if head.startswith(UTF16_BOMS):
+            return f"账本 {name} 被另存成了 UTF-16 格式，读不懂", "用 Excel 打开它，另存为“CSV UTF-8（逗号分隔）”就恢复。"
+        try:
+            with path.open(newline="", encoding="utf-8-sig", errors="replace") as f:
+                reader = csv.DictReader(f)
+                cols = reader.fieldnames or []
+                if "time" not in cols or "cost_usd" not in cols:
+                    return (f"账本 {name} 的第一行不是表头（可能被清空过、或者改过格式），读不懂",
+                            "用记事本打开，在最前面补一行：" + ",".join(FIELDS) + " 就恢复。")
+                bad = []
+                for row in reader:
+                    if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
+                        continue                         # 空行
+                    try:
+                        parse_time(row.get("time"))
+                        parse_cost(row.get("cost_usd"))
+                    except ValueError:
+                        bad.append(reader.line_num)
+        except OSError:
+            return f"账本 {name} 读不了（可能正被别的程序独占打开着）", "把那个程序关掉就恢复。"
+        if bad:
+            where = "、".join(str(n) for n in bad[:5]) + ("…" if len(bad) > 5 else "")
+            return (f"账本 {name} 有 {len(bad)} 行读不懂（第 {where} 行：时间或金额的写法不对）",
+                    "用记事本打开，改好或删掉这几行就恢复。")
+    return None
 
 
 def _row_key(row: dict) -> tuple:
@@ -137,7 +282,14 @@ def restored_cost(session_id: str | None, projects=None) -> tuple[float, dict] |
     if projects is None:
         from common import CLAUDE_HOME
         projects = CLAUDE_HOME / "projects"
+    # 同一个对话在几个项目文件夹里都有时取最新的那份（以前取找到的第一份，可能是旧的，2026-12-03 /audit 审旧版时实测）
+    found = []
     for f in projects.glob(f"*/{session_id}.jsonl"):
+        try:
+            found.append((f.stat().st_mtime, f))
+        except OSError:
+            continue
+    for _, f in sorted(found, key=lambda x: x[0], reverse=True):
         last = None
         try:
             with f.open(encoding="utf-8", errors="ignore") as fh:
@@ -175,7 +327,7 @@ def session_cost(session_id: str) -> float:
     for row in _all_raw():
         if row.get("session_id") == session_id:
             try:
-                total += float(row.get("cost_usd") or 0)
+                total += parse_cost(row.get("cost_usd"))
             except ValueError:
                 continue
     return total
@@ -188,10 +340,10 @@ def _spent_since(start: dt.datetime, skip_calibration: bool = False) -> float:
     total = 0.0
     for row in _all_raw():
         try:
-            if skip_calibration and row.get("tool") == "adjust" and row.get("models") == CALIBRATION:
+            if skip_calibration and is_calibration(row):
                 continue
-            if dt.datetime.fromisoformat(row["time"]) >= start:
-                total += float(row["cost_usd"])
+            if parse_time(row["time"]) >= start:
+                total += parse_cost(row["cost_usd"])
         except (KeyError, ValueError, TypeError):
             continue
     return total
@@ -230,7 +382,11 @@ def spent_today() -> float:
 
 def spend_cap_hit(s: dict, extra: float = 0.0) -> tuple[str, str, str] | None:
     """每月、每天的花费上限（图形界面、命令行、批量处理共用）。extra：这一轮还没记进账本的花费。
-    到了就返回（哪个上限 month/day，给人看的说明，简短原因），没到返回 None。每日上限是 0 表示不限。"""
+    到了就返回（哪个上限 month/day，给人看的说明，简短原因），没到返回 None。每日上限是 0 表示不限。
+    账本读不懂时返回 ("ledger", 说明, 原因)：说明里已经写了怎么恢复（见 ledger_problem）。"""
+    problem = _ledger_problem()
+    if problem:
+        return "ledger", f"{problem[0]}，花费上限没法算，先按到了上限处理", "账本读不懂", problem[1]
     month, cap = spent_this_cycle(), s["monthly_cap"]
     if month + extra >= cap:
         return "month", f"这个月已经花了约 ${month + extra:.2f}，到了每月上限 ${cap:g}", f"到了每月花费上限 ${cap:g}"
@@ -240,6 +396,11 @@ def spend_cap_hit(s: dict, extra: float = 0.0) -> tuple[str, str, str] | None:
         if today + extra >= daily:
             return "day", f"今天已经花了约 ${today + extra:.2f}，到了每日上限 ${daily:g}", f"到了每日花费上限 ${daily:g}"
     return None
+
+
+def cap_tail(hit, month: str, day: str) -> str:
+    """上限到了以后接在说明后面的那句“怎么办”：每月 / 每日各一句；账本读不懂时是怎么恢复账本"""
+    return hit[3] if hit[0] == "ledger" else month if hit[0] == "month" else day
 
 
 # ---- 目标记录：每个目标做完（或停下）花了多少。开工前按它估“剩的钱够不够做完一个目标” ----
@@ -275,9 +436,14 @@ def goal_rows() -> list[dict]:
         except ValueError:
             continue
         if isinstance(d, dict) and d.get("id"):
+            try:      # 手改坏的行（t、cost 不是数字）跳过。以前排序时出错，开工前估钱和之后记目标都静默失效（2026-12-03 /audit 审旧版时实测）
+                d["t"] = float(d.get("t") or 0)
+                d["cost"] = parse_cost(d.get("cost"))
+            except (TypeError, ValueError):
+                continue
             rows.pop(d["id"], None)
             rows[d["id"]] = d
-    return sorted(rows.values(), key=lambda d: d.get("t") or 0)
+    return sorted(rows.values(), key=lambda d: d["t"])
 
 
 def backfill_goals() -> int:
@@ -292,7 +458,7 @@ def backfill_goals() -> int:
     for row in _all_raw():
         sid = row.get("session_id") or ""
         try:
-            by_session[sid] = by_session.get(sid, 0.0) + float(row.get("cost_usd") or 0)
+            by_session[sid] = by_session.get(sid, 0.0) + parse_cost(row.get("cost_usd"))
         except ValueError:
             continue
     found = []
@@ -412,6 +578,9 @@ def record_models(tool: str, session_id: str, deltas: dict, fallback_cost: float
     if deltas and sum(d["cost"] for d in deltas.values()) > 0:
         for model, d in deltas.items():
             record(tool, session_id, d["cost"], d, model)
+        gap = round(fallback_cost - sum(d["cost"] for d in deltas.values()), 6)
+        if gap > 0.001:      # 总价比按模型加起来多：差额也记上（以前只记明细，少记了，2026-12-03 /audit 审旧版时提出）
+            record(tool, session_id, gap, {}, "")
     elif deltas:
         model = max(deltas, key=lambda m: deltas[m]["input"] + deltas[m]["output"])
         record(tool, session_id, fallback_cost, sum_deltas(deltas), model)
@@ -433,10 +602,10 @@ def _rows() -> list[dict]:
     for r in _all_raw():
         try:
             rows.append({
-                "time": dt.datetime.fromisoformat(r["time"]),
+                "time": parse_time(r["time"]),
                 "tool": r.get("tool") or "",
                 "session_id": r.get("session_id") or "",
-                "cost": float(r.get("cost_usd") or 0),
+                "cost": parse_cost(r.get("cost_usd")),
                 "input": _tok(r.get("input")),
                 "output": _tok(r.get("output")),
                 "cache_read": _tok(r.get("cache_read")),
@@ -537,8 +706,10 @@ def usage_report(days, titles: dict | None = None) -> dict:
 
     return {
         "range_start": start_date.isoformat() if start_date else None,
+        "problem": ledger_problem(),          # 账本有读不懂的地方：用量页上方说清楚（花费上限这时按到了处理）
         "totals": {**totals, "hit": cache_hit_rate(totals),
-                   "sessions": len({r["session_id"] for r in rows if r["session_id"]}),
+                   # 批量处理那几行记的是批次号，不是对话（以前算成“对话”）
+                   "sessions": len({r["session_id"] for r in rows if r["session_id"] and r["tool"] not in ("batch", "adjust")}),
                    "saved_by_cache": saved_by_cache},
         "models": models,
         "adjust": round(adjust, 4),

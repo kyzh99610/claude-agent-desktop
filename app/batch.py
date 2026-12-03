@@ -186,7 +186,7 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
     if not model_price(model):
         print(f"价格表里没有 {model}，花费按最贵的模型估算和记账（实际以 Console 账单为准）。")
     price = price_for(model, avg_in)     # 按平均每份的长度取价格档
-    est = 0.0
+    est = worst = 0.0
     if price:
         # 输出也估进去：每份按输入长度估、至少 1000、至多 4000 token（输出价是输入的 5 倍，以前只估输入，预估常常只有实际的一两成）
         out_tokens = len(jobs) * min(4000, max(1000, avg_in))
@@ -199,8 +199,12 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
     caps = load_settings()
     hit = ledger.spend_cap_hit(caps, extra=est)
     if hit:
-        print(cap_message(hit[0], caps, est))
+        print(f"{hit[1]}，没有提交。{hit[3]}" if hit[0] == "ledger" else cap_message(hit[0], caps, est))
         return False
+    if worst > est and ledger.spend_cap_hit(caps, extra=worst):
+        # 2026-12-03 /audit 审旧版时提出：估价按输出跟输入一样长算，输出写得更长时，交上去的这一批取回后可能冲过上限
+        print(f"注意：按估价不会超过花费上限，但每份都写到最长（最多约 ${worst:.2f}）时会超过。"
+              "要稳妥的话少放几份，或者在图形界面的 设置 → 花费上限 里调高上限。")
     if input("确认提交吗？[y/N] ").strip().lower() not in ("y", "yes", "是"):
         print("已取消。")
         return False

@@ -21,7 +21,7 @@ try:
     import sandbox  # noqa: E402
     import snapshots  # noqa: E402
     from common import (CLAUDE_HOME, LOGS, PRICES, WORKSPACE, api_error_help, build_options,  # noqa: E402
-                        command_policy, load_settings, model_price, require_api_key)
+                        command_policy, load_settings, model_price, read_spend_caps, require_api_key)
 
     from claude_agent_sdk import (  # noqa: E402
         AssistantMessage,
@@ -249,8 +249,9 @@ def show(msg) -> None:
 def explain_error(msg: ResultMessage) -> None:
     text = " ".join(msg.errors or []) + " " + (msg.result or "")
     if msg.subtype == "error_max_budget_usd" and (hit := ledger.spend_cap_hit(S)):   # 是每月 / 每日上限到了
-        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。"
-                                                    if hit[0] == "month" else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。"))
+        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ledger.cap_tail(
+            hit, "可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。",
+            "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。"))
     elif msg.subtype == "error_max_budget_usd":
         # 上限用 :g 显示：界面里能填 $0.5、$2.5 这样的小数，以前 :.0f 显示成 “$0”“$2”（2026-12-02 审查发现）
         print(f"{RED}[到达单次对话花费上限 ${S['budget']:g}]{RESET} 输入 /new 开新对话，"
@@ -268,11 +269,16 @@ def explain_error(msg: ResultMessage) -> None:
 
 def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
     total = msg.total_cost_usd or 0.0
+    if not total and STATE.cost_seen > 0:     # 结果里没带累计花费：这一轮按 0 算，累计数不动（以前下一轮把整个累计又记一遍）
+        total = STATE.cost_seen
     delta = total - STATE.cost_seen if total >= STATE.cost_seen else total
     STATE.cost_seen = total
     STATE.session_id = msg.session_id or STATE.session_id
     if STATE.session_id:
-        LAST_SESSION.write_text(STATE.session_id, encoding="utf-8")
+        try:
+            LAST_SESSION.write_text(STATE.session_id, encoding="utf-8")
+        except OSError:      # 写不进去也要接着记账（以前抛错，这一轮的花费没记上）
+            pass
 
     deltas = ledger.model_deltas(STATE.model_prev, msg.model_usage)
     turn_usage = ledger.sum_deltas(deltas)
@@ -325,11 +331,16 @@ def budget_left() -> float:
 
 async def run_turn(client: ClaudeSDKClient, text: str) -> bool:
     """发一句话。这一轮正常做完（拿到成功的结果）返回 True；被上限拦下没发、或者这一轮出错停下返回 False。"""
+    # 花费上限每句话前重新读：在图形界面里调低了，开着的命令行窗口以前一直按启动时的上限发（2026-12-03 /audit 审旧版时实测）
+    try:
+        S.update(read_spend_caps())
+    except Exception:  # noqa: BLE001   设置文件正被改写、读不了：这句话还按原来的上限
+        pass
     hit = ledger.spend_cap_hit(S)      # 每月、每日花费上限（和图形界面同一套设置）
     if hit:
         print(f"{RED}{hit[1]}，这句话没有发出去。"
-              + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if hit[0] == "month"
-                 else "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。") + RESET)
+              + ledger.cap_tail(hit, "可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。",
+                                "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。") + RESET)
         return False
     if STATE.cost_seen >= S["budget"] - 0.005 and text != HANDOFF_PROMPT:
         # 和图形界面一样：到了这个对话的上限就不发（以前照样发，每句话都要多花一次请求才被挡下）
@@ -603,7 +614,18 @@ def main() -> None:
     try:
         asyncio.run(main_async(sys.argv[1:]))
     except KeyboardInterrupt:
-        print(f"\n已中断。{ledger.cycle_summary()}")
+        # 回答到一半按 Ctrl+C：这一轮的结算没等到，账本里少了这笔。对话记录里有 Claude 程序记的累计花费就当场补上
+        # （以前要等下次 /resume 接着这个对话才补，不再接着就永远少记，2026-12-03 /audit 审旧版时提出）
+        note = ""
+        try:
+            sid = STATE.session_id
+            base = ledger.restored_cost(sid) if sid else None
+            missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", "")) if base else 0.0
+            if missing:
+                note = f"补记了这一轮没记上的 ${missing:.4f}。"
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"\n已中断。{note}{ledger.cycle_summary()}")
     except CLINotFoundError:
         print(f"{RED}[找不到 Claude 程序]{RESET} 请双击 setup.bat 重新安装。")
         sys.exit(1)

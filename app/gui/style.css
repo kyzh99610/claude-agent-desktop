@@ -543,11 +543,11 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .memory-box { width: 100%; min-height: 150px; resize: vertical; font: 13.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace; }
 
 /* ---------- 用量面板 ---------- */
-.viz { --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-0: #9aa1ac; --grid: #eceef2; }
+.viz { --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #8a5cd6; --series-0: #9aa1ac; --grid: #eceef2; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .viz { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-0: #6b7280; --grid: #24262b; }
+  :root:not([data-theme="light"]) .viz { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #9b74e0; --series-0: #6b7280; --grid: #24262b; }
 }
-:root[data-theme="dark"] .viz { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-0: #6b7280; --grid: #24262b; }
+:root[data-theme="dark"] .viz { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #9b74e0; --series-0: #6b7280; --grid: #24262b; }
 #usage-view { flex: 1; overflow-y: auto; padding: 4px 24px 40px; }
 .usage-inner { max-width: 1040px; margin: 0 auto; }
 .usage-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 0 18px; }

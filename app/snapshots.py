@@ -5,8 +5,8 @@
 - /undo：把文件恢复到最近一轮 agent 动手之前的样子。
 这个 git 仓库只在你电脑本地，不会上传到任何地方。
 
-默认文件夹（workspace）的存档就在它自己的 .git 里；你自己选的文件夹，存档放在程序文件夹的
-.claude-home/snapshots 里，不往你的文件夹里放任何东西，也不碰它原来的 git。
+存档都放在程序文件夹的 .claude-home/snapshots 里（安全沙盒不准读写那里），不往工作文件夹里放任何东西，
+也不碰你文件夹原来的 git。默认文件夹（workspace）的存档以前在它自己的 .git 里，第一次启动新版时搬过去。
 """
 
 from __future__ import annotations
@@ -19,15 +19,22 @@ from common import CLAUDE_HOME, CUSTOM_WS, SNAPSHOT_SKIP_DIRS, SNAPSHOTS_ON, WOR
 
 AGENT_TAG = "[agent]"
 _available: bool | None = None
-GIT_DIR = (CLAUDE_HOME / "snapshots" / hashlib.sha1(str(WORKSPACE).lower().encode("utf-8")).hexdigest()[:12]
-           if CUSTOM_WS else WORKSPACE / ".git")
+# 2026-12-03 /audit 审旧版、再对照现版实测：默认文件夹的存档以前在 workspace/.git，安全沙盒里的 Agent 改不了它，
+# 却能把整个 .git 改名、自己建一个新的，在 git 设置里放一个“过滤程序”再写个 .gitattributes 指向它；
+# 下一轮程序自己存档（在沙盒外面、能读到 key 的后台里）时 git 就替它运行了这个程序。现在都放到沙盒碰不到的地方
+GIT_DIR = CLAUDE_HOME / "snapshots" / hashlib.sha1(str(WORKSPACE).lower().encode("utf-8")).hexdigest()[:12]
+SAFE_CONFIG = ("[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlogallrefupdates = true\n"
+               "\tsymlinks = false\n\tignorecase = true\n\tautocrlf = false\n"
+               "[user]\n\tname = Claude Agent\n\temail = agent@localhost\n")
+# 只用程序自己定的设置；工作文件夹里套着的别的 git 仓库（Agent 能随便改它的设置）一律不进去看：
+# git status 会进到套着的仓库里再跑一遍 git，那个仓库设置里的“过滤程序”就会在后台里运行
+SAFE_FLAGS = ("-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "-c", "diff.ignoreSubmodules=all",
+              "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false")
 
 
 def _git(*args: str, check: bool = False) -> subprocess.CompletedProcess:
-    where = ["--git-dir", str(GIT_DIR), "--work-tree", str(WORKSPACE)] if CUSTOM_WS else []
     return subprocess.run(
-        # 不跑仓库里的钩子、fsmonitor：Agent 在工作文件夹里改过 .git 设置的话，程序自己存档时也不会替它执行任何程序
-        ["git", "-C", str(WORKSPACE), "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", *where, *args],
+        ["git", "-C", str(WORKSPACE), *SAFE_FLAGS, "--git-dir", str(GIT_DIR), "--work-tree", str(WORKSPACE), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=check,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),   # 不弹黑色命令行窗口
     )
@@ -49,21 +56,48 @@ def _write_exclude() -> None:
                                               + "\n.venv*/\n*.pyc\n", encoding="utf-8")
 
 
+def _move_old_repo() -> None:
+    """默认文件夹以前的存档（workspace/.git）搬到 .claude-home/snapshots，撤销和历史接着用。
+    只搬本程序自己建的（设置里署名是 agent@localhost），你自己建的仓库不动；搬过去以后设置整个换成程序自己的
+    （原来那份 Agent 可能动过），钩子也删掉。搬不动就算了，在新地方重新开始存档。"""
+    old = WORKSPACE / ".git"
+    if CUSTOM_WS or old == GIT_DIR or GIT_DIR.exists() or not (old / "HEAD").is_file():
+        return
+    try:
+        if "agent@localhost" not in (old / "config").read_text(encoding="utf-8", errors="replace"):
+            return
+        GIT_DIR.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old), str(GIT_DIR))
+    except OSError:
+        return
+    try:
+        (GIT_DIR / "config").write_text(SAFE_CONFIG, encoding="utf-8")
+        shutil.rmtree(GIT_DIR / "hooks", ignore_errors=True)
+        (GIT_DIR / "info" / "attributes").unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:      # 搬过来的文件夹带着原来的标记（沙盒能读）：改成和这里别的存档一样，沙盒不准读写
+        import sandbox
+        if sandbox.supported():
+            sandbox.set_label(GIT_DIR, sandbox.PROTECT_TREE)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def ensure_repo() -> None:
     if not available():
         return
+    _move_old_repo()
     if GIT_DIR.exists():
         if CUSTOM_WS:
             _write_exclude()
         return
+    GIT_DIR.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(GIT_DIR)], capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _git("config", "core.bare", "false")
     if CUSTOM_WS:
-        GIT_DIR.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "init", "-q", "--bare", str(GIT_DIR)], capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        _git("config", "core.bare", "false")
         _write_exclude()
-    else:
-        _git("init", "-q")
     # 只对这个本地仓库生效的署名，不改你电脑的全局 git 设置
     _git("config", "user.name", "Claude Agent")
     _git("config", "user.email", "agent@localhost")
@@ -73,7 +107,7 @@ def ensure_repo() -> None:
 
 
 def _dirty() -> bool:
-    return bool(_git("status", "--porcelain").stdout.strip())
+    return bool(_git("status", "--porcelain", "--ignore-submodules=all").stdout.strip())
 
 
 def snapshot_user_changes() -> None:
@@ -106,7 +140,7 @@ def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]
             parts = ln.split("\t")
             if len(parts) >= 2:
                 seen[parts[-1]] = parts[0][:1]
-    for ln in _git(*q, "status", "--porcelain", "-uall").stdout.splitlines():
+    for ln in _git(*q, "status", "--porcelain", "-uall", "--ignore-submodules=all").stdout.splitlines():
         code, path = ln[:2], ln[3:].strip().strip('"').split(" -> ")[-1]
         seen[path] = "D" if "D" in code else "A" if ("?" in code or "A" in code) else "M"
     items = sorted(seen.items(), key=lambda it: it[0].rsplit("/", 1)[-1] not in first) if first else list(seen.items())

@@ -71,10 +71,10 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 忽略 */ } },
   };
-  const MODEL_NAMES = { 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
+  const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
   const modelName = (id) => MODEL_NAMES[id] || id || '其他';
-  // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿，其他灰
-  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3 };
+  // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
+  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4 };
   const modelColor = (id) => `var(--series-${MODEL_SLOT[id] || 0})`;
   function fmtTok(n) {
     n = Number(n || 0);
@@ -446,7 +446,8 @@
 
   const STATUS_LABEL = { A: '新建', M: '修改', D: '删除' };
   // 能直接打开的文件类型；.bat/.vbs/.py/.exe 这类双击会运行的，只在文件夹里显示（服务器那边也同样把关）
-  const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
+  // 和后台 gui.py 的 SAFE_OPEN 一样：旧版 Office（doc xls ppt）、rtf 后台只在文件夹里选中，这里以前写着“打开”（2026-12-03 /audit 提出）
+  const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
   const safeToOpen = (p) => SAFE_OPEN_EXT.has((String(p).split('.').pop() || '').toLowerCase());
   // 这一轮做好的文件（output 里新建或修改的）：直接展开，打开 / 在文件夹中显示（借鉴 WorkBuddy、DeepSeek Harness）
   function renderOutputs(files) {
@@ -573,6 +574,8 @@
       }
       if (/^(https?:|mailto:)/i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; return; }
       if (!href || href.startsWith('#')) return;
+      // //主机/共享、\\主机\共享：网络共享，不当成文件打开（点了会去连那台机器，可能带上 Windows 登录凭据）
+      if (/^[\\/]{2}/.test(href)) { a.removeAttribute('href'); a.title = '网络共享链接，不能直接打开'; return; }
       // 回答里的相对链接（比如 output/报告.xlsx）：在电脑上打开这个文件，而不是打开一个空白的 404 网页
       a.removeAttribute('href');
       a.classList.add('file-link');
@@ -1408,7 +1411,7 @@
             <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', 'Haiku 三个（推荐）：一份约 $0.3'], ['claude-sonnet-5-5', 'Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多']])}</div>
             <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.6–2.2，实测差不多准']])}</div>
             <h4>分头审代码（/audit）</h4>
-            <div class="more-row"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', 'Sonnet（默认）：同时派几个，高思考档'], ['claude-opus-5-5', 'Opus：单价贵一倍']])}</div>
+            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', 'Sonnet（默认）：同时派几个，高思考档'], ['claude-opus-5-5', 'Opus：单价贵一倍']])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
@@ -1653,7 +1656,7 @@
           <div class="t-sub">额度 $${c.credit} · 剩 ${fmtMoney(c.remaining)} · ${daysLeft} 天后到账新额度</div>
           <button class="btn ghost" id="calibrate" style="margin-top:6px" data-tip="本机只能估算。网页（Console）上的剩余额度和这里对不上时，把网页上的数字填进来，以后显示和花费上限都按真实的算">按网页余额校准</button></div>
         <div class="tile"><div class="t-label">花费（所选时间）</div><div class="t-num">${fmtMoney(t.cost)}</div>
-          <div class="t-sub">${t.calls} 次调用 · ${t.sessions} 个对话${t.calls ? ` · 平均每次 ${fmtMoney(t.cost / t.calls)}` : ''}</div></div>
+          <div class="t-sub">${t.calls} 笔记账 · ${t.sessions} 个对话${t.calls ? ` · 平均每笔 ${fmtMoney(t.cost / t.calls)}` : ''}</div></div>
         <div class="tile"><div class="t-label">总 token${helpIcon('tokens')}</div><div class="t-num">${fmtTok(tokensAll)}</div>
           <div class="t-sub">输入 ${fmtTok(t.input + t.cache_read + t.cache_write)} · 输出 ${fmtTok(t.output)}</div></div>
         <div class="tile"><div class="t-label">缓存命中率${helpIcon('hit')}</div><div class="t-num">${t.hit === null ? '—' : Math.round(t.hit * 100) + '%'}</div>
@@ -1676,8 +1679,12 @@
     $('#calibrate').onclick = async () => {
       const v = window.prompt(`网页（Console 的 Billing 页面）上显示的剩余额度是多少美元？\n本机现在估算：已用 ${fmtMoney(c.spent)}，剩 ${fmtMoney(c.remaining)}`, '');
       if (v === null || !v.trim()) return;
+      // 只收数字（可以带 $ 和千位逗号）。以前只填“$”会当成 0，本周期一下变成用完、整个月被拦；“1,79”当成 179（2026-12-03 /audit 审旧版时提出）
+      let num = v.replace(/[$\s]/g, '');
+      if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(num)) num = num.replace(/,/g, '');
+      if (!/^\d+(\.\d+)?$/.test(num)) { toast(`“${v.trim()}” 不是数字。填网页上的剩余额度，比如 123.45`, 'error', 6000); return; }
       try {
-        const r = await post('/api/calibrate', { remaining: Number(v.replace(/[$,\s]/g, '')) });
+        const r = await post('/api/calibrate', { remaining: Number(num) });
         toast(r.note || (Math.abs(r.diff) < 0.005 ? '和网页一致，不用校准' : `已校准：本周期实际已用 ${fmtMoney(r.spent)}（补记 ${r.diff > 0 ? '+' : ''}${fmtMoney(r.diff)}）`), 'ok', r.note ? 8000 : 5000);
         loadUsage();
       } catch (e) { toast(e.message, 'error', 5000); }
@@ -1775,7 +1782,8 @@
     const top = u.models[0], total = u.totals.cost;
     if (top && total > 0) line += ` ${usageRange === 'cycle' ? '这段时间' : '所选时间里'}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
     if (u.adjust && Math.abs(u.adjust) >= 0.01) line += `（另有按网页余额校准${u.adjust > 0 ? '补记' : '减去'}的 ${fmtMoney(Math.abs(u.adjust))}，不分模型。）`;
-    return `<div class="u-plain">${line}</div>`;
+    const warn = u.problem ? `<div class="u-plain"><b class="bad">${esc(u.problem)}</b></div>` : '';
+    return `${warn}<div class="u-plain">${line}</div>`;
   }
   function modelTable(u) {
     if (!u.models.length) return '<div class="u-empty">这段时间还没有用量</div>';

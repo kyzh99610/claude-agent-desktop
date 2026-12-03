@@ -27,7 +27,12 @@ HOME_WS = ROOT / "workspace"
 WORKSPACES_FILE = CLAUDE_HOME / "workspaces.json"   # 最近用过的文件夹、各自能不能自动存档
 # 存密码、密钥的地方（文件夹名或文件名）：Agent 一律不能读
 SENSITIVE_PARTS = {".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".git-credentials", ".netrc", "_netrc",
-                   ".npmrc", ".pypirc", ".cargo", "gcloud", ".credentials.json", ".pgpass"}
+                   ".npmrc", ".pypirc", ".cargo", "gcloud", ".credentials.json", ".pgpass",
+                   # 2026-12-03 /audit 审旧版、对照现版实测：这些读文件工具以前不用问就能读，再用免审批的网页搜索带出去
+                   "psreadline",                                    # PowerShell 的命令历史（常有手敲的密码、令牌）
+                   "user data", "login data", "login data for account",   # Chrome / Edge 的资料夹（登录信息、Cookie）
+                   "logins.json", "key4.db", "cookies.sqlite",      # Firefox
+                   "rclone.conf", ".terraform.d", ".boto", ".s3cfg"}     # 云存储、云服务的凭据
 GUI_PORT = 18765                        # 图形界面的本机端口：Agent 的命令、网页工具都不许访问它（不然能自己批准自己）
 LIVE_PORTS = {GUI_PORT}                 # 18765 被占用时界面会换一个随机端口（gui.py pick_port），换了以后也加进来
 
@@ -213,7 +218,6 @@ def load_settings() -> dict:
         "scout_model": g("SCOUT_MODEL", "claude-haiku-5-5"),
         "researcher_model": g("RESEARCHER_MODEL", "claude-sonnet-5-5"),
         "worker_model": g("WORKER_MODEL", "claude-sonnet-5-5"),
-        "budget": _num(g("SESSION_BUDGET_USD"), 20.0),
         "compact_at": int(min(max(_num(g("COMPACT_AT_TOKENS"), 200000), 100000), 1000000)),
         "batch_model": g("BATCH_MODEL", "claude-sonnet-5-5"),
         "batch_effort": g("BATCH_EFFORT", "low"),
@@ -223,11 +227,7 @@ def load_settings() -> dict:
         "goal_budget": _num(g("GOAL_BUDGET_USD"), 10.0),
         # /goal 用哪个模型：空着就跟当前选的模型一样；填了就在目标开始时换过去、做完换回来
         "goal_model": (g("GOAL_MODEL") or "").strip(),
-        # 整个程序每月最多花多少（本机估算）：到了就不再发新消息。默认等于每月额度，防止额度用完后刷到绑定的银行卡
-        "monthly_cap": _num(g("MONTHLY_CAP_USD"), _num(g("MONTHLY_CREDIT_USD"), 200.0)),
-        # 每天最多花多少（本机时间零点起算）：到了就停，第二天自动恢复。填 0 表示不限
-        "daily_cap": 0.0 if re.fullmatch(r"\$?0+(\.0*)?|off|关|不限", (g("DAILY_CAP_USD") or "").strip().lower())
-                     else _num(g("DAILY_CAP_USD"), 20.0),
+        **spend_caps(g),
         "cache_1h": g("CACHE_1H", "1").strip() == "1",
         "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
         # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
@@ -255,6 +255,25 @@ def load_settings() -> dict:
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
     return s
+
+
+def spend_caps(g) -> dict:
+    """三个花费上限（g 按名字取 .env 里的值）。"""
+    return {
+        "budget": _num(g("SESSION_BUDGET_USD"), 20.0),
+        # 整个程序每月最多花多少（本机估算）：到了就不再发新消息。默认等于每月额度，防止额度用完后刷到绑定的银行卡
+        "monthly_cap": _num(g("MONTHLY_CAP_USD"), _num(g("MONTHLY_CREDIT_USD"), 200.0)),
+        # 每天最多花多少（本机时间零点起算）：到了就停，第二天自动恢复。填 0 表示不限
+        "daily_cap": 0.0 if re.fullmatch(r"\$?0+(\.0*)?|off|关|不限", (g("DAILY_CAP_USD") or "").strip().lower())
+                     else _num(g("DAILY_CAP_USD"), 20.0),
+    }
+
+
+def read_spend_caps() -> dict:
+    """只重新读 .env 里的三个花费上限（不动环境变量）。命令行版每句话前用：在图形界面里调低了上限，
+    开着的命令行窗口以前一直按启动时的上限发（2026-12-03 /audit 审旧版时实测）"""
+    vals = dotenv_values(ENV_FILE, interpolate=False) if ENV_FILE.exists() else {}
+    return spend_caps(lambda k, d=None: vals.get(k) or d)
 
 
 def _num(raw: str | None, default: float) -> float:
@@ -446,7 +465,9 @@ FORBIDDEN = [
     (r"\bset-executionpolicy\b|\bsetx\b", "修改系统设置或永久环境变量"),
     (r"(curl|wget|iwr|invoke-webrequest|irm|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|iex|invoke-expression|"
      r"powershell|pwsh|python|cmd)\b", "下载网上的脚本并直接运行"),
-    (r"(^|[\s\\/'\"=(,:])\.env(?![\w.-])", "读取或修改 .env（里面存着你的 API key）"),
+    # .env.local、.env.bak 这些副本也算（以前只认 .env 本身，cat .env.local 直接放行，2026-12-03 /audit 实测）；
+    # 示例配置 .env.example 这类不放密钥，照样能看
+    (r"(^|[\s\\/'\"=(,:])\.env(?![\w])(?!\.(example|sample|template|dist)\b)", "读取或修改 .env（里面存着你的 API key）"),
     (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", "读取 API key 或 Agent 自己的配置和对话记录"),
     # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子（cd .claude && cat > settings.json 这种分开写的也算）
     (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json|\.claude\b[^\n]*\bsettings[\w.-]*\.json"
@@ -645,8 +666,10 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
     for part in parts:
         words = part.strip().split()
         head = words[0].lower().removesuffix(".exe")
-        if head == "rg" and any(w.lower().startswith(("--pre", "--search-zip")) or w == "-z" for w in words[1:]):
-            return "ask", ""    # rg --pre 会对每个搜到的文件运行一个程序，不算只读
+        if head == "rg" and any(w.lower().startswith(("--pre", "--search-zip", "--hostname-bin", "--hyperlink-format"))
+                                or w == "-z" for w in words[1:]):
+            # rg --pre 会对每个搜到的文件运行一个程序；--hostname-bin 也会运行一个程序（2026-12-03 /audit 对照现版实测），不算只读
+            return "ask", ""
         if head in SAFE_COMMANDS:
             continue
         if head in SAFE_SUBCOMMANDS and len(words) > 1 and words[1].lower() in SAFE_SUBCOMMANDS[head]:
@@ -660,6 +683,10 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
 def _resolve(raw: str) -> Path:
     p = Path(raw)
     p = p if p.is_absolute() else WORKSPACE / p
+    if odd_path(str(p)):
+        # \\主机\共享 这类：不去解析（解析会先连那台机器，连不上要卡 20 多秒，整个后台跟着不响应，还可能把 Windows 登录凭据发过去；
+        # 2026-12-03 /audit 审旧版、对照现版实测 `cd //主机/共享` 在弹卡片之前就卡 21 秒）。留着原样，后面的检查一律拦下
+        return p
     try:
         return p.resolve()
     except OSError:
@@ -1296,6 +1323,9 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
             "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            # git 找仓库时不往上走到程序自己的文件夹：默认文件夹的存档从 workspace/.git 搬走以后（2026-12-03），
+            # 在 workspace 里跑 git 会一路找到程序自己的代码仓库（Agent 的 git reset、git config 就改到程序上了）
+            "GIT_CEILING_DIRECTORIES": str(ROOT),
             **({"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"} if CUSTOM_WS else {}),
             # 提示缓存保留 1 小时（默认 5 分钟）：停下来看一看、想一想再回来，缓存还在
             **({"ENABLE_PROMPT_CACHING_1H": "1"} if s.get("cache_1h", True) else {}),

@@ -83,6 +83,7 @@ class ChatCase(unittest.IsolatedAsyncioTestCase):
                   mock.patch.object(chat, "LAST_SESSION", self.tmp / "last_session.txt"),
                   mock.patch.object(chat, "STDERR_LOG", self.tmp / "cli-stderr.log"),
                   mock.patch.object(chat, "S", self.s),
+                  mock.patch.object(chat, "read_spend_caps", lambda: {}),     # 不读你真实 .env 里的上限
                   mock.patch.object(chat, "ClaudeSDKClient", FakeClient),
                   mock.patch.object(chat.snapshots, "snapshot_user_changes", lambda: None),
                   mock.patch.object(chat.snapshots, "snapshot_agent_turn", lambda *a: False)):

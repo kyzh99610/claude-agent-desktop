@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DEEP_CHECKER_DEFAULT, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
-                    folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask,
+                    folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
                     permission_mode_for, remember_workspace, workspace_problem)
 
 # Agent 运行的 Python 脚本输出中文时不乱码
@@ -143,7 +143,12 @@ GOAL_PROMPT = """目标：{goal}
 # ---- /audit：分头审代码。还是一个目标（验收、预算、排队、核对都照旧），只是开头的说明换成“分角度派审查员、再推翻‘没问题’”。
 # 2026-11-30、12-01 实测一个人从头审到尾：已知问题 21 个只完整找到 6 个，报出来的 31 条 0 条错；漏掉的多半写在“查过没问题”里、
 # 或是跨几个文件和流程的连锁问题。12-01 晚上按方面分给 4 个审查同时审现版代码，找出的真问题明显多
-AUDIT_TAG = "分头审代码："        # 目标文字带这个开头就是 /audit：排队、钱不够时“仍然开始”、继续目标都原样带着，不用另记
+# 2026-12-03 实测打分（同两道题、同一份答案、同一个盲评员，Opus 主模型 + Sonnet 审查员 + 深度核对）：
+# 安全 10 条完整找到 5 条、部分 3 条（一个人审 3 + 1）；花钱 11 条完整 6 条、部分 1 条（一个人审 5 + 1）。
+# 两份报告共 50 条问题，逐条对照代码核实 0 条错（9 条说重了或细节不准）；答案以外还找出现版里还在的真问题（存档用的 git
+# 能被沙盒里的 Agent 借来跑程序、账本读不懂时上限失效等）。花 $10.3 + $10.6（一个人审约 $3.4 一道），35 / 31 分钟。
+# 两边都漏的：伪造“拦下”提示、环境变量里的订阅令牌、核对门槛不看模型、补核对的钱不算进目标、到账日只能填到 28、停下时估价偏低
+AUDIT_TAG ="分头审代码："        # 目标文字带这个开头就是 /audit：排队、钱不够时“仍然开始”、继续目标都原样带着，不用另记
 AUDIT_PROMPT = """目标：{goal}
 
 这是一次代码审查，请分头审。实测一个人从头读到尾，已知问题只能完整找到三分之一左右，而且报出来的几乎都对——漏掉的多半是报告里写成“查过没问题”的地方，和跨好几个文件、好几个流程的连锁问题。所以这样做：
@@ -425,8 +430,8 @@ def explain_result(msg: ResultMessage, budget: float, cap_hit: tuple | None = No
     text = " ".join(msg.errors or []) + " " + (msg.result or "")
     if msg.subtype == "error_max_budget_usd":
         if cap_hit:
-            return (f"{cap_hit[1]}，自动停下了。" + ("可以在设置里调高每月上限，或者等下个月额度到账。" if cap_hit[0] == "month"
-                                                 else "明天会自动恢复；着急的话在设置里调高每日上限。")), "settings"
+            return (f"{cap_hit[1]}，自动停下了。" + ledger.cap_tail(cap_hit, "可以在设置里调高每月上限，或者等下个月额度到账。",
+                                                                 "明天会自动恢复；着急的话在设置里调高每日上限。")), "settings"
         return f"这个对话已经花到上限 ${budget:g}，自动停下了。点“新对话”继续，或者在设置里调高上限。", "new"
     known = api_error_help(text, msg.api_error_status)
     if known:
@@ -736,6 +741,8 @@ class Runner:
         self.nudges = 0                       # 本轮已经提醒它说进展几次了
         self.turn_started = 0.0
         self.last_live_emit = 0.0
+        self.last_cap_check = 0.0             # 这一轮里上次按实时花费查每月 / 每日上限的时间
+        self.cap_stop_sent = False            # 这一轮已经因为每月 / 每日上限停过了
         self.goal: dict | None = None         # /goal 的目标和进度
         self.plan: dict[str, dict] = {}       # Agent 的任务清单（计划）
         self.planning = False                 # /plan：先出方案，批准后才动手
@@ -1309,8 +1316,8 @@ class Runner:
         force：你点过“仍然开始”的，不再估钱够不够（花费上限照常查）。"""
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
         if hit:
-            await self.drop_queue(text, f"{hit[1]}。" + ("可以在设置里调高每月上限。" if hit[0] == "month"
-                                                         else "每日上限明天会自动恢复，也可以在设置里调高。"))
+            await self.drop_queue(text, f"{hit[1]}。" + ledger.cap_tail(hit, "可以在设置里调高每月上限。",
+                                                                        "每日上限明天会自动恢复，也可以在设置里调高。"))
             return
         short_of = None if force else await asyncio.to_thread(self.goal_shortfall, True, is_audit(text))
         if short_of:
@@ -1520,8 +1527,8 @@ class Runner:
         if hit:
             g["status"], g["reason"] = "budget", hit[2]
             await self.update(idx, status="stopped", text=f"还没完成（{say}），但{hit[1]}，先停下。"
-                                                           + ("可以在设置里调高每月上限。" if hit[0] == "month"
-                                                              else "明天会自动恢复，也可以在设置里调高每日上限后点“继续目标”。"))
+                                                           + ledger.cap_tail(hit, "可以在设置里调高每月上限。",
+                                                                             "明天会自动恢复，也可以在设置里调高每日上限后点“继续目标”。"))
             await self.emit_meta()
             return {}
         if g["rounds"] >= g["max"]:
@@ -1584,6 +1591,7 @@ class Runner:
         started = time.time()
         self.turn_started = started
         self.live_cost = 0.0
+        self.last_cap_check, self.cap_stop_sent = started, False
         self.live_streams = {}
         self.live_reqs = []
         self.live_ids, self.live_sub, self.sub_keys = set(), {}, {}
@@ -1663,8 +1671,8 @@ class Runner:
                     "点“新对话”继续，或者在设置里调高“单个对话花费上限”。", "new")
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
         if hit:
-            tail = ("可以在设置里调高“每月花费上限”，或者等下个月额度到账。" if hit[0] == "month"
-                    else "明天会自动恢复；着急的话在设置里调高“每日花费上限”。")
+            tail = ledger.cap_tail(hit, "可以在设置里调高“每月花费上限”，或者等下个月额度到账。",
+                                   "明天会自动恢复；着急的话在设置里调高“每日花费上限”。")
             return f"{hit[1]}，为了不超支，这句话没有发出去。{tail}", "settings"
         return None
 
@@ -1790,6 +1798,18 @@ class Runner:
             g["verify_stop"] = True
             await self.notice("tip", f"核对花到目标预算 ${g['budget']:g} 了，先停下。目标本身已经验收通过。")
             self.bg(self.stop(user=False))
+        if not self.interrupted and not self.cap_stop_sent and time.time() - self.last_cap_check > 5.0:
+            # 这一轮进行中也按实时花费查每月 / 每日上限：Claude 程序手里的额度是连接时算的，
+            # 之后命令行版、批量处理、别的窗口花的钱它看不见，以前这一轮能冲过上限（2026-12-03 /audit 审旧版时提出）
+            self.last_cap_check = time.time()
+            hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s, self.live_cost)
+            if hit and not self.interrupted and not self.cap_stop_sent:
+                self.cap_stop_sent = True
+                if g and g["status"] == "active":
+                    g["status"], g["reason"], g["cut"] = "budget", hit[2], True
+                await self.notice("tip", f"{hit[1]}，这一轮先停下。" + ledger.cap_tail(
+                    hit, "可以在设置里调高每月上限。", "明天会自动恢复，也可以在设置里调高每日上限。"))
+                self.bg(self.stop(user=False))
         if time.time() - self.last_live_emit > 1.0:
             self.last_live_emit = time.time()
             await self.emit({"op": "live", "cost": round(self.live_cost, 5)})
@@ -1986,12 +2006,19 @@ class Runner:
     async def on_result(self, msg: ResultMessage, prompt: str, started: float) -> None:
         self.result_seen = True
         total = msg.total_cost_usd or 0.0
+        if not total and self.cost_seen > 0:
+            # 结果里没带累计花费（None / 0）：这一轮按 0 算、累计数不动。以前累计数被清成 0，下一轮把整个累计又记一遍
+            # （2026-12-03 /audit 审旧版时实测：真实 3.2，记成 6.2）
+            total = self.cost_seen
         delta = total - self.cost_seen if total >= self.cost_seen else total
         self.cost_seen = total
         self.last_turn_cost = delta
         self.session_id = msg.session_id or self.session_id
         if self.session_id:
-            LAST_SESSION.write_text(self.session_id, encoding="utf-8")
+            try:
+                LAST_SESSION.write_text(self.session_id, encoding="utf-8")
+            except OSError:      # 文件被占用、没有权限：以前抛错，这一轮的花费跟着没记上（2026-12-03 /audit 审旧版时实测）
+                pass
         self.result_ok = msg.subtype == "success" and not msg.is_error
         if STOP_NOTICES.get(msg.stop_reason or ""):
             await self.notice("tip", STOP_NOTICES[msg.stop_reason])
@@ -2414,7 +2441,10 @@ def env_quote(v: str) -> str:
 
 
 def update_env(changes: dict[str, str]) -> None:
-    lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines() if ENV_FILE.exists() else []
+    # 只按真正的换行分行：splitlines 还会在 U+2028 这些字符处断开，把一行拆成两行（2026-12-03 /audit 实测）
+    lines = ENV_FILE.read_text(encoding="utf-8-sig").replace("\r\n", "\n").split("\n") if ENV_FILE.exists() else []
+    while lines and not lines[-1]:
+        lines.pop()
     done = set()
     for i, line in enumerate(lines):
         m = re.match(r"\s*([A-Z_][A-Z0-9_]*)\s*=", line)
@@ -2470,7 +2500,7 @@ def more_settings_env(more: dict) -> dict | str:
         out["BATCH_EFFORT"] = more["batch_effort"]
     for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact"), ("SANDBOX", "sandbox")):
         if key in more:
-            out[env] = "1" if more[key] else "0"
+            out[env] = "1" if flag(more[key]) else "0"
     if "workspace_id" in more:
         wid = str(more["workspace_id"] or "").strip()
         if wid and not re.fullmatch(r"wrkspc_[A-Za-z0-9_-]{4,80}", wid):
@@ -2497,6 +2527,10 @@ def more_settings_env(more: dict) -> dict | str:
 # ---------------------------------------------------------------------------
 
 def inside_workspace(rel: str) -> Path | None:
+    if odd_path(rel) or odd_path(str(WORKSPACE / rel)):
+        # 回答里的 //主机/共享 链接：以前先解析再检查，一点就去连那台机器（可能把 Windows 登录凭据发过去），
+        # 连不上卡 21 秒、整个后台不响应（2026-12-03 /audit 审旧版、对照现版实测）
+        return None
     try:
         p = (WORKSPACE / rel).resolve()
         p.relative_to(WORKSPACE.resolve())
@@ -2562,9 +2596,37 @@ def ok(**data) -> web.Response:
     return web.json_response({"ok": True, **data}, dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
 
+def flag(v) -> bool:
+    """开关：true / 1 / "1" / "true" / "on" 算开。以前直接按真假判断，传字符串 "0" 也算开（2026-12-03 /audit 实测）"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v == 1
+    return str(v or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+async def jbody(request) -> dict:
+    """接口收到的 JSON 必须是一个对象：传列表、数字、不是 JSON 时以前直接出错返回 500（2026-12-03 /audit 实测）"""
+    try:
+        d = await request.json()
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise web.HTTPBadRequest(text=json.dumps({"ok": False, "error": "请求的格式不对"}, ensure_ascii=False),
+                                 content_type="application/json")
+    return d
+
+
 def fail(msg: str, status: int = 400) -> web.Response:
     return web.json_response({"ok": False, "error": msg}, status=status,
                              dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+def token_ok(value) -> bool:
+    """口令对不对：按固定时间比较；带了非英文字符的直接算错（以前 compare_digest 遇到它会出错，页面返回 500，
+    2026-12-03 /audit 审旧版、对照现版实测）"""
+    value = str(value or "")
+    return value.isascii() and secrets.compare_digest(value, TOKEN)
 
 
 @web.middleware
@@ -2572,7 +2634,11 @@ async def guard(request: web.Request, handler):
     # 只接受本机地址访问，并且接口必须带启动时生成的口令，防止别的网页偷偷调用
     if request.headers.get("Host", "") not in allowed_hosts():
         raise web.HTTPForbidden(text="forbidden")
-    if request.path.startswith("/api/") and request.headers.get("X-Token") != TOKEN:
+    origin = request.headers.get("Origin")
+    if origin and origin not in {f"http://{h}" for h in allowed_hosts()}:
+        # 别的网页发来的请求（浏览器会带上它自己的 Origin）：一律不收。以前只有 /ws 查，说明里写的是都查（2026-12-03 /audit 提出）
+        raise web.HTTPForbidden(text="forbidden")
+    if request.path.startswith("/api/") and not token_ok(request.headers.get("X-Token")):
         return fail("无权访问", 403)
     try:
         return await handler(request)
@@ -2612,7 +2678,7 @@ async def index(request: web.Request) -> web.Response:
         resp = web.HTTPFound("/")
         resp.set_cookie(PAGE_COOKIE, TOKEN, httponly=True, samesite="Strict", path="/")
         raise resp
-    if not secrets.compare_digest(request.cookies.get(PAGE_COOKIE, ""), TOKEN):
+    if not token_ok(request.cookies.get(PAGE_COOKIE, "")):
         return web.Response(text=FORBIDDEN_PAGE, content_type="text/html", status=403,
                             headers={"Cache-Control": "no-store"})
     html = (GUI_DIR / "index.html").read_text(encoding="utf-8")
@@ -2643,7 +2709,7 @@ async def api_sessions(request):
 
 async def api_sessions_bulk(request):
     """整理对话：一次归档、恢复或永久删除好几个。正在进行的那个对话先停下才能动。"""
-    d = await request.json()
+    d = await jbody(request)
     action, ids = d.get("action"), d.get("ids")
     if action not in ("archive", "restore", "delete") or not isinstance(ids, list) or not ids or len(ids) > 1000:
         return fail("参数不对")
@@ -2686,7 +2752,7 @@ async def session_op(fn, *args):
 
 async def api_rename(request):
     sid = request.match_info["sid"]
-    title = " ".join(str((await request.json()).get("title", "")).split())[:80]
+    title = " ".join(str((await jbody(request)).get("title", "")).split())[:80]
     if not title:
         return fail("名字不能为空")
     if (gone := await session_op(rename_session, sid, title, str(WORKSPACE))) is not None:
@@ -2744,7 +2810,7 @@ def find_in_workspace(name: str) -> Path | None:
 
 
 async def api_open(request):
-    data = await request.json()
+    data = await jbody(request)
     raw = str(data.get("path", "")).strip()
     if raw in ("output", "uploads"):            # 你自己的文件夹里这两个子文件夹用到时才建：点“打开”时先建好
         (WORKSPACE / raw).mkdir(parents=True, exist_ok=True)
@@ -2771,36 +2837,60 @@ LOCAL_URL = re.compile(r"^https?://(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0
 async def api_open_url(request):
     """回答里指向本机（127.0.0.1、localhost）的网址：用系统默认浏览器打开，不在助手窗口里打开。
     助手窗口里存着页面口令的 cookie，cookie 不分端口：Agent 在本机另起一个服务、让你点开它的预览链接，口令就会被带过去"""
-    url = str((await request.json()).get("url", "")).strip()
+    url = str((await jbody(request)).get("url", "")).strip()
     if not LOCAL_URL.match(url) or len(url) > 2000 or any(c in url for c in "\r\n\t \"<>"):
         return fail("只能打开本机的网页地址")
     webbrowser.open(url)
     return ok()
 
 
+class UploadTooBig(Exception):
+    pass
+
+
+MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL = 50, 200 << 20
+
+
 async def api_upload(request):
+    """一次最多 MAX_UPLOAD_FILES 个文件、合计 MAX_UPLOAD_TOTAL。出错（太大、传到一半断开）时这一批已经存下的都删掉：
+    以前文件个数、总量不限，传到一半断开会留下半个文件，超限时同一批里更早的文件还留着（2026-12-03 /audit 审旧版时提出）"""
     UPLOADS.mkdir(parents=True, exist_ok=True)
     reader = await request.multipart()
-    saved = []
-    while (part := await reader.next()) is not None:
-        if not getattr(part, "filename", None):
-            continue
-        dest = unique_path(UPLOADS, safe_name(upload_name(part.filename)))
-        size = 0
-        try:
-            f = dest.open("xb")              # 同名文件同时上传也不会互相覆盖
-        except FileExistsError:
-            dest = unique_path(UPLOADS, f"{dest.stem}-{secrets.token_hex(2)}{dest.suffix}")
-            f = dest.open("xb")
-        with f:
-            while chunk := await part.read_chunk(1 << 16):
-                size += len(chunk)
-                if size > MAX_UPLOAD:
-                    f.close()
-                    dest.unlink(missing_ok=True)
-                    return fail(f"{part.filename} 超过 50MB，太大了")
-                f.write(chunk)
-        saved.append({"name": dest.name, "path": dest.relative_to(WORKSPACE).as_posix(), "size": size})
+    saved, done = [], []
+    total = 0
+    try:
+        while (part := await reader.next()) is not None:
+            if not getattr(part, "filename", None):
+                continue
+            if len(saved) >= MAX_UPLOAD_FILES:
+                raise UploadTooBig(f"一次最多传 {MAX_UPLOAD_FILES} 个文件")
+            dest = unique_path(UPLOADS, safe_name(upload_name(part.filename)))
+            size = 0
+            try:
+                f = dest.open("xb")              # 同名文件同时上传也不会互相覆盖
+            except FileExistsError:
+                dest = unique_path(UPLOADS, f"{dest.stem}-{secrets.token_hex(2)}{dest.suffix}")
+                f = dest.open("xb")
+            done.append(dest)
+            with f:
+                while chunk := await part.read_chunk(1 << 16):
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise UploadTooBig(f"{part.filename} 超过 50MB，太大了")
+                    if total > MAX_UPLOAD_TOTAL:
+                        raise UploadTooBig(f"这一批合计超过 {MAX_UPLOAD_TOTAL // (1 << 20)}MB，太大了，分几次传")
+                    f.write(chunk)
+            saved.append({"name": dest.name, "path": dest.relative_to(WORKSPACE).as_posix(), "size": size})
+    except (Exception, asyncio.CancelledError) as e:  # noqa: BLE001   传到一半断开、写不进去：这一批都不留
+        for d in done:
+            try:
+                d.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if isinstance(e, UploadTooBig):
+            return fail(str(e))
+        raise
     return ok(files=saved)
 
 
@@ -2809,7 +2899,7 @@ async def api_get_settings(request):
 
 
 async def api_save_settings(request):
-    d = await request.json()
+    d = await jbody(request)
     model, effort = d.get("main_model"), d.get("main_effort")
     mode = d.get("approval_mode")
     try:
@@ -2849,10 +2939,10 @@ async def api_save_settings(request):
     # 审批方式马上切换（正在干活的这一轮也立刻按新的来）。以前只写进 .env，界面显示已改，这一轮剩下的时间还是旧的档位
     await RUNNER.set_approval(mode)
     update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
-                "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if d.get("browser") else "0",
-                "ENABLE_DOCS_MCP": "1" if d.get("docs_mcp") else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
+                "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if flag(d.get("browser")) else "0",
+                "ENABLE_DOCS_MCP": "1" if flag(d.get("docs_mcp")) else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
                 "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
-                **({"VERIFY_GOALS": "1" if d["verify_goals"] else "0"} if "verify_goals" in d else {}),
+                **({"VERIFY_GOALS": "1" if flag(d["verify_goals"]) else "0"} if "verify_goals" in d else {}),
                 **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {}), **more})
     RUNNER.s = load_settings()
     _cycle_cache["v"] = None            # 每月额度、到账日可能改了
@@ -2875,7 +2965,9 @@ async def api_save_settings(request):
 
 
 async def api_memory(request):
-    text = str((await request.json()).get("text", ""))
+    text = (await jbody(request)).get("text")
+    if not isinstance(text, str):          # 以前 null 会写成 "None" 把偏好冲掉（2026-12-03 /audit 实测）
+        return fail("偏好要填文字")
     if len(text) > 20000:
         return fail("偏好写得太长了（这个文件每次对话都会发送，越短越省钱）")
     MEMORY_FILE.write_text(text.rstrip() + "\n", encoding="utf-8")
@@ -2893,7 +2985,7 @@ async def api_diff(request):
 
 async def api_calibrate(request):
     """按网页上显示的剩余额度校准本机账本。"""
-    d = await request.json()
+    d = await jbody(request)
     credit = ledger.monthly_credit()
     try:
         remaining = float(d.get("remaining"))
@@ -2920,7 +3012,8 @@ async def api_usage(request):
     days = {"7d": 7, "30d": 30, "all": None}.get(request.query.get("range", "cycle"), "cycle")
     titles = {}
     try:
-        titles = {x["id"]: x["title"] for x in await asyncio.to_thread(list_sessions_json, None)}
+        # 所有文件夹的对话都认：以前只认当前文件夹，换文件夹以前的对话、后台对话在调用记录里显示“—”（2026-12-03 /audit 审旧版时提出）
+        titles = {k: v["title"] for k, v in (await asyncio.to_thread(all_session_titles)).items()}
     except Exception as e:  # noqa: BLE001
         log(f"usage titles: {e!r}")
     return ok(usage=await asyncio.to_thread(ledger.usage_report, days, titles))
@@ -2966,7 +3059,7 @@ async def api_activity(request):
 
 async def api_pin(request):
     sid = request.match_info["sid"]
-    pinned = bool((await request.json()).get("pinned"))
+    pinned = flag((await jbody(request)).get("pinned"))
     if (gone := await session_op(tag_session, sid, "pinned" if pinned else None, str(WORKSPACE))) is not None:
         return gone
     return ok()
@@ -2987,7 +3080,7 @@ async def api_get_shortcuts(request):
 
 
 async def api_save_shortcuts(request):
-    items = (await request.json()).get("items")
+    items = (await jbody(request)).get("items")
     if not isinstance(items, list) or len(items) > 60:
         return fail("最多 60 条快捷指令")
     clean = []
@@ -3069,7 +3162,7 @@ async def api_workspace_pick(request):
 
 
 async def api_switch_workspace(request):
-    d = await request.json()
+    d = await jbody(request)
     raw = str(d.get("path") or "").strip().strip('"')
     target = HOME_WS if d.get("home") or not raw else Path(raw)
     why = workspace_problem(target)
@@ -3101,7 +3194,7 @@ async def api_switch_workspace(request):
 
 async def api_rewrite(request):
     """用 Haiku 把你的提示词改写得更清楚（每次不到 0.01 美分）。不会自动发送，改完放回输入框给你确认。"""
-    text = str((await request.json()).get("text", "")).strip()
+    text = str((await jbody(request)).get("text", "")).strip()
     if not text:
         return fail("先在输入框里写点什么")
     if len(text) > 8000:
@@ -3153,7 +3246,7 @@ async def api_screenshot(request):
     seq = ctypes.windll.user32.GetClipboardSequenceNumber
     before = seq()
     RUNNER.shot_cancel = False
-    if (await request.json()).get("launch", True):
+    if (await jbody(request)).get("launch", True):
         try:
             os.startfile("ms-screenclip:")  # noqa: S606
         except OSError as e:
@@ -3183,7 +3276,7 @@ async def api_screenshot_cancel(request):
 async def api_set_key(request):
     import anthropic
 
-    d = await request.json()
+    d = await jbody(request)
     key = str(d.get("key", "")).strip().strip('"').strip("'")
     if not key.startswith("sk-ant-") or len(key) < 40 or any(c.isspace() for c in key):
         return fail("格式不对：key 应该以 sk-ant- 开头，中间没有空格。复制的时候别漏了字符。")
@@ -3214,7 +3307,7 @@ async def api_set_key(request):
 
 async def ws_handler(request: web.Request):
     origin = request.headers.get("Origin")
-    if request.query.get("t") != TOKEN or (origin and origin not in {f"http://{h}" for h in allowed_hosts()}):
+    if not token_ok(request.query.get("t")) or (origin and origin not in {f"http://{h}" for h in allowed_hosts()}):
         raise web.HTTPForbidden(text="forbidden")
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8 * 1024 * 1024)
     await ws.prepare(request)
@@ -3314,7 +3407,7 @@ async def on_ws_message(ws, m: dict) -> None:
         await r.emit_meta()
         return
     if kind == "idle_compact":
-        update_env({"IDLE_COMPACT": "1" if m.get("on") else "0"})
+        update_env({"IDLE_COMPACT": "1" if flag(m.get("on")) else "0"})
         r.s = load_settings()
         await r.emit_meta()
         return
@@ -3506,15 +3599,16 @@ async def serve(no_window: bool) -> None:
     sandbox.write_protected(SERVER_FILE, json.dumps({"port": PORT, "token": TOKEN, "pid": os.getpid()}))
     log(f"started on {PORT}" + (f" in {WORKSPACE}" if CUSTOM_WS else ""))
     window = None if no_window else open_window(PORT)
-    awake, ledger_seen = False, ledger.stamp()
+    awake, ledger_seen = False, (ledger.stamp(), dt.date.today())
     try:
         while True:
             await asyncio.sleep(2)
             if RUNNER.busy != awake:            # 干活期间不让电脑自动睡眠（过夜跑排队的目标），干完恢复
                 awake = RUNNER.busy
                 keep_awake(awake)
-            if RUNNER.clients and (st := ledger.stamp()) != ledger_seen:
+            if RUNNER.clients and (st := (ledger.stamp(), dt.date.today())) != ledger_seen:
                 # 账本变了（包括命令行版、批量处理、别的进程花的钱）：左下角马上跟着更新（以前只在这个窗口自己干活时才刷新）
+                # 过了零点也更新一次：以前放着不动时“今天已用”一直停在昨天的数（2026-12-03 /audit 审旧版时提出）
                 ledger_seen = st
                 _cycle_cache["v"] = None
                 await RUNNER.emit_meta()
