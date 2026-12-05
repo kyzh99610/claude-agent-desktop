@@ -600,6 +600,8 @@ async def run_main(argv, resume, first, one_shot, model) -> None:
         elif action == "handoff":
             print(f"{GRAY}  ── 已交接，新对话读取 {HANDOFF_FILE} 继续 ──{RESET}")
             first = HANDOFF_RESUME
+            # 交接是接着做同一件事：用 /model 换过的模型照样带过去（以前悄悄换回默认，和界面版不一样，2026-12-05 审查发现）
+            model = STATE.model
 
     print(f"\n{ledger.cycle_summary()}\n再见！下次输入 /resume 可以接着这次的对话。")
 

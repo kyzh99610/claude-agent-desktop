@@ -260,6 +260,11 @@ class TwoWindows(unittest.IsolatedAsyncioTestCase):
     async def test_message_while_switching_conversation(self):
         """窗口 A 正在换对话，窗口 B 这时发消息：礼貌地拒绝，不会发到错误的对话里"""
         r, jobs, toasts = self.fresh()
+        sent = []
+
+        async def emit(payload, only=None):
+            sent.append(payload)
+        r.emit = emit
 
         async def slow_close():
             await asyncio.sleep(0.4)
@@ -268,7 +273,10 @@ class TwoWindows(unittest.IsolatedAsyncioTestCase):
                              self.later(gui.on_ws_message(object(), {"type": "send", "text": "另一个窗口的消息"})))
         self.assertEqual(jobs, [])
         self.assertEqual(r.queue, [])
-        self.assertTrue(any("切换对话" in t for t in toasts), toasts)
+        # 原话退回给那个窗口（网页放回输入框）：以前只弹一句提示，输入框已经清空，打的字就没了（2026-12-05 审查发现）
+        back = [p for p in sent if p.get("op") == "unsent"]
+        self.assertEqual([p["text"] for p in back], ["另一个窗口的消息"])
+        self.assertIn("切换", back[0]["why"])
 
 
 class GoalQueue(unittest.IsolatedAsyncioTestCase):

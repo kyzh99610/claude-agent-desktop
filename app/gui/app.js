@@ -53,13 +53,35 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
   const short = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  const money = (v, d = 2) => '$' + Number(v || 0).toFixed(d);
-  const fmtSize = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
+  // 数字显示：后台给了怪值（不是数字、无穷大）显示“—”，不再出现 $NaN、Infinity 亿、NaN MB；没有值（null）按 0
+  const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
+  const money = (v, d = 2) => {
+    const n = toNum(v);
+    if (!Number.isFinite(n)) return '—';
+    const s = Math.abs(n).toFixed(d);
+    return (n < 0 && Number(s) !== 0 ? '-$' : '$') + s;       // 极小的负数以前显示成“$-0.00”
+  };
+  const fmtSize = (b) => {
+    b = toNum(b);
+    if (!Number.isFinite(b) || b < 0) return '—';
+    if (b < 1024) return Math.round(b) + ' B';
+    if (b < 1023.5 * 1024) return (b / 1024).toFixed(0) + ' KB';           // 按四舍五入后的大小换单位，不出现“1024 KB”
+    if (b < 1023.95 * 1048576) return (b / 1048576).toFixed(1) + ' MB';
+    return (b / 1073741824).toFixed(1) + ' GB';
+  };
   function fmtTime(ms) {
     const d = new Date(ms), now = new Date();
     const sameDay = d.toDateString() === now.toDateString();
     const pad = (n) => String(n).padStart(2, '0');
     return sameDay ? `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  // 只有 onclick 的元素（回答里的文件路径、文件行）：键盘也能 Tab 到，按 Enter / 空格触发
+  function keyable(el, role = 'button') {
+    el.tabIndex = 0;
+    el.setAttribute('role', role);
+    el.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === el && !e.isComposing) { e.preventDefault(); el.click(); }
+    });
   }
   function fillIcons(root = document) {
     root.querySelectorAll('[data-icon]').forEach((el) => {
@@ -72,19 +94,30 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 忽略 */ } },
   };
   const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
-  const modelName = (id) => MODEL_NAMES[id] || id || '其他';
+  // 模型 id 可能带日期后缀或“[1m]”（比如 claude-sonnet-5-5-20261001）：按已知 id 的前缀认，长的先比（和后台按前缀认价格一样）。
+  // 以前按完整 id 精确匹配：用量页把同一个模型拆成两行，换模型、换思考强度的多花钱提醒也不弹
+  function baseModel(id) {
+    const s = String(id || '');
+    const known = [...new Set([...Object.keys(MODEL_NAMES), ...models.map((m) => m && m.id).filter(Boolean)])].sort((a, b) => b.length - a.length);
+    return known.find((k) => s.startsWith(k)) || s;
+  }
+  const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || id || '其他'; };
   // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
   const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4 };
-  const modelColor = (id) => `var(--series-${MODEL_SLOT[id] || 0})`;
+  const modelSlot = (id) => MODEL_SLOT[baseModel(id)];
+  const modelColor = (id) => `var(--series-${modelSlot(id) || 0})`;
   function fmtTok(n) {
-    n = Number(n || 0);
+    n = toNum(n);
+    if (!Number.isFinite(n)) return '—';
     if (n < 10000) return n.toLocaleString('zh-CN');
-    if (n < 99995000) return (n / 1e4).toFixed(n < 1e5 ? 1 : 0) + ' 万';     // 以前 9999.9 万四舍五入成“10000 万”
+    // 按四舍五入后的大小选位数：99950 以前显示成“10.0 万”，9999.9 万显示成“10000 万”
+    if (n < 99995000) { const w = (n / 1e4).toFixed(1); return (Number(w) >= 10 ? (n / 1e4).toFixed(0) : w) + ' 万'; }
     return (n / 1e8).toFixed(2) + ' 亿';
   }
   const fmtMoney = (v) => {
-    v = Number(v || 0);
-    if (v < 0) return '-' + fmtMoney(-v);
+    v = toNum(v);
+    if (!Number.isFinite(v)) return '—';
+    if (v < 0) return v > -0.0001 ? '$0' : '-' + fmtMoney(-v);    // 算账的零头（极小的负数）当 0
     if (v > 0 && v < 0.0001) return '<$0.0001';
     // 9.9996 以前显示成“$10.000”（三位小数）：按四舍五入后的大小选位数
     return '$' + (v === 0 ? '0' : v < 0.00995 ? v.toFixed(4) : v < 9.9995 ? v.toFixed(3) : v.toFixed(2));
@@ -97,7 +130,7 @@
     store.set('theme', t);
     const dark = t === 'dark' || (t !== 'light' && systemDark());
     const b = document.getElementById('theme-btn');
-    if (b) { b.innerHTML = icon(dark ? 'sun' : 'moon'); b.title = dark ? '切换到浅色' : '切换到深色（黑底白字）'; }
+    if (b) { b.innerHTML = icon(dark ? 'sun' : 'moon'); b.title = dark ? '切换到浅色' : '切换到深色（黑底白字）'; b.setAttribute('aria-label', b.title); }
   }
 
   async function api(path, opts = {}) {
@@ -116,7 +149,15 @@
     ms = ms || (level === 'error' ? 6500 : 3200);
     const el = h(`<div class="toast ${level}" role="${level === 'error' ? 'alert' : 'status'}">${esc(text)}</div>`);
     $('#toasts').appendChild(el);
+    placeToasts();
     setTimeout(() => el.remove(), ms);
+  }
+  // 提示条放在输入框（连同排队、计划）的上方：以前固定离底部 110px，连着 3 条会盖住正在打的第一行字
+  function placeToasts() {
+    const box = $('#toasts'), wrap = $('#composer-wrap');
+    if (!box.children.length) return;
+    if (!wrap || wrap.hidden || !wrap.getClientRects().length) { box.style.bottom = ''; return; }
+    box.style.bottom = Math.max(16, window.innerHeight - wrap.getBoundingClientRect().top + 8) / zoomLevel() + 'px';
   }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); toast('已复制', 'ok', 1400); } catch { toast('复制失败', 'error'); }
@@ -126,7 +167,7 @@
   // ------------------------------------------------------------------ 悬停说明
   // 鼠标停在带 data-tip 的东西上，就显示一段大白话解释。data-tip 可以是下面的键名，也可以直接写文字。
   const TIPS = {
-    goal_check: '目标验收：Agent 每次想停下来时，会让最便宜的 Haiku 当验收员，检查目标是不是真的完成了（每次约 0.03 美分）。\n只认证据：没有验证结果的“做完了”不算。没完成就告诉它还差什么、让它继续；最多继续 10 次，也受单个对话花费上限保护。',
+    goal_check: '目标验收：Agent 每次想停下来时，会让最便宜的 Haiku 当验收员，检查目标是不是真的完成了（每次约 0.05 美分）。\n只认证据：没有验证结果的“做完了”不算。没完成就告诉它还差什么、让它继续；最多继续 10 次，也受单个对话花费上限保护。',
     shot: '截图提问：点一下会打开 Windows 截图，框选要问的地方（比如报错窗口），截好的图会自动加到消息里。\n也可以自己按 Win+Shift+S 截图，再在输入框里 Ctrl+V 粘贴。',
     live: '实时花费：边干边按官方价格估算（包括帮手模型），每秒更新；这一轮结束后以实际结算为准。',
     plan: 'Agent 的计划清单：干长任务时，它会先把要做的事列成几步，做到哪一步就打勾。\n✓ 已完成　● 正在做　○ 还没开始。点这一行可以收起或展开。',
@@ -279,7 +320,19 @@
         break;
       }
       case 'meta': setMeta(m.meta); break;
-      case 'live': meta.live_cost = m.cost; updateLive(); if (meta.goal) renderGoal(); break;
+      case 'live': meta.live_cost = m.cost; updateLive(); renderCredit(meta.cycle || {}); if (meta.goal) renderGoal(); break;
+      case 'unsent': {
+        // 后台没收下这句话（正在切换对话、换文件夹、停止还没做完）：说明原因；输入框空着就把原话和附件放回去，不用重打
+        toast(m.why || '这句话没有发出去', 'error', 8000);
+        if (input.value.trim()) break;
+        if (m.text) setInput(String(m.text));     // 后台退回的是你打的样子（/goal、/plan、/review 带着命令）
+        const files = (Array.isArray(m.files) ? m.files : []).filter((p) => typeof p === 'string' && p);
+        if (files.length && !attachments.length) {
+          attachments = files.map((p) => ({ name: p.split(/[\\/]/).pop(), path: p }));
+          renderAttachments();
+        }
+        break;
+      }
       case 'sessions_changed': loadSessions(); break;
       case 'toast': toast(m.text, m.level); break;
       case 'goal_confirm':     // 剩的钱估计不够做完这个目标：问一句再开始
@@ -420,8 +473,9 @@
         const actLabel = it.used ? (it.action === 'allow_blocked' ? '已让它重试' : '已发出') : actions[it.action];
         const el = h(`<div class="notice ${esc(it.level)}">${icon(ic)}<div>${esc(it.text)}${cmdBox}${(it.action && actions[it.action]) || retryBtn ? `<div class="row" style="margin-top:8px">${it.action && actions[it.action] ? `<button class="btn small" data-a="act" ${it.used ? 'disabled' : ''}>${actLabel}</button>` : ''}${retryBtn}</div>` : ''}</div></div>`);
         const rb = $('[data-a=retry]', el);
+        // 带上这条提示的位置：后台只重试出这个错的那一轮（以前点旧提示条上的“重试”，重发的是最近一轮）
         if (rb) rb.onclick = () => meta.busy ? toast('等它做完再重试', 'error')
-          : !meta.can_retry ? toast('没有可以重试的内容（这是之前的对话，直接再说一遍就好）', 'error') : send({ type: 'retry' });
+          : !meta.can_retry ? toast('没有可以重试的内容（这是之前的对话，直接再说一遍就好）', 'error') : send({ type: 'retry', idx: i });
         const b = $('[data-a=act]', el);
         if (b) b.onclick = () => {
           if (it.action === 'handoff') send({ type: 'handoff' });
@@ -526,7 +580,7 @@
         : l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
       return `<span class="${cls}">${esc(l) || ' '}</span>`;
     }).join('');
-    modal(`<div class="modal-head"><h2>${esc(path)}</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+    modal(`<div class="modal-head"><h2>${esc(path)}</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body"><p class="u-sub">绿色是新增的内容，红色是删掉的内容。${res.truncated ? '（太长了，只显示前面一部分）' : ''}</p><pre class="diff">${lines}</pre></div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button></div>`, 'wide');
   }
@@ -556,6 +610,7 @@
       c.classList.add('path-link');
       c.dataset.tip = '点击打开（在 workspace 里找这个文件或文件夹）';
       c.onclick = () => openPath(normPath(c.textContent));
+      keyable(c, 'link');
     });
     md.querySelectorAll('a').forEach((a) => {
       const href = a.getAttribute('href') || '';
@@ -581,6 +636,7 @@
       a.classList.add('file-link');
       a.title = '在电脑上打开这个文件';
       a.onclick = (e) => { e.preventDefault(); let p = href; try { p = decodeURIComponent(href); } catch (_) {} openPath(p.replace(/^\.\//, '')); };
+      keyable(a, 'link');     // 去掉 href 后 Tab 走不到了：补上
     });
     md.querySelectorAll('pre').forEach((pre) => {
       const b = h('<button class="copy-code">复制</button>');
@@ -763,6 +819,7 @@
     const prev = meta;
     meta = m;
     if (prev.busy && !m.busy) notify(`「${short(m.title || '对话', 20)}」做完了${lastSentence() ? '：' + lastSentence() : ''}`);
+    if (prev.busy && !m.busy && !$('#usage-view').hidden) loadUsage();   // 开着用量页时一轮做完：这一轮刚记进账本，重新读一次
     // 验收通过、核对也做完了才算完成（核对还在做时先不提醒）
     const finished = (g) => g && g.status === 'done' && g.verify !== 'running';
     if (prev.goal && !finished(prev.goal) && finished(m.goal)) {
@@ -772,7 +829,7 @@
     $('#title').textContent = m.title || '新对话';
     baseTitle = (m.title ? m.title + ' - ' : '') + 'Claude 助手';
     if (document.hasFocus() || !document.title.startsWith('●')) document.title = baseTitle;
-    const mod = models.find((x) => x.id === m.model) || { name: m.model, note: '' };
+    const mod = models.find((x) => x.id === m.model) || models.find((x) => x.id === baseModel(m.model)) || { name: m.model, note: '' };
     const btn = $('#model-btn');
     btn.innerHTML = `${esc(mod.name)} <small>${esc(mod.note)}</small>${icon('down')}`;
     btn.disabled = !!m.busy;
@@ -803,21 +860,34 @@
   }
   let keyPrompted = false;
 
+  // key 还剩几天到期：按日历天算，到期那天是 0，过了是负数。
+  // 以前按“到期那天 23:59:59”减现在再 Math.ceil：过期一天算出 -0，显示“还有 0 天过期”；到期当天显示“还有 1 天”
+  function keyDaysLeft(dateStr, now = new Date()) {
+    const today0 = new Date(now); today0.setHours(0, 0, 0, 0);
+    return Math.round((new Date(dateStr + 'T00:00:00') - today0) / 86400000);
+  }
   function renderCredit(c) {
-    const pct = c.credit ? Math.min(100, (c.spent / c.credit) * 100) : 0;
+    // 正在干活：这一轮的钱一轮结束才记账，先把实时估算加上（后台判断上限时也算了它）。
+    // 以前看着离上限还远，后台却已经因为“到每日上限”把目标停了
+    const live = meta.busy && Number(meta.live_cost) > 0 ? Number(meta.live_cost) : 0;
+    const spent = toNum(c.spent) + live, today = toNum(c.today) + live;
+    const pct = c.credit ? Math.min(100, (spent / c.credit) * 100) : 0;
     let keyLine = '';
     if (c.key_expires) {
-      const days = Math.ceil((new Date(c.key_expires + 'T23:59:59') - new Date()) / 86400000);
-      if (days < 0) keyLine = '<div class="key-bad">API key 已过期，去设置里换一个</div>';
+      const days = keyDaysLeft(c.key_expires);
+      if (Number.isNaN(days)) keyLine = '';
+      else if (days < 0) keyLine = '<div class="key-bad">API key 已过期，去设置里换一个</div>';
+      else if (days === 0) keyLine = '<div class="key-bad">API key 今天到期，记得换新的</div>';
       else if (days <= 5) keyLine = `<div class="key-bad">API key 还有 ${days} 天过期，记得换新的</div>`;
       else if (days <= 10) keyLine = `<div class="key-warn">API key 还有 ${days} 天过期</div>`;
       else keyLine = `<div>API key ${c.key_expires.slice(5).replace('-', '月')}日到期</div>`;
     }
     // 每日上限：用到八成变黄、到了变红（到了就不再发新消息，明天自动恢复）
-    const dayPct = c.daily_cap ? (c.today || 0) / c.daily_cap * 100 : 0;
-    const dayLine = c.daily_cap ? `<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${fmtMoney(c.today || 0)} / $${(+c.daily_cap).toFixed(2).replace(/\.00$/, '')}${dayPct >= 100 ? '（到上限了，明天恢复）' : ''}</div>` : '';
-    $('#credit').innerHTML = `<div class="row"><span>本月额度已用</span><span>${money(c.spent)} / $${c.credit || 200}</span></div>
-      <div class="meter ${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i style="width:${Math.max(pct, 0.5)}%"></i></div>${dayLine}${keyLine}`;
+    const dayPct = c.daily_cap ? today / c.daily_cap * 100 : 0;
+    const dayLine = c.daily_cap ? `<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${fmtMoney(today)} / $${(+c.daily_cap).toFixed(2).replace(/\.00$/, '')}${dayPct >= 100 ? '（到上限了，明天恢复）' : ''}</div>` : '';
+    const liveLine = live ? `<div class="credit-live">含进行中约 ${fmtMoney(live)}</div>` : '';
+    $('#credit').innerHTML = `<div class="row"><span>本月额度已用</span><span>${money(spent)} / $${c.credit || 200}</span></div>
+      <div class="meter ${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i style="width:${Math.max(pct, 0.5)}%"></i></div>${dayLine}${liveLine}${keyLine}`;
   }
 
   let busySince = 0;
@@ -825,6 +895,7 @@
     if (busy && !sendBtn.classList.contains('stop')) busySince = Date.now();
     sendBtn.classList.toggle('stop', busy);
     sendBtn.title = busy ? '停止（输入框里有字时是排队发送）' : '发送';
+    sendBtn.setAttribute('aria-label', busy ? '停止' : '发送');
     sendBtn.innerHTML = icon(busy ? 'stop' : 'up');
     updateSendEnabled();
   }
@@ -870,12 +941,18 @@
   }
   async function pickWorkspace() {
     toast('正在打开“选择文件夹”窗口…', 'info', 2000);
-    try {
-      const r = await post('/api/workspace/pick');
-      if (!r.path) return;
-      if (r.problem) return toast(r.problem, 'error', 6000);
-      switchWorkspace({ path: r.path });
-    } catch (e) { toast(e.message, 'error', 6000); }
+    let r;
+    try { r = await post('/api/workspace/pick'); } catch (e) {
+      if (/^连不上后台/.test(e.message)) return toast(e.message, 'error', 6000);
+      // 弹不出选择文件夹的窗口：让你直接粘贴路径（以前提示“可以直接粘贴文件夹路径”，界面上却没有地方粘贴）
+      const path = await promptBox('粘贴文件夹路径', '', { ok: '下一步', maxlength: 1000, placeholder: '比如 D:\\我的项目',
+        note: `${e.message.replace(/[。.]$/, '')}。在资源管理器里打开要用的文件夹，点一下地址栏就能复制路径。` });
+      if (path) switchWorkspace({ path: path.replace(/^"(.*)"$/, '$1') });   // 后面和选好文件夹以后一样：先确认，再换
+      return;
+    }
+    if (!r.path) return;
+    if (r.problem) return toast(r.problem, 'error', 6000);
+    switchWorkspace({ path: r.path });
   }
   async function openWorkspaceMenu(anchor) {
     let ws;
@@ -894,9 +971,9 @@
   // 换思考强度前提醒：Opus / Sonnet / Fable 换档会让对话部分的缓存重写一次（实测 Opus：系统提示和工具约 17K 的缓存保住，后面的对话重写）；Haiku 实测不受影响
   const SYSTEM_PREFIX_TOKENS = 17000;
   async function switchEffort(v, label) {
-    const p = MODEL_PRICE[meta.model];
+    const p = MODEL_PRICE[baseModel(meta.model)];
     const conv = Math.max(0, (meta.context_tokens || 0) - SYSTEM_PREFIX_TOKENS);
-    const extra = p && meta.model !== 'claude-haiku-5-5' ? conv * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6 : 0;
+    const extra = p && baseModel(meta.model) !== 'claude-haiku-5-5' ?conv * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6 : 0;
     if (meta.session_id && extra >= 0.05) {
       const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>思考强度换成“${esc(label)}”？</h2></div>
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(conv / 1000)}K token 的内容。换档后这部分缓存要重写一次，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
@@ -909,9 +986,10 @@
   }
   async function switchModel(id) {
     const ctx = meta.context_tokens || 0;
-    if (meta.session_id && ctx > 20000 && MODEL_PRICE[id]) {
+    const bid = baseModel(id);
+    if (meta.session_id && ctx > 20000 && MODEL_PRICE[bid]) {
       // Haiku 一次输入超过 10 万 token 整次按高一档（和后台价格表一样；以前按低档，少估 5 倍）
-      const p = id === 'claude-haiku-5-5' && ctx > 100000 ? [0.50, 2.50, 0.05] : MODEL_PRICE[id];
+      const p = bid === 'claude-haiku-5-5' && ctx > 100000 ? [0.50, 2.50, 0.05] : MODEL_PRICE[bid];
       const extra = ctx * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6;
       const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换成 ${esc(modelName(id))}？</h2></div>
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(ctx / 1000)}K token 的上下文。换模型后缓存要重新建立，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
@@ -919,27 +997,46 @@
         <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn" data-a="new">开新对话再换</button><button class="btn primary" data-a="go">直接换</button></div></div></div>`);
       const choice = await askChoice(back);
       if (choice === 'cancel') return;
-      if (choice === 'new') { if (meta.busy) return toast('Agent 正在干活，等它做完', 'error'); send({ type: 'new' }); }
+      if (choice === 'new') { if (meta.busy) return toast('Agent 正在干活，等它做完', 'error'); if (!send({ type: 'new' })) return; }
     }
-    send({ type: 'model', model: id });
-    toast(`已换成 ${modelName(id)}`, 'ok');
+    if (send({ type: 'model', model: id })) toast(`已换成 ${modelName(id)}`, 'ok');   // 没连上时别再弹“已换成”
   }
 
-  // 模型选择
+  // 菜单里上下方向键换项（模型菜单、“…”这类小菜单）
+  function menuArrows(e) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const list = [...e.currentTarget.querySelectorAll('.menu-item')];
+    if (!list.length) return;
+    e.preventDefault();
+    const i = list.indexOf(document.activeElement), down = e.key === 'ArrowDown';
+    list[i < 0 ? (down ? 0 : list.length - 1) : (i + (down ? 1 : list.length - 1)) % list.length].focus();
+  }
+  // 模型选择：打开后焦点进菜单（停在当前模型上），Esc 或选好以后关掉、焦点回到按钮（以前 Esc 关不掉，焦点也不进菜单）
+  function closeModelMenu(refocus) {
+    const menu = $('#model-menu');
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (refocus) $('#model-btn').focus();
+  }
   $('#model-btn').onclick = (e) => {
     e.stopPropagation();
     const menu = $('#model-menu');
-    if (!menu.hidden) { menu.hidden = true; return; }
-    menu.innerHTML = models.map((m) => `<button class="menu-item ${m.id === meta.model ? 'on' : ''}" data-id="${esc(m.id)}">
+    if (!menu.hidden) { closeModelMenu(true); return; }
+    menu.innerHTML = models.map((m) => `<button class="menu-item ${m.id === meta.model || m.id === baseModel(meta.model) ? 'on' : ''}" data-id="${esc(m.id)}">
       <span class="mi-main"><b>${esc(m.name)}</b><span>${esc(m.note)}${m.price ? ' · 每百万 token ' + esc(m.price) : ''}</span></span>${icon('check')}</button>`).join('');
     menu.querySelectorAll('.menu-item').forEach((b) => b.onclick = () => {
-      menu.hidden = true;
+      closeModelMenu(true);
       if (b.dataset.id === meta.model) return;
       if (meta.busy) return toast('Agent 正在干活，等它做完再换模型', 'error');
       switchModel(b.dataset.id);
     });
     menu.hidden = false;
+    const first = menu.querySelector('.menu-item.on') || menu.querySelector('.menu-item');
+    if (first) first.focus();
   };
+  $('#model-menu').addEventListener('keydown', menuArrows);
+  // Tab 离开菜单就收起（不然菜单一直开着挡在那里）
+  $('#model-picker').addEventListener('focusout', (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $('#model-menu').hidden = true; });
   document.addEventListener('click', () => { $('#model-menu').hidden = true; });
 
   // ------------------------------------------------------------------ 历史对话
@@ -985,7 +1082,7 @@
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
       // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
       const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
-        ${tidy || showArchived ? '' : `<span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名">${icon('pencil')}</button><button data-a="delete" title="删除">${icon('trash')}</button></span>`}</div>`);
+        ${tidy || showArchived ? '' : `<span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}" aria-label="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
       el.onclick = async (e) => {
         if (tidy) {                       // 整理时点一行 = 选中 / 取消
           if (tidy.has(s.id)) tidy.delete(s.id); else tidy.add(s.id);
@@ -1106,6 +1203,7 @@
     input.style.height = 'auto';
     if (input.value) input.style.height = Math.min(input.scrollHeight, 220) + 'px';
     updateSendEnabled();
+    placeToasts();          // 输入框长高了：提示条跟着往上挪，不盖住字
   }
   input.addEventListener('input', autosize);
   function setInput(v) {
@@ -1154,8 +1252,9 @@
   }
 
   // 例子
-  $('#examples').innerHTML = EXAMPLES.map((x, i) => `<div class="example ${x.power ? 'power' : ''}" data-i="${i}"><b>${icon(x.icon)}${esc(x.title)}</b>`
-    + `<span>${esc(x.note || short(x.text, 46))}</span></div>`).join('');
+  // 用真按钮：键盘 Tab 得到、回车空格能点（以前是只有 onclick 的 div，Tab 40 次一次也落不到卡片上）
+  $('#examples').innerHTML = EXAMPLES.map((x, i) => `<button type="button" class="example ${x.power ? 'power' : ''}" data-i="${i}"><b>${icon(x.icon)}${esc(x.title)}</b>`
+    + `<span>${esc(x.note || short(x.text, 46))}</span></button>`).join('');
   $('#examples').onclick = (e) => {
     const card = e.target.closest('.example');
     if (!card) return;
@@ -1167,8 +1266,9 @@
   // ------------------------------------------------------------------ 附件
   function renderAttachments() {
     $('#attachments').innerHTML = attachments.map((a, i) =>
-      `<span class="att ${a.loading ? 'loading' : ''}">${a.preview ? `<img src="${a.preview}" alt="">` : icon('file')}<span title="${esc(a.name)}">${esc(a.name)}${a.loading ? '（上传中）' : ''}</span><button data-i="${i}" title="移除">${icon('x')}</button></span>`).join('');
+      `<span class="att ${a.loading ? 'loading' : ''}">${a.preview ? `<img src="${a.preview}" alt="">` : icon('file')}<span title="${esc(a.name)}">${esc(a.name)}${a.loading ? '（上传中）' : ''}</span><button data-i="${i}" title="移除" aria-label="移除 ${esc(a.name)}">${icon('x')}</button></span>`).join('');
     updateSendEnabled();
+    placeToasts();
   }
   $('#attachments').onclick = (e) => {
     const b = e.target.closest('button');
@@ -1231,8 +1331,10 @@
         body.appendChild(head);
         if (!g.files.length) body.appendChild(h(`<div class="f-empty">${g.dir === 'output' ? '还没有。让 Agent 做的东西会出现在这里。' : '还没有。可以点输入框左下角的回形针，或直接把文件拖进窗口。'}</div>`));
         for (const f of g.files) {
-          const row = h(`<div class="f-row" title="点击打开">${icon('file')}<div class="f-info"><div class="f-name">${esc(f.name)}</div><div class="f-meta">${fmtSize(f.size)} · ${fmtTime(f.mtime)}</div></div>
-            <div class="f-acts"><button data-a="attach" title="在对话里引用这个文件">${icon('clip')}</button><button data-a="reveal" title="在文件夹中显示">${icon('folder')}</button></div></div>`);
+          // tabindex + 回车 / 空格：键盘也能打开文件（以前文件行 Tab 不进去）
+          const row = h(`<div class="f-row" title="点击打开" tabindex="0" role="button">${icon('file')}<div class="f-info"><div class="f-name">${esc(f.name)}</div><div class="f-meta">${fmtSize(f.size)} · ${fmtTime(f.mtime)}</div></div>
+            <div class="f-acts"><button data-a="attach" title="在对话里引用这个文件" aria-label="在对话里引用这个文件">${icon('clip')}</button><button data-a="reveal" title="在文件夹中显示" aria-label="在文件夹中显示">${icon('folder')}</button></div></div>`);
+          row.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openPath(f.path); } };
           row.onclick = (e) => {
             const a = e.target.closest('button') && e.target.closest('button').dataset.a;
             if (a === 'attach') {
@@ -1254,11 +1356,30 @@
   $('#open-workspace').onclick = () => openPath('.');
 
   // ------------------------------------------------------------------ 弹窗
+  // 弹窗开着时按 Tab 只在弹窗里转（以前会跑到后面的页面上）；从弹窗里打开的小菜单不管，让它自己处理
+  function trapTab(back, e) {
+    const a = document.activeElement;
+    if (a && a.closest && a.closest('.pop')) return;
+    const list = [...back.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
+      .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0], last = list[list.length - 1];
+    if (!back.contains(a)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (e.shiftKey && (a === first || a === $('.modal', back))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && a === last) { e.preventDefault(); first.focus(); }
+  }
+  // 关掉弹窗后焦点回到打开它的那个按钮（以前焦点丢了，键盘用户每次都要从头 Tab）
+  function returnFocus(el) {
+    if (el && el !== document.body && el.isConnected && typeof el.focus === 'function') el.focus();
+  }
   function modal(html, cls = '') {
+    const opener = document.activeElement;
     const back = h(`<div class="modal-back"><div class="modal ${cls}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`);
-    const close = () => { back.remove(); document.removeEventListener('keydown', onKey); };
+    const close = () => { back.remove(); document.removeEventListener('keydown', onKey); returnFocus(opener); };
     const onKey = (e) => {
-      if (e.key !== 'Escape' || $('#modal-root').lastElementChild !== back) return;   // 只关最上面那个
+      if ($('#modal-root').lastElementChild !== back) return;   // 只管最上面那个
+      if (e.key === 'Tab') { trapTab(back, e); return; }
+      if (e.key !== 'Escape') return;
       e.stopPropagation();
       close(); back.dispatchEvent(new Event('closed'));
     };
@@ -1278,12 +1399,16 @@
   // 自己拼的确认框（换文件夹、换思考强度、换模型）：Esc、点背景都算取消，打开时焦点放在“取消”上
   // （以前这三个没走 modal()，Esc 和点背景都关不掉，焦点也不在框里）
   function askChoice(back) {
+    const opener = document.activeElement;
     back.querySelector('.modal').setAttribute('role', 'dialog');
+    back.querySelector('.modal').setAttribute('aria-modal', 'true');
     $('#modal-root').appendChild(back);
     return new Promise((res) => {
-      const done = (v) => { document.removeEventListener('keydown', onKey); back.remove(); res(v); };
+      const done = (v) => { document.removeEventListener('keydown', onKey); back.remove(); returnFocus(opener); res(v); };
       const onKey = (e) => {
-        if (e.key === 'Escape' && $('#modal-root').lastElementChild === back) { e.stopPropagation(); done('cancel'); }
+        if ($('#modal-root').lastElementChild !== back) return;
+        if (e.key === 'Tab') trapTab(back, e);
+        else if (e.key === 'Escape') { e.stopPropagation(); done('cancel'); }
       };
       document.addEventListener('keydown', onKey);
       back.addEventListener('mousedown', (e) => { if (e.target === back) done('cancel'); });
@@ -1300,10 +1425,10 @@
       $(danger ? '[data-close]' : '[data-ok]', m).focus();
     });
   }
-  function promptBox(title, value = '') {
+  function promptBox(title, value = '', opts = {}) {
     return new Promise((resolve) => {
-      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body"><div class="row"><input class="input" maxlength="80"></div></div>
-        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" data-ok>保存</button></div>`, 'small');
+      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body">${opts.note ? `<p class="u-sub">${esc(opts.note)}</p>` : ''}<div class="row"><input class="input" maxlength="${opts.maxlength || 80}" placeholder="${esc(opts.placeholder || '')}" aria-label="${esc(title)}"></div></div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" data-ok>${esc(opts.ok || '保存')}</button></div>`, 'small');
       const inp = $('input', m);
       inp.value = value;
       m.addEventListener('closed', () => resolve(null));
@@ -1331,7 +1456,7 @@
       return `<select id="more-${key}" class="input">${all.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
     };
     const m = modal(`
-      <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+      <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body">
         <div class="set-group">基本</div>
         <div class="set-sec ${keyFirst || !s.key_masked ? 'highlight' : ''}">
@@ -1371,6 +1496,7 @@
           <div class="more-row"><span>每天</span><span class="unit">$</span><input id="daily-cap" class="input" type="number" min="0" max="10000" step="1" value="${s.daily_cap}" style="max-width:110px"><span class="card-tip">零点起算，第二天自动恢复；填 0 不限</span></div>
           <div class="more-row"><span>一个对话</span><span class="unit">$</span><input id="budget" class="input" type="number" min="0.5" max="200" step="0.5" value="${s.budget}" style="max-width:110px"><span class="card-tip">开新对话重新算</span></div>
           <div class="more-row"><span>一个目标（/goal）</span><span class="unit">$</span><input id="goal-budget" class="input" type="number" min="0.1" max="100" step="0.5" value="${s.goal_budget}" style="max-width:110px"><span class="card-tip">到了可点“继续目标”再给一份</span></div>
+          <div class="more-row"><span>一次分头审（/audit）</span><span class="unit">$</span><input id="audit-budget" class="input" type="number" min="0.1" max="100" step="0.5" value="${esc(s.audit_budget ?? '')}" style="max-width:110px"><span class="card-tip">实测一次约 $10–11，默认 $15</span></div>
         </div>
         <div class="set-sec">
           <h3>目标模式（/goal）</h3><p>发 /goal 加目标，它会一直做到验收通过。</p>
@@ -1474,6 +1600,23 @@
       $('#k-save', m).disabled = false;
     };
     const memoryBefore = s.memory;
+    // 主表单也只交改过的项：两个窗口都开着设置时，以前保存会把另一个窗口刚改的审批方式、花费上限悄悄改回去（后台没收到的项保持原样）
+    const mainVals = () => ({
+      main_model: (m.querySelector('input[name=model]:checked') || {}).value,
+      main_effort: (m.querySelector('#effort .on') || { dataset: {} }).dataset.v,
+      approval_mode: (m.querySelector('input[name=approval]:checked') || {}).value,
+      budget: Number($('#budget', m).value),
+      goal_budget: Number($('#goal-budget', m).value),
+      audit_budget: Number($('#audit-budget', m).value),
+      monthly_cap: Number($('#monthly-cap', m).value),
+      daily_cap: $('#daily-cap', m).value.trim() === '' ? null : Number($('#daily-cap', m).value),   // 留空交给后台提示，不当成 0（不限）
+      goal_model: $('#goal-model', m).value,
+      verify_goals: $('#verify-goals', m).checked,
+      verify_mode: $('#verify-mode', m).value,
+      browser: $('#browser', m).checked,
+      docs_mcp: $('#docs', m).checked,
+    });
+    const mainBefore = mainVals();
     $('#s-save', m).onclick = async () => {
       if ($('#k-key', m).value.trim()) {          // 粘了 key 却直接点了保存：先验证保存 key
         await $('#k-save', m).onclick();
@@ -1492,22 +1635,10 @@
         if (k === 'monthly_credit' || k === 'cycle_day') v = el.value.trim() === '' ? null : Number(v);
         if (v !== s.more[k]) more[k] = v;
       });
+      const body = { more };
+      Object.entries(mainVals()).forEach(([k, v]) => { if (!Object.is(v, mainBefore[k])) body[k] = v; });
       try {
-        const r = await post('/api/settings', {
-          more,
-          main_model: (m.querySelector('input[name=model]:checked') || {}).value,
-          main_effort: (m.querySelector('#effort .on') || { dataset: { v: 'medium' } }).dataset.v,   // .env 里手改成不认识的值时，按“中”保存
-          approval_mode: (m.querySelector('input[name=approval]:checked') || {}).value,
-          budget: Number($('#budget', m).value),
-          goal_budget: Number($('#goal-budget', m).value),
-          monthly_cap: Number($('#monthly-cap', m).value),
-          daily_cap: $('#daily-cap', m).value.trim() === '' ? null : Number($('#daily-cap', m).value),   // 留空交给后台提示，不当成 0（不限）
-          goal_model: $('#goal-model', m).value,
-          verify_goals: $('#verify-goals', m).checked,
-          verify_mode: $('#verify-mode', m).value,
-          browser: $('#browser', m).checked,
-          docs_mcp: $('#docs', m).checked,
-        });
+        const r = await post('/api/settings', body);
         m.close();
         toast(r.note, 'ok', 4500);
       } catch (e) { toast(e.message, 'error', 5000); }
@@ -1528,7 +1659,12 @@
     const top = r.bottom + 6 + ph > window.innerHeight ? r.top - ph - 6 : r.bottom + 6;
     pop.style.left = left / z + 'px';
     pop.style.top = top / z + 'px';
-    pop.querySelectorAll('.menu-item').forEach((b) => b.onclick = (e) => { e.stopPropagation(); pop.remove(); entries[b.dataset.i].run(); });
+    pop.anchor = anchor;
+    // 选好一项：焦点先回到打开菜单的按钮，接着弹出的确认框关掉后也能回到这里
+    pop.querySelectorAll('.menu-item').forEach((b) => b.onclick = (e) => { e.stopPropagation(); pop.remove(); if (anchor.isConnected) anchor.focus(); entries[b.dataset.i].run(); });
+    pop.addEventListener('keydown', menuArrows);
+    // 焦点在按钮上（键盘打开，或鼠标点的）：移进菜单，上下方向键挑、回车选、Esc 关（弹窗里按 Tab 也走不到后面的菜单）
+    if (document.activeElement === anchor) { const first = pop.querySelector('.menu-item.on') || pop.querySelector('.menu-item'); if (first) first.focus(); }
     setTimeout(() => document.addEventListener('click', () => pop.remove(), { once: true }), 0);
   }
   // 上下文大小（像 Cursor 那样切换）+ 自动压缩的上限 + 闲置压缩开关
@@ -1541,8 +1677,8 @@
   };
   $('#ctx').onclick = (e) => {
     e.stopPropagation();
-    const p = MODEL_PRICE[meta.model] || MODEL_PRICE['claude-opus-5-5'];
-    const haiku = meta.model === 'claude-haiku-5-5';
+    const p = MODEL_PRICE[baseModel(meta.model)] || MODEL_PRICE['claude-opus-5-5'];
+    const haiku = baseModel(meta.model) === 'claude-haiku-5-5';
     const k = Math.round((meta.context_tokens || 0) / 1000);
     const sizes = (meta.context_sizes || [100000, 200000, 400000, 1000000]).map((v) => {
       const [name, note] = CTX_INFO[v] || ['', ''];
@@ -1588,6 +1724,7 @@
     const i = Math.max(0, EFFORT_INFO.findIndex((e) => e.v === meta.effort));
     const b = $('#effort-btn');
     b.innerHTML = `<span class="bars">${EFFORT_INFO.map((_, k) => `<i class="${k <= i ? 'on' : ''}" style="height:${4 + k * 2}px"></i>`).join('')}</span><span class="label">思考：${EFFORT_INFO[i].label}</span>`;
+    b.setAttribute('aria-label', `思考强度：${EFFORT_INFO[i].label}`);    // 窄窗口只剩图标时读屏也知道是什么
     b.disabled = !!meta.busy;
   }
   $('#effort-btn').onclick = (e) => {
@@ -1626,6 +1763,7 @@
   function showUsage(on) { showView(on ? 'usage' : null); }
   $('#open-usage').onclick = () => { showUsage(true); app.classList.remove('side-open'); };
   $('#usage-back').onclick = () => { showUsage(false); input.focus(); };
+  $('#usage-refresh').onclick = () => loadUsage();
   $('#usage-range').onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -1642,6 +1780,7 @@
     const seq = ++usageSeq;
     try { u = (await api(`/api/usage?range=${usageRange}`)).usage; } catch (e) { if (seq === usageSeq) body.innerHTML = `<div class="u-empty">${esc(e.message)}</div>`; return; }
     if (seq !== usageSeq) return;
+    mergeUsageModels(u);
     const t = u.totals, c = u.cycle;
     const pct = c.credit ? Math.min(100, (c.spent / c.credit) * 100) : 0;
     // 按日历天数：以前拿“现在”算再四舍五入，到账前一天中午以后就显示“0 天后到账”（其实是明天）
@@ -1656,7 +1795,7 @@
           <div class="t-sub">额度 $${c.credit} · 剩 ${fmtMoney(c.remaining)} · ${daysLeft} 天后到账新额度</div>
           <button class="btn ghost" id="calibrate" style="margin-top:6px" data-tip="本机只能估算。网页（Console）上的剩余额度和这里对不上时，把网页上的数字填进来，以后显示和花费上限都按真实的算">按网页余额校准</button></div>
         <div class="tile"><div class="t-label">花费（所选时间）</div><div class="t-num">${fmtMoney(t.cost)}</div>
-          <div class="t-sub">${t.calls} 笔记账 · ${t.sessions} 个对话${t.calls ? ` · 平均每笔 ${fmtMoney(t.cost / t.calls)}` : ''}</div></div>
+          <div class="t-sub">${t.calls} 笔记账 · ${t.sessions} 个对话${t.calls ? ` · 平均每笔 ${fmtMoney((t.call_cost ?? t.cost) / t.calls)}` : ''}</div></div>
         <div class="tile"><div class="t-label">总 token${helpIcon('tokens')}</div><div class="t-num">${fmtTok(tokensAll)}</div>
           <div class="t-sub">输入 ${fmtTok(t.input + t.cache_read + t.cache_write)} · 输出 ${fmtTok(t.output)}</div></div>
         <div class="tile"><div class="t-label">缓存命中率${helpIcon('hit')}</div><div class="t-num">${t.hit === null ? '—' : Math.round(t.hit * 100) + '%'}</div>
@@ -1691,10 +1830,29 @@
     };
   }
 
+  // 同一个模型的不同写法（带日期后缀、[1m]）合成一行、一种颜色：以前后台按原样分组，用量页拆成两行
+  function mergeUsageModels(u) {
+    const by = new Map();
+    for (const m of u.models || []) {
+      const id = baseModel(m.model), a = by.get(id);
+      if (!a) { by.set(id, { ...m, model: id }); continue; }
+      for (const k of ['calls', 'input', 'output', 'cache_read', 'cache_write', 'cost', 'share']) a[k] = toNum(a[k]) + toNum(m[k]);
+    }
+    u.models = [...by.values()].map((a) => {
+      const tin = toNum(a.input) + toNum(a.cache_read) + toNum(a.cache_write), tok = tin + toNum(a.output);
+      return { ...a, tokens: tok, hit: tin ? a.cache_read / tin : null, per_mtok: tok ? a.cost / tok * 1e6 : null };
+    }).sort((x, y) => y.cost - x.cost);
+    (u.daily || []).forEach((d) => {
+      const o = {};
+      Object.entries(d.models || {}).forEach(([k, v]) => { const id = baseModel(k); o[id] = toNum(o[id]) + toNum(v); });
+      d.models = o;
+    });
+    return u;
+  }
   function modelsInView(u) {
     const ids = new Set(u.models.map((m) => m.model));
     u.daily.forEach((d) => Object.keys(d.models).forEach((m) => ids.add(m)));
-    return [...ids].sort((a, b) => (MODEL_SLOT[a] || 9) - (MODEL_SLOT[b] || 9));
+    return [...ids].sort((a, b) => (modelSlot(a) || 9) - (modelSlot(b) || 9));
   }
   function legendHtml(u) {
     const ids = modelsInView(u);
@@ -1716,7 +1874,7 @@
     const slot = (W - L - R) / days.length;
     const bw = Math.max(3, Math.min(30, slot * 0.66));
     const y = (v) => T + (H - T - B) * (1 - v / max);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每天花费，按模型堆叠">`;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="每天花费，按模型堆叠（左右方向键换一天）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
       svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
@@ -1740,10 +1898,11 @@
           : `<rect x="${x}" y="${yTop}" width="${bw}" height="${hgt}" fill="${modelColor(m)}"/>`;
       });
       if (i % every === 0 || i === days.length - 1) svg += `<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${d.date.slice(5).replace('-', '/')}</text>`;
-      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" rx="4"/>`;
+      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" rx="4" aria-label="${esc(d.date)}：${esc(fmtMoney(totals[i]))}"/>`;
     });
     svg += '</svg>';
     el.innerHTML = svg + '<div class="tip" hidden></div>';
+    chartKeys(el);
     const tip = $('.tip', el);
     el.querySelectorAll('.hit').forEach((hit) => {
       hit.addEventListener('mouseenter', () => {
@@ -1759,6 +1918,24 @@
         tip.style.top = '6px';
       });
       hit.addEventListener('mouseleave', () => { tip.hidden = true; });
+    });
+  }
+  // 图上的柱子也能用键盘看：Tab 停在一根上，左右方向键换柱子，停在哪根就显示哪根的明细；能点的按回车 / 空格
+  function chartKeys(el) {
+    const hits = [...el.querySelectorAll('.hit')];
+    hits.forEach((hit, i) => {
+      hit.setAttribute('tabindex', i === 0 ? '0' : '-1');
+      hit.addEventListener('focus', () => hit.dispatchEvent(new Event('mouseenter')));
+      hit.addEventListener('blur', () => hit.dispatchEvent(new Event('mouseleave')));
+      hit.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1, Home: -hits.length, End: hits.length }[e.key];
+        if (step) {
+          e.preventDefault();
+          const next = hits[Math.min(hits.length - 1, Math.max(0, i + step))];
+          hits.forEach((x) => x.setAttribute('tabindex', x === next ? '0' : '-1'));
+          next.focus();
+        } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hit.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+      });
     });
   }
   // 用量页最上面的一句大白话：花了多少、还剩多少、照这个速度够不够、钱主要花在哪（下面的数字和表格是给想细看的人的）
@@ -1941,7 +2118,7 @@
       </div>
       ${d.series && d.series.length > 1 ? `<div class="u-card viz"><h2>这个对话每次请求花多少</h2>
         <p class="u-sub">从左到右按时间排。柱子慢慢变高 = 对话变长，每次都要重读更多内容（缓存打折也是按长度收）；突然很高的一根 = 缓存过期或换了模型 / 思考强度，整段内容按 2 倍价重新写了一遍。</p>
-        <div class="legend">${[...new Set(d.series.map((x) => x.model))].sort((a, b) => (MODEL_SLOT[a] || 9) - (MODEL_SLOT[b] || 9)).map((m) => `<span><i style="background:${modelColor(m)}"></i>${esc(modelName(m))}</span>`).join('')}</div>
+        <div class="legend">${[...new Set(d.series.map((x) => baseModel(x.model)))].sort((a, b) => (modelSlot(a) || 9) - (modelSlot(b) || 9)).map((m) => `<span><i style="background:${modelColor(m)}"></i>${esc(modelName(m))}</span>`).join('')}</div>
         <div class="chart" id="act-chart"></div></div>` : ''}
       <div class="two-col">
         <div class="u-card"><h2>钱花在哪</h2><p class="u-sub">${rangeName}所选请求的花费构成</p>
@@ -1959,6 +2136,11 @@
       const tr = e.target.closest('tr[data-k]');
       if (tr) openActDrawer(Number(tr.dataset.k));
     };
+    // 键盘：Tab 到一行，按回车 / 空格看详情（以前只能用鼠标点）
+    $('#act-tbody').onkeydown = (e) => {
+      const tr = e.target.closest && e.target.closest('tr[data-k]');
+      if (tr && e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openActDrawer(Number(tr.dataset.k)); }
+    };
     actMoreBtn();
     if (d.series && d.series.length > 1) drawActChart($('#act-chart'), d.series);
   }
@@ -1967,14 +2149,14 @@
   function actRow(r, k) {
     const title = esc(actTitle(r));
     if (r.kind === 'compact') {
-      return `<tr class="cmp" data-k="${k}"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
+      return `<tr class="cmp" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
         <td class="err-msg" colspan="6">${icon('compress')} ${esc(COMPACT_CN[r.trigger] || '压缩')}：${r.pre ? fmtTok(r.pre) : '?'} → ${r.post ? fmtTok(r.post) : '?'} token${r.ms ? ` · ${secs(r.ms / 1000)}` : ''} · 花费没逐条记录</td></tr>`;
     }
     if (r.kind === 'error') {
-      return `<tr class="err" data-k="${k}"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
+      return `<tr class="err" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
         <td class="err-msg" colspan="6">${icon('alert')} ${esc(short(r.msg, 90))}${r.retry ? `（第 ${r.retry}${r.max_retries ? '/' + r.max_retries : ''} 次自动重试）` : ''}</td></tr>`;
     }
-    return `<tr data-k="${k}"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
+    return `<tr data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
       <td>${fmtTok(r.ctx)}</td><td>${fmtTok(r.out)}</td><td>${pctTxt(r.ctx ? r.cr / r.ctx : null)}</td><td>${secs(r.latency)}</td><td><b>${fmtMoney(r.cost)}</b></td></tr>`;
   }
@@ -2068,7 +2250,7 @@
     const slot = (W - L - R) / series.length;
     const bw = Math.max(1.5, Math.min(18, slot - 2));
     const y = (v) => T + (H - T - B) * (1 - v / max);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="这个对话每次请求的花费">`;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="这个对话每次请求的花费（左右方向键换一次，回车看详情）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
       svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
@@ -2083,9 +2265,10 @@
         ? `<path d="M${x},${yTop + hgt} V${yTop + r} Q${x},${yTop} ${x + r},${yTop} H${x + bw - r} Q${x + bw},${yTop} ${x + bw},${yTop + r} V${yTop + hgt} Z" fill="${modelColor(d.model)}"/>`
         : `<rect x="${x}" y="${yTop}" width="${bw}" height="${hgt}" fill="${modelColor(d.model)}"/>`;
       if (i % every === 0 || i === series.length - 1) svg += `<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">第 ${i + 1} 次</text>`;
-      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}"/>`;
+      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" aria-label="第 ${i + 1} 次：${esc(fmtMoney(d.cost))}"/>`;
     });
     el.innerHTML = svg + '</svg><div class="tip" hidden></div>';
+    chartKeys(el);
     const tip = $('.tip', el);
     el.querySelectorAll('.hit').forEach((hit) => {
       hit.addEventListener('mouseenter', () => {
@@ -2117,7 +2300,8 @@
   // ------------------------------------------------------------------ 排队、快捷指令、优化提示词、更多操作
   function renderQueue() {
     const q = meta.queue || [];
-    $('#queue').innerHTML = q.map((t, i) => `<span class="qchip"><b>排队 ${i + 1}</b><span title="${esc(t)}">${esc(t)}</span><button data-i="${i}" data-tip="取消这条排队的消息">${icon('x')}</button></span>`).join('');
+    $('#queue').innerHTML = q.map((t, i) => `<span class="qchip"><b>排队 ${i + 1}</b><span title="${esc(t)}">${esc(t)}</span><button data-i="${i}" data-tip="取消这条排队的消息" aria-label="取消这条排队的消息">${icon('x')}</button></span>`).join('');
+    placeToasts();
     input.placeholder = meta.busy ? 'Agent 正在干活…可以继续输入，按 Enter 排队，做完自动发送（/goal 目标也能排队）' : '给 Claude 发消息（Enter 发送，Shift + Enter 换行，输入 / 用快捷指令，可以直接拖文件进来）';
   }
   // 取消时带上显示的文字：排在前面的那条刚好被发出去时，后台按内容找，不会删错
@@ -2180,20 +2364,24 @@
         if (!arg) { toast('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告', 'info', 6000); return false; }
         if (['停止', 'stop', 'clear', '取消', '退出'].includes(arg.toLowerCase())) {
           const verifying = meta.goal && meta.goal.status === 'done' && meta.goal.verify === 'running' && meta.busy;
-          send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对（目标照样算完成）' : '已退出目标模式', 'ok'); return true;
+          if (!send({ type: 'goal_stop' })) return false;
+          toast(verifying ? '正在停止核对（目标照样算完成）' : '已退出目标模式', 'ok'); return true;
         }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
-        send({ type: 'goal', text: arg }); askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'goal', text: arg })) return false;
+        askNotifyPermission(); stick = true; return true;
       }
       case '/audit': {
         if (!arg) { toast('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output', 'info', 6000); return false; }
         // 后台把它当成一个目标（验收、预算、排队都一样），只是开头的说明换成“分头审”；退出也用 /goal 停止
-        send({ type: 'goal', text: arg, audit: true }); askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'goal', text: arg, audit: true })) return false;
+        askNotifyPermission(); stick = true; return true;
       }
       case '/plan': {
         if (!arg) { toast('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表', 'info', 6000); return false; }
         if (meta.busy) { busyMsg(); return false; }
-        send({ type: 'plan', text: arg }); askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'plan', text: arg })) return false;
+        askNotifyPermission(); stick = true; return true;
       }
       case '/review': {
         // 当普通消息发（正在干活时就排队）：模型在同一个对话里，刚写的报告还在上下文里
@@ -2208,11 +2396,12 @@
           + '用 Edit 工具一处一处改，不要用 sed 或正则脚本批量替换，改完把改过的地方读回来看一眼；在成品开头加一小段“核对结果”，'
           + '写明属实、部分属实、不属实、存疑各几条，改了哪几条。除了这份成品不要改别的文件。最后用几句话告诉我改了什么。'
           + (extra ? `\n补充要求：${extra}` : '');
-        send({ type: 'send', text: t, display: '/review' + (arg ? ' ' + arg : ''), files: [] }); stick = true; return true;
+        if (!send({ type: 'send', text: t, display: '/review' + (arg ? ' ' + arg : ''), files: [] })) return false;
+        stick = true; return true;
       }
       case '/new': newChat(); return true;
-      case '/compact': if (meta.busy) { busyMsg(); return false; } send({ type: 'compact' }); return true;
-      case '/handoff': if (meta.busy) { busyMsg(); return false; } send({ type: 'handoff' }); return true;
+      case '/compact': if (meta.busy) { busyMsg(); return false; } return send({ type: 'compact' });
+      case '/handoff': if (meta.busy) { busyMsg(); return false; } return send({ type: 'handoff' });
       case '/model': {
         const id = MODEL_WORDS[arg.toLowerCase()];
         if (!id) { $('#model-btn').click(); return true; }
@@ -2226,7 +2415,7 @@
         if (e !== meta.effort) switchEffort(e, (EFFORT_INFO.find((x) => x.v === e) || {}).label || e);
         return true;
       }
-      case '/retry': if (meta.busy) { busyMsg(); return false; } send({ type: 'retry' }); return true;
+      case '/retry': if (meta.busy) { busyMsg(); return false; } return send({ type: 'retry' });
       case '/undo': {
         const k = items.map((x, j) => (x && x.kind === 'turn' && x.can_undo ? j : -1)).filter((j) => j >= 0).pop();
         if (k === undefined) { toast('这个对话里没有可以撤销的文件改动', 'error'); return true; }
@@ -2234,7 +2423,7 @@
           .then((y) => { if (y) send({ type: 'undo', idx: k }); });
         return true;
       }
-      case '/stop': send({ type: 'stop' }); return true;
+      case '/stop': return send({ type: 'stop' });
       case '/export': exportChat(); return true;
       case '/cost': showUsage(true); return true;
       case '/files': openFiles(); return true;
@@ -2245,7 +2434,7 @@
     return false;
   }
   function showHelp() {
-    modal(`<div class="modal-head"><h2>斜杠命令</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+    modal(`<div class="modal-head"><h2>斜杠命令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body"><p class="u-sub">在输入框里打 <b>/</b> 就能选，也可以直接输入。快捷指令（总结、翻译……）也在同一个菜单里。</p>
       <table class="u-table"><tbody>${COMMANDS.map((c) => `<tr><td><code>${esc(c.cmd)}${c.args ? ' ' + esc(c.args) : ''}</code></td><td style="text-align:left;white-space:normal">${esc(c.desc)}</td></tr>`).join('')}</tbody></table></div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button></div>`, 'wide');
@@ -2339,15 +2528,17 @@
       : { active: ['<span class="spin"></span>', '进行中'], waiting: [icon('help'), '等你回答'], done: [icon('check', 'ok'), '已达成' + (VERIFY[g.verify] ? '，' + VERIFY[g.verify] : '')], stopped: [icon('alert'), '已停止'], budget: [icon('alert'), '花到上限了'], stalled: [icon('alert'), '卡住了'] }[g.status] || ['', g.status];
     const live = g.status === 'active' || g.status === 'waiting';
     bar.className = 'goal-bar ' + g.status;
-    bar.innerHTML = `${st[0]}<b>目标</b><span class="goal-text" title="${esc(g.text)}">${esc(g.text)}</span>
+    const shown = g.shown || g.text;     // /audit 的目标原文开头有内部用的“分头审代码：”，显示你打的那句
+    bar.innerHTML = `${st[0]}<b>目标</b><span class="goal-text" title="${esc(shown)}">${esc(shown)}</span>
       <span class="goal-meta">${st[1]}${live ? ` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + ((live || verifying) && meta.busy ? meta.live_cost || 0 : 0))} / ${fmtMoney(g.budget)}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
       ${live ? '<button class="btn small" data-a="stop">停止目标</button>'
         : verifying ? '<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>'
-        : g.status === 'done' ? `<button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`
-        : `<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起">${icon('x')}</button>`}`;
+        : g.status === 'done' ? `<button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`
+        : `<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`}`;
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
       const a = b.dataset.a;
-      if (a === 'stop') { send({ type: 'goal_stop' }); toast(verifying ? '正在停止核对' : '已停止目标，正在中断这一步（文件可能改到一半，留意一下）', 'ok'); }
+      // 没连上时 send() 已经提示“还没连上后台”：别再弹“已停止”，后台其实还在跑、还在花钱
+      if (a === 'stop') { if (send({ type: 'goal_stop' })) toast(verifying ? '正在停止核对' : '已停止目标，正在中断这一步（文件可能改到一半，留意一下）', 'ok'); }
       else if (a === 'resume') { if (meta.busy) return toast('等它做完再继续目标', 'error'); send({ type: 'goal_resume' }); }
       else { goalHiddenKey = key; bar.hidden = true; }
     });
@@ -2362,7 +2553,8 @@
       updateSlash();
       return true;
     }
-    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && list.length) { e.preventDefault(); pickSlash(list[slashSel]); return true; }
+    // 输入法选字时的回车不算（和主输入框一样判断 229）：以前会误选菜单项，输入框被换成“/goal ”
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229 && list.length) { e.preventDefault(); pickSlash(list[slashSel]); return true; }
     if (e.key === 'Escape') { $('#slash').hidden = true; e.preventDefault(); e.stopPropagation(); return true; }
     return false;
   }
@@ -2371,7 +2563,7 @@
 
   async function openShortcutEditor() {
     const list = (await loadShortcuts()).map((s) => ({ ...s }));
-    const m = modal(`<div class="modal-head"><h2>快捷指令</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+    const m = modal(`<div class="modal-head"><h2>快捷指令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body"><p class="u-sub">在输入框里打 <b>/</b> 就能选。左边是名字，右边是会填进输入框的内容，填进去之后还可以接着写。</p><div id="sc-list"></div>
       <div class="row" style="margin-top:10px"><button id="sc-add" class="btn small">${icon('plus')}添加一条</button></div></div>
       <div class="modal-foot"><button class="btn" data-close>取消</button><button id="sc-save" class="btn primary">保存</button></div>`, 'wide');
@@ -2379,7 +2571,7 @@
     const draw = () => {
       box.innerHTML = list.map((s, i) => `<div class="sc-row"><input class="input" data-k="name" data-i="${i}" maxlength="20" value="${esc(s.name)}" placeholder="名字">
         <textarea class="input" data-k="text" data-i="${i}" placeholder="内容">${esc(s.text)}</textarea>
-        <button class="icon-btn" data-del="${i}" data-tip="删除这条">${icon('trash')}</button></div>`).join('') || '<div class="u-empty">还没有快捷指令</div>';
+        <button class="icon-btn" data-del="${i}" data-tip="删除这条" aria-label="删除这条">${icon('trash')}</button></div>`).join('') || '<div class="u-empty">还没有快捷指令</div>';
       box.querySelectorAll('[data-k]').forEach((el) => el.oninput = () => { list[el.dataset.i][el.dataset.k] = el.value; });
       box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { list.splice(Number(b.dataset.del), 1); draw(); });
     };
@@ -2495,8 +2687,17 @@
     const target = e.target;
     const typingElsewhere = target && target !== input && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
     if (e.key === 'Escape' && document.querySelector('.pop')) {
-      // 只关弹出菜单：不要连带关掉底下的设置窗口（未保存的修改会丢）
-      document.querySelectorAll('.pop').forEach((p) => p.remove());
+      // 只关弹出菜单：不要连带关掉底下的设置窗口（未保存的修改会丢）；焦点在菜单里时回到打开它的按钮
+      document.querySelectorAll('.pop').forEach((p) => {
+        const back = p.contains(document.activeElement) && p.anchor;
+        p.remove();
+        if (back && back.isConnected) back.focus();
+      });
+      e.stopImmediatePropagation(); e.preventDefault();
+      return;
+    }
+    if (e.key === 'Escape' && !$('#model-menu').hidden) {     // 模型菜单：Esc 关掉，焦点回到模型按钮
+      closeModelMenu(true);
       e.stopImmediatePropagation(); e.preventDefault();
       return;
     }
@@ -2505,7 +2706,9 @@
       else if (!$('#files-panel').hidden) $('#files-panel').hidden = true;
       else if (!$('#act-drawer').hidden) closeActDrawer();
       else if (!$('#usage-view').hidden || !$('#activity-view').hidden) { showView(null); input.focus(); }   // 用量页按 Esc 是“返回”，不是停止
-      else if (meta.busy && (target === input || target === document.body)) { send({ type: 'stop' }); toast('已停止（Esc）', 'ok'); }
+      else if (tidy) { tidy = null; renderSessions(); }      // 正在“整理”对话：Esc 是退出整理，不是停掉 Agent
+      // 没连上时 send() 已经提示过了：别再弹“已停止”
+      else if (meta.busy && (target === input || target === document.body)) { if (send({ type: 'stop' })) toast('已停止（Esc）', 'ok'); }
     }
   });
 

@@ -18,11 +18,11 @@
       <img src="/static/icon.svg?v=__V__" alt="">
       <span>Claude 助手</span>
       <button id="theme-btn" class="icon-btn" title="切换深色 / 浅色"></button>
-      <button id="hide-sidebar" class="icon-btn" title="收起侧栏" data-icon="panel"></button>
+      <button id="hide-sidebar" class="icon-btn" title="收起侧栏" aria-label="收起侧栏" data-icon="panel"></button>
     </div>
     <button id="ws-btn" class="ws-btn" data-tip="workspace"><span data-icon="folder"></span><span id="ws-name" class="ws-name">workspace（默认）</span><span data-icon="down"></span></button>
     <button id="new-chat" class="new-chat" data-tip="newchat"><span data-icon="plus"></span>新对话<kbd>Ctrl N</kbd></button>
-    <div class="search-wrap"><span data-icon="search"></span><input id="session-search" placeholder="搜索历史对话"><button id="sess-tidy" class="tidy-btn" title="一次归档或删除好几个对话">整理</button></div>
+    <div class="search-wrap"><span data-icon="search"></span><input id="session-search" placeholder="搜索历史对话" aria-label="搜索历史对话"><button id="sess-tidy" class="tidy-btn" title="一次归档或删除好几个对话">整理</button></div>
     <nav id="sessions" aria-label="历史对话"></nav>
     <div id="sess-bulk" class="sess-bulk" hidden></div>
     <div class="side-foot">
@@ -39,13 +39,13 @@
 
   <main id="main">
     <header id="topbar">
-      <button id="show-sidebar" class="icon-btn" title="展开侧栏" data-icon="panel"></button>
+      <button id="show-sidebar" class="icon-btn" title="展开侧栏" aria-label="展开侧栏" data-icon="panel"></button>
       <div id="title" class="title">新对话</div>
       <div class="top-right">
         <span id="status" class="status" data-tip="status" hidden></span>
         <span id="session-cost" class="ctx" data-tip="session_cost" hidden></span>
         <button id="ctx" class="ctx" hidden></button>
-        <button id="more-btn" class="icon-btn" data-tip="这个对话的更多操作：导出、重命名、删除" data-icon="more"></button>
+        <button id="more-btn" class="icon-btn" data-tip="这个对话的更多操作：导出、重命名、删除" aria-label="更多操作" data-icon="more"></button>
         <div class="picker" id="model-picker">
           <button id="model-btn" class="picker-btn" data-tip="model"></button>
           <div id="model-menu" class="menu" hidden></div>
@@ -67,23 +67,23 @@
       <div id="typing" class="typing" hidden><span></span><span></span><span></span><em id="typing-text">思考中</em></div>
     </section>
 
-    <button id="to-bottom" class="to-bottom" data-tip="回到最新的消息" hidden></button>
+    <button id="to-bottom" class="to-bottom" data-tip="回到最新的消息" aria-label="回到最新的消息" hidden></button>
     <footer id="composer-wrap">
       <details id="plan" class="plan" hidden><summary data-tip="plan"></summary><div class="plan-items"></div></details>
       <div id="queue" class="queue"></div>
       <div id="composer">
         <div id="slash" class="slash menu" hidden></div>
         <div id="attachments" class="attachments"></div>
-        <textarea id="input" rows="1" placeholder="给 Claude 发消息（Enter 发送，Shift + Enter 换行，可以直接拖文件进来）"></textarea>
+        <textarea id="input" rows="1" aria-label="给 Claude 发消息" placeholder="给 Claude 发消息（Enter 发送，Shift + Enter 换行，可以直接拖文件进来）"></textarea>
         <div class="composer-bar">
-          <button id="attach" class="icon-btn" data-tip="attach" data-icon="clip"></button>
+          <button id="attach" class="icon-btn" data-tip="attach" aria-label="添加文件" data-icon="clip"></button>
           <button id="effort-btn" class="effort-btn" data-tip="effort"></button>
-          <button id="shot-btn" class="icon-btn" data-tip="shot" data-icon="camera"></button>
-          <button id="optimize-btn" class="effort-btn" data-tip="optimize"></button>
+          <button id="shot-btn" class="icon-btn" data-tip="shot" aria-label="截图提问" data-icon="camera"></button>
+          <button id="optimize-btn" class="effort-btn" data-tip="optimize" aria-label="优化提示词"></button>
           <button id="restore-btn" class="chip-mini" hidden></button>
           <button id="approval-chip" class="chip-mini" data-tip="approval"></button>
           <span class="grow"></span>
-          <button id="send" class="send-btn" title="发送" data-icon="up"></button>
+          <button id="send" class="send-btn" title="发送" aria-label="发送" data-icon="up"></button>
         </div>
       </div>
       <div id="foot-hint" class="foot-hint">AI 也会出错，重要内容请自己核对。每轮自动存档，改坏了可以撤销。</div>
@@ -98,6 +98,7 @@
             <button data-r="cycle" class="on">本账单周期</button><button data-r="7d">近 7 天</button><button data-r="30d">近 30 天</button><button data-r="all">全部</button>
           </div>
           <span class="grow"></span>
+          <button id="usage-refresh" class="btn small" title="重新读取"><span data-icon="swap"></span>刷新</button>
           <button id="usage-back" class="btn small"><span data-icon="chat"></span>回到对话</button>
         </div>
         <div id="usage-body"><div class="f-empty">读取中…</div></div>
@@ -125,7 +126,7 @@
       </div>
     </section>
     <aside id="act-drawer" class="drawer act-drawer viz" hidden>
-      <div class="drawer-head"><b style="flex:1" id="act-d-title">请求详情</b><button class="icon-btn" id="act-d-close" title="关闭（Esc）" data-icon="x"></button></div>
+      <div class="drawer-head"><b style="flex:1" id="act-d-title">请求详情</b><button class="icon-btn" id="act-d-close" title="关闭（Esc）" aria-label="关闭" data-icon="x"></button></div>
       <div class="drawer-body" id="act-d-body"></div>
     </aside>
   </main>
@@ -135,7 +136,7 @@
       <b>文件</b>
       <span class="grow"></span>
       <button id="open-workspace" class="btn small"><span data-icon="folder"></span>打开工作文件夹</button>
-      <button id="close-files" class="icon-btn" title="关闭" data-icon="x"></button>
+      <button id="close-files" class="icon-btn" title="关闭" aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="files-body" class="drawer-body"></div>
   </aside>

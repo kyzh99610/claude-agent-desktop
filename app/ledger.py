@@ -30,7 +30,10 @@ def parse_time(s) -> dt.datetime:
     """账本里的时间：程序写的是 2026-12-03T09:48:00；Excel 存过的可能是 2026/12/3 9:48 或 12/3/2026 9:48。读不懂抛 ValueError"""
     s = str(s or "").strip()
     try:
-        return dt.datetime.fromisoformat(s)
+        t = dt.datetime.fromisoformat(s)
+        # 带时区的（别的程序写的 2026-12-03T09:48:00+08:00、…Z）：换成本机时间、去掉时区。
+        # 以前和不带时区的时间比较时出错，这一行被悄悄跳过、少算钱（2026-12-05 审查发现）
+        return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
     except ValueError:
         pass
     for fmt in TIME_FORMATS:
@@ -414,7 +417,8 @@ def record_goal(rec: dict) -> None:
     import json
     goal_rows()                      # 第一次记之前先把以前的目标补记进来（文件一建好就不会再补）
     try:
-        with _lock, GOALS_LOG.open("a", encoding="utf-8") as f:
+        # 跨程序的锁也加上：以前只有线程锁，几个程序同时记时会丢行、写坏（2026-12-05 审查实测约 12%）
+        with _lock, _file_lock(), GOALS_LOG.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -487,8 +491,12 @@ def backfill_goals() -> int:
                     if first is not None and model:
                         break
             if first and first.startswith("目标：") and model and by_session.get(f.stem, 0) > 0:
-                found.append({"id": f.stem, "t": round(f.stat().st_mtime), "model": model, "status": "unknown",
-                              "cost": round(by_session[f.stem], 5), "text": first[3:83].split("\n")[0], "src": "backfill"})
+                rec = {"id": f.stem, "t": round(f.stat().st_mtime), "model": model, "status": "unknown",
+                       "cost": round(by_session[f.stem], 5), "text": first[3:83].split("\n")[0], "src": "backfill"}
+                if "请分头审" in first[:400]:
+                    # /audit 的提示也以“目标：”开头：认出来单独算（一次约 $10，以前混进一般目标的估钱样本）
+                    rec["kind"] = "audit"
+                found.append(rec)
         except Exception:  # noqa: BLE001   某个对话记录读不了、格式怪：跳过它，别让开工前的估算整个失败
             continue
     found.sort(key=lambda d: d["t"])
@@ -710,6 +718,8 @@ def usage_report(days, titles: dict | None = None) -> dict:
         "totals": {**totals, "hit": cache_hit_rate(totals),
                    # 批量处理那几行记的是批次号，不是对话（以前算成“对话”）
                    "sessions": len({r["session_id"] for r in rows if r["session_id"] and r["tool"] not in ("batch", "adjust")}),
+                   # “平均每笔”只按真实记的那几笔算：校准补的差额不算一笔（以前 2 笔共 $15、校准后显示平均每笔 $50）
+                   "call_cost": totals["cost"] - adjust,
                    "saved_by_cache": saved_by_cache},
         "models": models,
         "adjust": round(adjust, 4),

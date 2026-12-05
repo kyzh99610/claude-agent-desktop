@@ -541,6 +541,8 @@ class GoalVerify(GoalStopBase):
                 self.r.items = []
                 self.goal(status="done", verify="running", verify_from=0.5)
                 self.r.checkers, self.r.interrupted, self.r.result_ok, self.r.live_cost = checkers, interrupted, ok, 0.9
+                # 正常结束的：派出去的核对员都交回了结果；被停止 / 出错的：核对员还没交回（交回了是“接着改”，另有测试）
+                self.r.checkers_back = checkers if ok else 0
                 await self.r.finish_verify()
                 self.assertEqual(self.r.goal["verify"], want)
                 self.assertAlmostEqual(self.r.goal["verify_cost"], 0.4)
@@ -949,7 +951,7 @@ class GoalEnd(WithTempLedger):
     async def test_done_goal_is_recorded_with_verification(self):
         """做完并核对了：记下来（下次估钱用），汇总里写“已核对”"""
         self.r.goal.update(status="done", verify="running", verify_from=0.0)
-        self.r.checkers = 1
+        self.r.checkers = self.r.checkers_back = 1
         self.r.result_ok = True
         await self.end_turn("success")
         rec = ledger.goal_rows()[-1]

@@ -10,6 +10,8 @@
   --faint: #9aa1ac;
   --accent: #4f6bed;
   --accent-ink: #ffffff;
+  --on-ok: #ffffff;        /* 绿底、红底上的字（提示条、危险按钮） */
+  --on-bad: #ffffff;
   --accent-soft: #eef1fe;
   --user-bubble: #eff3ff;
   --code-bg: #f4f5f7;
@@ -40,7 +42,9 @@
     --muted: #a7acb6;
     --faint: #767b85;
     --accent: #7891ff;
-    --accent-ink: #ffffff;
+    --accent-ink: #0e0f11;   /* 浅蓝底配白字对比度只有 2.9：改深色字（6.7） */
+    --on-ok: #0e0f11;        /* 绿底白字 2.2 → 深色字 8.7 */
+    --on-bad: #0e0f11;       /* 红底白字 2.5 → 深色字 7.6 */
     --accent-soft: #1f2540;
     --user-bubble: #22283d;
     --code-bg: #24262b;
@@ -69,7 +73,9 @@
   --muted: #a7acb6;
   --faint: #767b85;
   --accent: #7891ff;
-  --accent-ink: #ffffff;
+  --accent-ink: #0e0f11;
+  --on-ok: #0e0f11;
+  --on-bad: #0e0f11;
   --accent-soft: #1f2540;
   --user-bubble: #22283d;
   --code-bg: #24262b;
@@ -158,9 +164,11 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .search-wrap:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }   /* 搜索框去掉了自带的焦点框：用外框提示 */
 /* 键盘 Tab 到、触屏上：平时藏着的按钮也要看得见（以前只有鼠标移上去才出现） */
 .msg.assistant:focus-within .msg-actions, .md pre:focus-within .copy-code { opacity: 1; }
-.f-row:focus-within .f-acts { display: flex; }
+.f-row:focus-within .f-acts { opacity: 1; }
+.f-row:focus-visible, .example:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: none) {
-  .sess-acts, .f-acts { display: flex; }
+  .sess-acts { display: flex; }
+  .f-row .f-acts { opacity: 1; }
   .msg-actions, .md pre .copy-code { opacity: 1; }
 }
 .sess-acts button { border: 0; background: transparent; padding: 3px; border-radius: 6px; color: var(--muted); display: inline-flex; }
@@ -185,6 +193,7 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .meter.warn i { background: var(--warn); }
 .meter.bad i { background: var(--bad); }
 .key-warn { color: var(--warn); }
+.credit-live { color: var(--faint); }
 .key-bad { color: var(--bad); font-weight: 600; }
 .side-actions { display: flex; gap: 6px; margin-top: 10px; }
 .side-btn {
@@ -200,8 +209,10 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 #topbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; min-height: 56px; }
 #show-sidebar { display: none; }
 #app.no-side #show-sidebar { display: inline-flex; }
-.title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.top-right { display: flex; align-items: center; gap: 10px; }
+/* 标题至少留 80px：以前 420 宽只剩 25px，390 宽及以下被挤成 0；窄的时候先压右边的“工作中”“已花”“上下文” */
+.title { flex: 1; min-width: 80px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.top-right > .icon-btn { flex: none; }
 .ctx { font-size: 12.5px; color: var(--faint); cursor: default; }
 .ctx.warn { color: var(--warn); }
 .picker { position: relative; }
@@ -217,7 +228,7 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px;
 }
 .menu-item { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; border: 0; background: transparent; }
-.menu-item:hover { background: var(--hover); }
+.menu-item:hover, .menu-item:focus-visible { background: var(--hover); }
 .menu-item .mi-main { flex: 1; }
 .menu-item b { display: block; font-size: 14px; }
 .menu-item span { font-size: 12.5px; color: var(--muted); }
@@ -236,6 +247,7 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .example {
   border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius);
   padding: 13px 15px; cursor: pointer; transition: border-color .15s, transform .15s;
+  display: block; width: 100%; text-align: left;   /* 现在是 button：去掉按钮自带的居中 */
 }
 .example:hover { border-color: var(--accent); transform: translateY(-1px); }
 .example b { display: flex; align-items: center; gap: 7px; font-size: 14.5px; }
@@ -375,6 +387,10 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
   .effort-btn { padding: 3px 7px; }
   .picker-btn small { display: none; }
   #topbar { gap: 4px; padding: 10px 10px; }
+  .top-right { gap: 4px; }
+  .status, #session-cost, button.ctx { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status { display: block; }   /* 块级才能出省略号；里面的转圈图标单独撑开 */
+  #status .spin { display: inline-block; vertical-align: -1px; margin-right: 4px; }
 }
 .chip-mini.on { color: var(--warn); }
 .send-btn {
@@ -401,8 +417,8 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.primary:hover { filter: brightness(1.07); color: var(--accent-ink); }
-.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-.btn.danger:hover { color: #fff; filter: brightness(1.05); }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
+.btn.danger:hover { color: var(--on-bad); filter: brightness(1.05); }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 5px 10px; font-size: 13px; }
 .btn:disabled { opacity: .55; cursor: default; }
@@ -426,8 +442,8 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .f-info { flex: 1; min-width: 0; }
 .f-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .f-meta { font-size: 12px; color: var(--faint); }
-.f-acts { display: none; gap: 2px; }
-.f-row:hover .f-acts { display: flex; }
+.f-acts { display: flex; gap: 2px; opacity: 0; }   /* 平时透明而不是 display:none：Tab 到这一行或按钮上时能显示出来 */
+.f-row:hover .f-acts { opacity: 1; }
 .f-acts button { border: 0; background: transparent; color: var(--muted); padding: 4px; border-radius: 6px; display: inline-flex; }
 .f-acts button:hover { background: var(--line); color: var(--text); }
 .f-acts .ic { width: 15px; height: 15px; }
@@ -481,8 +497,8 @@ select.input { flex: none; }
 #drop div { background: var(--panel); padding: 16px 24px; border-radius: 14px; box-shadow: var(--shadow); font-weight: 600; display: flex; gap: 8px; align-items: center; }
 #toasts { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .toast { background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 12px; font-size: 14px; box-shadow: var(--shadow); max-width: min(520px, calc(100vw - 32px)); animation: pop .18s ease-out; }
-.toast.error { background: var(--bad); color: #fff; }
-.toast.ok { background: var(--ok); color: #fff; }
+.toast.error { background: var(--bad); color: var(--on-bad); }
+.toast.ok { background: var(--ok); color: var(--on-ok); }
 @keyframes pop { from { opacity: 0; transform: translateY(6px); } }
 
 /* ---------- 悬停说明 ---------- */
@@ -571,6 +587,8 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .chart .gridline { stroke: var(--grid); stroke-width: 1; }
 .chart .hit { fill: transparent; cursor: default; }
 .chart .hit:hover { fill: var(--hover); opacity: .55; }
+.chart .hit:focus { outline: none; }
+.chart .hit:focus-visible { fill: var(--hover); opacity: .55; stroke: var(--accent); stroke-width: 2; }
 .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; min-width: 170px; z-index: 5; }
 .tip b { display: block; margin-bottom: 4px; }
 .tip .tr { display: flex; justify-content: space-between; gap: 14px; }
@@ -605,6 +623,8 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .act-table tbody tr { cursor: pointer; }
 .act-table tbody tr:hover td { background: var(--hover); }
 .act-table tbody tr.on td { background: var(--accent-soft, var(--hover)); }
+.act-table tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.act-table tbody tr:focus-visible td { background: var(--hover); }
 .act-table td.title-cell { max-width: 200px; }
 .act-table tr.err td { color: var(--bad); }
 .act-table tr.err td.err-msg, .act-table tr.cmp td.err-msg { text-align: left; white-space: normal; }
@@ -721,7 +741,8 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 
 /* 回答里可点击的文件路径 */
 .md code.path-link { cursor: pointer; color: var(--accent); text-decoration: underline dotted; text-underline-offset: 3px; }
-.md code.path-link:hover { background: var(--accent-soft); }
+.md code.path-link:hover, .md code.path-link:focus-visible { background: var(--accent-soft); }
+.md code.path-link:focus-visible, .file-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* 消息操作 */
 .msg.user .msg-actions { justify-content: flex-end; }

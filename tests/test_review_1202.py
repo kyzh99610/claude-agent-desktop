@@ -250,7 +250,8 @@ class GoalFlow(tm.WithTempLedger):
     async def test_follow_up_buttons_say_they_are_outside_the_goal_budget(self):
         """核对停下后的“接着改 / 补上核对”：提示里说明这一步不算在目标预算里"""
         src = (common.ROOT / "app" / "gui.py").read_text(encoding="utf-8")
-        self.assertEqual(src.count("不算在目标预算里"), 2)
+        # 两个按钮的提示，加上 2026-12-05 的“核对员都没交回结果”那条（也带“补上核对”按钮）
+        self.assertEqual(src.count("不算在目标预算里"), 3)
 
     def test_stop_goal_toast_says_it_interrupts(self):
         """“停止目标”会马上中断这一步：提示不能再说“这一步做完就停”"""

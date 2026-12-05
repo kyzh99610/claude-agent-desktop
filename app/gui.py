@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEEP_CHECKER_DEFAULT, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, model_price  # noqa: E402
+from common import DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
@@ -172,7 +172,7 @@ def goal_prompt(text: str) -> str:
 
 def goal_text_of(m: dict) -> str:
     """网页发来的目标：/audit 发的带 audit 标记，这里加上开头。钱不够时点“仍然开始”，网页把加过开头的原样发回来，不再加一次。"""
-    text = str(m.get("text", "")).strip()
+    text = str(m.get("text") or "").strip()      # text 是 null 时以前建出一个叫“None”的目标
     rest = text[len(AUDIT_TAG):].strip() if is_audit(text) else text
     if not rest:
         return ""
@@ -182,6 +182,11 @@ def goal_text_of(m: dict) -> str:
 def goal_display(text: str) -> str:
     """对话里、排队栏里显示的命令：/audit 去掉内部用的开头，看起来就是你打的那句。"""
     return f"/audit {text[len(AUDIT_TAG):]}" if is_audit(text) else f"/goal {text}"
+
+
+def shown_goal(text: str) -> str:
+    """目标条、排队汇总、goals.jsonl 里写的目标：/audit 的写成“/audit …”，不露出内部用的开头“分头审代码：”。"""
+    return goal_display(text) if is_audit(text) else text
 
 
 # 验收通过后的核对：让主模型派核对员（另一个模型、全新上下文）逐条对照原始资料核对成品，再按结果改成品。
@@ -457,8 +462,19 @@ TASK_CREATED = re.compile(r"Task #(\w+) created")
 
 
 def price_for(model: str | None, prompt_tokens: int = 0):
-    """模型的每百万 token 价格（输入, 输出, 缓存读）；Haiku 的长输入按高一档算。"""
-    return model_price(model, prompt_tokens)
+    """模型的每百万 token 价格（输入, 输出, 缓存读）；Haiku 的长输入按高一档算。
+    价格表里没有的模型（新出的型号）按最贵的估：以前按 0 算，实时花费一直是 $0，目标预算、每日上限的实时止损都不起作用
+    （2026-12-05 审查发现；最后结账用 Claude 程序自己报的数，不受影响）。和批量处理的做法一样。"""
+    p = model_price(model, prompt_tokens)
+    if p is None and model:
+        if model not in _UNKNOWN_PRICE:
+            _UNKNOWN_PRICE.add(model)
+            log(f"price unknown, estimating with the most expensive model: {model}")
+        p = max(PRICES.values(), key=lambda v: v[1])
+    return p
+
+
+_UNKNOWN_PRICE: set[str] = set()
 
 
 def short_mid(v, n: int) -> str:
@@ -591,6 +607,8 @@ def usd(v: float) -> str:
 
 def goal_outcome(r: dict) -> str:
     """一个目标的结果：完成（已核对）/ 花到上限停下（已写出 output/a.md 等 2 个文件）……"""
+    if "没有开始" in str(r.get("reason") or ""):
+        return "没开始"          # 一开始就被花费上限拦下、或准备时被停止：以前写成“停下了（约 $0.00）”
     text = GOAL_STATUS_CN.get(r.get("status"), "没开始")
     if r.get("status") == "done" and r.get("verify") in VERIFY_CN and r.get("verify") != "running":
         text += f"，{VERIFY_CN[r['verify']]}"
@@ -613,7 +631,7 @@ def queue_summary(recs: list[dict]) -> str:
     """一串排队的目标都处理完了：每个的结果和花费，写成一条提示。"""
     done = sum(r.get("status") == "done" for r in recs)
     total = sum(r.get("cost") or 0 for r in recs)
-    items = "；".join(f"{i}. {short_mid(r.get('text') or '', 36)}：{goal_outcome(r)}"
+    items = "；".join(f"{i}. {short_mid(shown_goal(r.get('text') or ''), 36)}：{goal_outcome(r)}"
                      f"（约 {usd(r.get('cost') or 0)}）" for i, r in enumerate(recs, 1))
     return (f"排队的 {len(recs)} 个目标处理完了：{done} 个完成，一共约 {usd(total)}。{items}。"
             "每个目标都在左边历史列表里各自的对话中。")
@@ -689,7 +707,7 @@ class Runner:
         g = self.goal or {}
         cost = g.get("spent") if g.get("spent") is not None else self.cost_offset + self.cost_seen
         return {"text": g.get("text", ""), "status": g.get("status", ""), "cost": round(cost, 5),
-                "verify": g.get("verify"), "files": g.get("files"), "files_n": g.get("files_n")}
+                "verify": g.get("verify"), "files": g.get("files"), "files_n": g.get("files_n"), "reason": g.get("reason", "")}
 
     def reset_state(self, session_id: str | None = None, keep_queue: bool = False) -> None:
         """keep_queue：排队的目标接着在新对话里做时，队列和做完的记录留着；你自己换对话时都清掉。"""
@@ -786,8 +804,12 @@ class Runner:
             "approval_mode": self.s["approval_mode"],
             "workspace": {"name": WS_NAME, "path": str(WORKSPACE), "custom": CUSTOM_WS, "snap": snapshots.available()},
             "queue": [queue_label(q) for q in self.queue], "can_retry": bool(self.last_turn),
-            "goal": self.goal, "plan": list(self.plan.values()), "planning": self.planning,
-            "turn_started": self.turn_started if self.busy else 0, "live_cost": round(self.live_cost, 5),
+            "goal": self.goal and {**self.goal, "shown": shown_goal(self.goal.get("text") or "")},
+            "plan": list(self.plan.values()), "planning": self.planning,
+            "turn_started": self.turn_started if self.busy else 0,
+            # 这一轮的结果到了、钱已经记进账本：不再报“进行中”的钱（以前收尾、核对那几秒里额度和目标条把这一轮算两遍，
+            # 2026-12-05 审查发现）。self.live_cost 本身不清零，finish_verify 还要用它算核对花了多少
+            "live_cost": 0.0 if self.result_seen else round(self.live_cost, 5),
             "context_sizes": list(CONTEXT_SIZES), "idle_compact": self.s.get("idle_compact", True),
             "idle_possible": bool(self.s.get("cache_1h", True)), "idle_min": self.s.get("idle_compact_min", 50000),
             "idle_at": (self.last_active + IDLE_COMPACT_AFTER) * 1000 if self.idle_candidate() else 0,
@@ -956,23 +978,44 @@ class Runner:
             await self.close_client()
             if not keep_queue:
                 self.forget_goal_model()
+            dropped = [] if keep_queue else list(self.queue)
             self.reset_state(keep_queue=keep_queue)
             await self.emit(self.snapshot())
+            await self.note_dropped(dropped)
         finally:
             self.switching = False
 
-    async def open_session(self, sid: str) -> None:
+    async def note_dropped(self, dropped: list[dict]) -> None:
+        """你自己换了对话，排着的事（比如目标在等你回答时排的下一个目标）不带过去：说一声是哪几件（以前悄悄清掉）。"""
+        if dropped:
+            await self.notice("info", "换了对话，" + dropped_note(dropped))
+
+    async def open_session(self, sid: str, ws=None) -> None:
         self.switching = True
         try:
+            try:
+                info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
+            except Exception:  # noqa: BLE001   读不了信息：照旧打开
+                log(traceback.format_exc())
+                info = False
+            if info is None:
+                # 另一个窗口已经删掉了：不切过去（以前切到一个不存在的对话，空白一片，下一句话还会出错，2026-12-05 审查发现）
+                if ws is not None:
+                    await self.toast(ws, SESSION_GONE, "error")
+                await self.emit({"op": "sessions_changed"})
+                return
             await self.close_client()
             self.forget_goal_model()
+            dropped = list(self.queue)
             self.reset_state(sid)
             self.items, self.plan = await asyncio.to_thread(history_items, sid)
-            info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
             if info:
                 self.title = session_title(info)
+            # 上下文大小按记录里最后一次请求估：以前打开后显示 0，在很长的旧对话里换模型也不提醒“缓存要重写、多花钱”
+            self.context_tokens = HIST_CTX.pop(sid, 0)
             self.cost_offset = await asyncio.to_thread(ledger.session_cost, sid)   # 这个对话之前已经花的
             await self.emit(self.snapshot())
+            await self.note_dropped(dropped)
         finally:
             self.switching = False
 
@@ -1057,6 +1100,11 @@ class Runner:
             fc = None
         if not fc:
             return None
+        ab = float(self.s.get("audit_budget") or self.s["goal_budget"])
+        if audit and fc["median"] > ab:
+            # /audit 预算比以前的 /audit 一般花的还少：大概率审到一半被停下，先说一声（以前不提醒，2026-12-05 审查发现）
+            return (f"最近 {fc['n']} 次 /audit 一般花 ${fc['median']:.2f}，比“/audit 预算” ${ab:g} 多，很可能审到一半就停下；"
+                    "可以在 设置 → 更多设置 里调高")
         amount, label = self.money_left(new_session=new_session)[0]
         # 已经花到上限（剩 0）：交给原来的上限检查，它会直接说“到了每日上限，没有发出去”
         if amount >= fc["median"] or amount < 0.01:
@@ -1106,7 +1154,8 @@ class Runner:
                                   "fix_again", send_text=FIX_AGAIN)
             else:
                 await self.notice("tip", "核对没做完（被停止、出错或者到了花费上限）：成品可能只改了一部分，看的时候留意。"
-                                         "想补上就点“补上核对”（这一步不算在目标预算里：深度核对一次一般 $1–2，标准核对几毛钱）。",
+                                         "想补上就点“补上核对”（这一步不算在目标预算里：深度核对一次一般 $0.7–1.3，"
+                                         "审代码这类很长的报告约 $1.5–2.5；标准核对几毛钱）。",
                                   "review", send_cmd="/review 深度" if g.get("verify_deep") else "/review")
         else:
             # 没派核对员、但这段时间改过成品（它自己对照原文核了一遍）：算核对过，不算跳过。
@@ -1114,7 +1163,14 @@ class Runner:
             start = g.get("verify_item0")
             edited = start is not None and any(it.get("kind") == "tool" and it.get("name") in ("Edit", "Write", "NotebookEdit")
                                                for it in self.items[start:])
-            g["verify"] = "done" if dispatched > 0 or edited else "skipped"
+            if dispatched > 0 and back == 0 and not edited:
+                # 派了核对员，可一个结果都没交回来（都出错了）：不算核对过（以前照样显示“已核对”，2026-12-05 审查发现）
+                g["verify"] = "unfinished"
+                await self.notice("tip", "核对员都没交回结果（出错了），成品其实没有被核对过。"
+                                         "想补上就点“补上核对”（这一步不算在目标预算里）。",
+                                  "review", send_cmd="/review 深度" if g.get("verify_deep") else "/review")
+            else:
+                g["verify"] = "done" if dispatched > 0 or edited else "skipped"
             if g["verify"] == "skipped":
                 await self.note_no_check(g)
         g.pop("verify_card", None)
@@ -1156,7 +1212,7 @@ class Runner:
                     else "可以打开看看做到哪了；") + "要接着做完就点顶部的“继续目标”。")
         rec = {"id": g.get("id") or "", "t": round(time.time()), "model": g.get("model") or self.model,
                "status": g.get("status"), "cost": round(g.get("spent", 0), 5), "verify": g.get("verify") or "",
-               "verify_cost": g.get("verify_cost"), "text": short(g.get("text") or "", 80)}
+               "verify_cost": g.get("verify_cost"), "text": short(shown_goal(g.get("text") or ""), 80)}
         if is_audit(g.get("text") or ""):
             rec["kind"] = "audit"            # 开工前估钱时 /audit 只跟 /audit 比
         if rec["id"]:
@@ -1201,10 +1257,11 @@ class Runner:
         if not self.idle_compact_due():
             return False
         self.idle_armed = False
-        await self.emit_meta()                # 左上角“几点会自动压缩”的提示跟着消失
         # 到了花费上限（这个月、今天、这个对话）：不为了省钱再花钱，也不在对话里留下“没发出去”之类的提示
         if ledger.spend_cap_hit(self.s) or self.cost_offset + self.cost_seen >= self.s["budget"]:
+            await self.emit_meta()            # 左上角“几点会自动压缩”的提示跟着消失
             return False
+        # 先开始（占住）再通知界面：以前先等通知发完，这期间别的窗口发的话会同时开一轮（2026-12-05 审查发现）
         self.idle_run = {"pre": self.last_ctx, "model": self.model}
         log(f"idle compact: {self.session_id} ctx {self.last_ctx}")
         self.start_job(self._turn("/compact " + COMPACT_INSTRUCTIONS,
@@ -1238,7 +1295,7 @@ class Runner:
         # 一串排队的目标：每做完一个记一笔（同一个目标只记一次），全部处理完在最后一个对话里贴一条汇总
         # 只记刚结束的这个目标（这一轮是目标的一轮，或者你刚手动停的）：以前对话里早就做完的旧目标，
         # 聊天时排了一个 /goal，也会被算成“排队的目标”之一（2026-12-02 审查发现）
-        just_ended = getattr(self, "goal_in_turn", False) or bool(self.goal and self.goal.get("by_user"))
+        just_ended = getattr(self, "goal_in_turn", False) or bool(self.goal and self.goal.get("stopped_now"))
         if (chained or self.queue_run is not None) and self.goal and just_ended and not waiting and not self.goal.get("recorded"):
             self.goal["recorded"] = True
             self.queue_run = (self.queue_run or []) + [self.goal_record()]
@@ -1255,6 +1312,10 @@ class Runner:
     async def start_goal(self, text: str, short_cache: bool = False) -> None:
         self.busy = True        # 先占住：下面要等一下，免得另一个窗口这时也开始一件事
         self.short_cache = short_cache
+        if self.planning:
+            # 还停在方案模式（/plan 没批准）：先退出。以前目标在“只读、不准动手”的模式里跑，什么都改不了、白花钱（2026-12-05 审查发现）
+            self.planning = False
+            await self.apply_mode(self.normal_mode())
         try:
             # 你自己还没存档的改动先存好，再记起点：验收、“已经写出的文件”只列目标期间改的，不把你的改动算进去
             await asyncio.to_thread(snapshots.snapshot_user_changes)
@@ -1269,16 +1330,23 @@ class Runner:
             return
         self.start_job(self._turn(goal_prompt(text), display=goal_display(text)))
 
+    def goal_budget_for(self, text: str) -> float:
+        """一个目标（或再给一份时）的预算：/audit 用自己的预算。它一次实测要 $10–11，以前用默认的目标预算 $10，
+        大多审到最后被停下、核对也跟着降级或跳过，开工前还不提醒（2026-12-05 审查发现）。"""
+        return float(self.s.get("audit_budget") or self.s["goal_budget"]) if is_audit(text) else self.s["goal_budget"]
+
     def new_goal(self, text: str, base: str) -> dict:
         """一个新目标的进度记录。id、model 用来记花费（goals.jsonl），下次开工前按它估钱够不够。"""
         return {"text": text, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
-                "budget": self.s["goal_budget"], "spent": 0.0, "stall": 0, "last_gap": "", "base": base,
+                "budget": self.goal_budget_for(text), "spent": 0.0, "stall": 0, "last_gap": "", "base": base,
                 "id": uuid.uuid4().hex[:12], "model": self.model}
 
     async def cancelled_before_start(self, what: str) -> bool:
         """开始前要准备几秒（存档、切换模式）：这期间你点了停止，就不开始了。
-        以前停止的标记会在这一轮开始时被清掉，照样开始。"""
-        if not self.user_stopped:
+        以前停止的标记会在这一轮开始时被清掉，照样开始。
+        也看 interrupted：这期间点的是目标条上的“停止目标”（只停这一件，不清排队），以前拦不住，目标照样开跑、
+        还不受目标预算管（2026-12-05 审查发现）。调用前各入口都已清掉上一次的停止标记（新对话也会清）。"""
+        if not (self.user_stopped or self.interrupted):
             return False
         if self.goal and self.goal.get("status") == "active":
             self.goal["status"], self.goal["reason"] = "stopped", "被停止了，没有开始"
@@ -1304,6 +1372,7 @@ class Runner:
         """排着的目标这次都不开始（到了花费上限、剩的钱估计不够）：说清楚是哪几件，提示留在当前对话里。"""
         dropped = [{"text": text, "goal": True}] + self.queue
         self.queue.clear()
+        await self.release_buttons(dropped)
         self.busy = False
         await self.notice("error", why + dropped_note(dropped), "settings")
         if self.queue_run:
@@ -1377,7 +1446,7 @@ class Runner:
         why = g.get("reason") or ""
         g.update(status="active", rounds=0, stall=0, last_gap="", reason="")
         g.pop("by_user", None)          # 以前留着“你手动停过”：之后再因出错、花到上限停下，不列已经写出的文件
-        g["budget"] = round(g.get("spent", 0) + self.s["goal_budget"], 4)
+        g["budget"] = round(g.get("spent", 0) + self.goal_budget_for(g.get("text") or ""), 4)
         self.busy = True
         self.short_cache = False            # 你亲手点的“继续目标”：人在，缓存照常保留 1 小时
         await self.use_goal_model()
@@ -1406,8 +1475,17 @@ class Runner:
         # 不在干活（在等你回答）：这里就收尾——记一笔、换回原来的模型、排着的接着做
         # （以前只在有排队时才动，目标条一直显示“等你回答”，下一句普通的话还用目标的模型发）
         self.busy = True     # 先占住再收尾：以前收尾那一会儿另一个窗口能开始一轮，之后 busy 又被这里改回 False
-        await self.goal_ended(g)
-        await self.next_in_queue()
+        g["stopped_now"] = True     # 排队汇总只算“刚停的”这个（以前早就手动停过的旧目标也混进后面的汇总）
+        try:
+            await self.goal_ended(g)
+            await self.next_in_queue()
+        except Exception:  # noqa: BLE001
+            # 收尾出了错也别让“正在干活”一直卡着（以前只能重启，2026-12-05 审查发现）
+            log(traceback.format_exc())
+            if not self.task:
+                self.busy = False
+        finally:
+            g.pop("stopped_now", None)
         await self.emit_meta()
 
     def judge_goal(self, goal: str, last: str, steps: list[str], files: list[str] | None = None) -> dict:
@@ -1463,6 +1541,9 @@ class Runner:
             v = await asyncio.to_thread(self.judge_goal, g["text"], last, steps, files)
         except Exception as e:  # noqa: BLE001
             log(f"goal judge: {e!r}")
+            if g is not self.goal:
+                # 验收那几秒里换了对话：卡片编号已经是新对话的了，别去改（以前可能改坏新对话里不相干的一条）
+                return {}
             g["status"], g["reason"] = "stopped", "验收出错，先停下来了"
             await self.update(idx, status="stopped", text=f"验收出错（{short(e, 80)}），先停下来。可以再发一次 /goal。")
             await self.emit_meta()
@@ -1503,6 +1584,14 @@ class Runner:
             await self.emit_meta()
             return {}
         spent = g.get("spent", 0) + self.live_cost
+        if v["status"] == "needs_user":
+            # 先于“花到预算”：验收员要你回答的问题照样给你看（以前花到 90% 时只说到预算了，问题被吞掉，也没法直接回复）
+            near = spent >= g.get("budget", 1e9) * 0.9
+            g["status"], g["reason"] = "waiting", say
+            await self.update(idx, status="needs_user", text=f"需要你回答：{say}。回复后会自动继续这个目标。"
+                              + (f"（目标预算也快用完了：约 ${spent:.2f} / ${g['budget']:g}）" if near else ""))
+            await self.emit_meta()
+            return {}
         if v["status"] != "done" and spent >= g.get("budget", 1e9) * 0.9:
             g["status"], g["reason"] = "budget", f"花到预算了（约 ${spent:.2f} / ${g['budget']:g}）"
             await self.update(idx, status="stopped", text=f"还没完成（{say}），但已经花了约 ${spent:.2f}，到预算了，先停下。"
@@ -1518,11 +1607,6 @@ class Runner:
                                                                "补充一点信息，或者把目标改小一点再继续。")
                 await self.emit_meta()
                 return {}
-        if v["status"] == "needs_user":
-            g["status"], g["reason"] = "waiting", say
-            await self.update(idx, status="needs_user", text=f"需要你回答：{say}。回复后会自动继续这个目标。")
-            await self.emit_meta()
-            return {}
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s, self.live_cost)
         if hit:
             g["status"], g["reason"] = "budget", hit[2]
@@ -1549,6 +1633,9 @@ class Runner:
 
     async def send(self, text: str, files: list[str], display: str | None = None) -> None:
         """display：对话里显示的字（/review 这类命令发出去的是一长段说明，对话里只显示命令本身）。"""
+        # 先占住：下面通知界面时要等一下，以前这期间另一个窗口发的话、闲置压缩会同时开一轮（2026-12-05 审查发现）
+        self.busy = True
+        await self.mark_block_retried(text.strip(), display)    # 真发出去了，按钮才变灰（以前被拦下的也变灰）
         if self.goal and self.goal["status"] == "waiting":
             self.goal["status"] = "active"      # 你回答了，目标继续
             await self.emit_meta()
@@ -1577,7 +1664,11 @@ class Runner:
                 if self.user_stopped:       # 关旧程序的那几秒里你点了停止：不开始第二轮（以前停止标记被下一轮开头清掉，照样跑）
                     await self.notice("info", "已停止：进度已经写进 PROGRESS.md，还没开新对话接着做。")
                     return
+                # 停下没做完、在等你回答的目标也带到新对话：目标条、“继续目标”都还在（以前只带了排队的，
+                # 这个目标直接没了，等回答的那个也没记账，2026-12-05 审查发现）
+                g = self.goal if self.goal and self.goal.get("status") in ("stopped", "budget", "stalled", "waiting") else None
                 self.reset_state(keep_queue=True)   # 排着的消息、目标接到新对话里做（以前悄悄清掉，一条也没发）
+                self.goal = g
                 self.title = self.pending_title = short("接续：" + old_title, 40)
                 await self.emit(self.snapshot())
                 await self._turn(HANDOFF_RESUME, display="接着之前的任务继续（已读取 PROGRESS.md）")
@@ -1613,7 +1704,8 @@ class Runner:
             self.last_turn = None
         else:
             # 记下是不是目标的一轮：出错后点“重试”，目标照样接着验收、照样算目标的预算（以前重试就没了目标模式）
-            self.last_turn = (prompt, display, files, self.goal.get("id") if self.goal_in_turn else None)
+            # 也记下是不是“补上核对 / 接着改”那一轮：重试时花的钱照样算进目标
+            self.last_turn = (prompt, display, files, self.goal.get("id") if self.goal_in_turn else None, self.followup_goal)
         if not self.title:
             self.title = short(display or prompt, 40)
         if not self.first_display:
@@ -1627,6 +1719,7 @@ class Runner:
         if blocked:
             dropped = list(self.queue)
             self.queue.clear()          # 排队的消息也先不发，不然每条都要提示一遍
+            await self.release_buttons(dropped + [{"text": prompt, "display": display}])
             if self.goal_in_turn:       # 目标这一轮到了上限，没发出去：别一直显示“进行中”
                 fresh = self.goal.get("rounds", 0) == 0 and not self.goal.get("spent")
                 # 一步也没做的才算“没有开始”、不记账；做过几轮的（你回答问题后、点了继续目标）照实记成花到上限
@@ -1658,6 +1751,14 @@ class Runner:
             await self.close_client()   # 进程可能坏了，下一句话重新连
         finally:
             await self.finish_streams()
+            if self.retry_idx is not None and self.retry_idx < len(self.items):
+                # “服务器繁忙，N 秒后自动重试……不用管它”：重试用完失败了、或你点了停止，改掉这句
+                # （以前一直留着“不用管它”，和下面的出错提示矛盾，2026-12-05 审查发现）
+                idx, self.retry_idx = self.retry_idx, None
+                label = self.items[idx].get("label") or "服务器出了点问题"
+                await self.update(idx, level="info", text=(f"{label}，重试后已恢复。" if self.result_ok
+                                                           else f"{label}：已停止，不再重试。" if self.interrupted
+                                                           else f"{label}，自动重试后还是没成功，原因见下面的提示。"))
             for fut, _ in list(self.pending.values()):
                 if not fut.done():
                     fut.set_result(None)
@@ -1677,25 +1778,37 @@ class Runner:
         return None
 
     async def retry(self) -> None:
-        if self.last_turn:
-            prompt, display, files, gid = (*self.last_turn, None)[:4]
-            g = self.goal
-            if gid and g and g.get("id") == gid and g.get("status") == "done":
-                # 目标已经完成：重发整段目标提示时既不验收、也不受目标预算管（2026-12-02 审查发现），不在这里重做
-                await self.notice("info", "这个目标已经完成了。要重新做，请再发一次 /goal。")
-                return
-            if gid and g and g.get("id") == gid and g.get("status") in ("stopped", "budget", "stalled", "max", "waiting"):
-                # 按“继续目标”的办法：次数、卡住计数清零，再给一份预算，换成目标用的模型。以前只把状态改回“进行中”：
-                # 花到预算停下的，第一次请求就又被停下（白读一遍整段对话）；次数到上限的，下一次验收马上又停
-                if g.get("status") != "waiting":
-                    g.update(rounds=0, stall=0, last_gap="")
-                    g["budget"] = round(g.get("spent", 0) + self.s["goal_budget"], 4)
-                g.update(status="active", reason="")
-                g.pop("by_user", None)
-                await self.use_goal_model()
-                g["model"] = self.model
-                await self.emit_meta()
-            self.start_job(self._turn(prompt, display=display, files=files))
+        if not self.last_turn:
+            return
+        prompt, display, files, gid, fu = (*self.last_turn, None, None)[:5]
+        g = self.goal
+        if gid and g and g.get("id") == gid and g.get("status") == "done":
+            # 目标已经完成：重发整段目标提示时既不验收、也不受目标预算管（2026-12-02 审查发现），不在这里重做
+            await self.notice("info", "这个目标已经完成了。要重新做，请再发一次 /goal。")
+            return
+        plan_text = display[6:] if display and display.startswith("/plan ") and prompt.startswith(display[6:]) else ""
+        if plan_text:
+            # 重试 /plan 那一轮：按 /plan 重新开始（先进方案模式）。以前直接重发“先不要动手”的说明，却不在方案模式里
+            await self.start_plan(plan_text)
+            return
+        # 先占住：下面换模型最多要等 10 秒，以前这期间另一个窗口发的话会同时开一轮（2026-12-05 审查发现）
+        self.busy = True
+        if gid and g and g.get("id") == gid and g.get("status") in ("stopped", "budget", "stalled", "max", "waiting"):
+            # 按“继续目标”的办法：次数、卡住计数清零，再给一份预算，换成目标用的模型。以前只把状态改回“进行中”：
+            # 花到预算停下的，第一次请求就又被停下（白读一遍整段对话）；次数到上限的，下一次验收马上又停
+            if g.get("status") != "waiting":
+                g.update(rounds=0, stall=0, last_gap="")
+                g["budget"] = round(g.get("spent", 0) + self.goal_budget_for(g.get("text") or ""), 4)
+            g.update(status="active", reason="")
+            g.pop("by_user", None)
+            await self.use_goal_model()
+            g["model"] = self.model
+            await self.emit_meta()
+        if await self.cancelled_before_start("重试"):     # 换模型那几秒里点了停止：不开始
+            return
+        if fu and g and g.get("id") == fu:
+            self.next_followup = fu       # 重试“补上核对 / 接着改”那一轮：花的钱照样算进目标（以前重试的这一轮不算）
+        self.start_job(self._turn(prompt, display=display, files=files))
 
     async def track_live_cost(self, msg) -> None:
         """边干边算钱：每次模型请求开始时按输入算一次，输出 token 增加时补上。只是估算，最终以本轮结算为准。"""
@@ -1890,6 +2003,32 @@ class Runner:
                     or (it.get("send_cmd") and display and it["send_cmd"] == display):
                 await self.update(i, used=True)
 
+    async def release_buttons(self, dropped: list[dict]) -> None:
+        """排着的消息没发就被清掉了（点了停止、到了上限、取消排队）：它们对应的“允许这一步”“接着改”“补上核对”按钮恢复能点
+        （以前一直显示“已让它重试”，其实没发出去，2026-12-05 审查发现）。"""
+        for q in dropped:
+            display = q.get("display")
+            said = {str(q.get("text") or "").strip(), str(display or "").strip()} - {""}   # “接着改”发出去的是长说明，显示的是原话
+            for i, it in enumerate(self.items):
+                if it.get("kind") == "notice" and it.get("used") and (
+                        it.get("retry_text") in said or it.get("send_text") in said
+                        or (it.get("send_cmd") and display and it["send_cmd"] == display)):
+                    await self.update(i, used=False)
+
+    async def unsent(self, ws, m: dict, why: str) -> None:
+        """发来的话这时不能发、也不能排队：原话退回这个窗口（输入框是空的就放回去），并说明原因。"""
+        text = str(m.get("text") or "").strip()
+        kind = m.get("type")
+        if kind == "goal":
+            g = goal_text_of(m)
+            text = goal_display(g) if g else text
+        elif kind == "plan" and text:
+            text = f"/plan {text}"
+        elif m.get("display") and str(m.get("display")).startswith("/"):
+            text = str(m["display"])           # /review 这类命令：退回命令本身，不是发出去的那一长段说明
+        files = [f for f in (m.get("files") or []) if isinstance(f, str)]
+        await self.emit({"op": "unsent", "text": text, "files": files, "why": why}, only=ws)
+
     async def handle(self, msg, prompt: str, started: float) -> None:
         if isinstance(msg, StreamEvent):
             if self.retry_idx is not None:
@@ -2034,6 +2173,7 @@ class Runner:
                 ledger.record("gui", self.session_id or "", lost, {}, self.model or "")   # 模型栏只写模型名（用量页按它分组）
                 self.cost_offset += lost
                 delta += lost
+                self.last_turn_cost += lost     # “补上核对 / 接着改”那一轮被停下：被打断那次请求的钱也算进目标（下面按它记）
                 if self.goal and getattr(self, "goal_in_turn", False):
                     self.goal["spent"] = round(self.goal.get("spent", 0) + lost, 5)
 
@@ -2082,6 +2222,12 @@ class Runner:
             g["verify_cost"] = round((g.get("verify_cost") or 0) + self.last_turn_cost, 4)
             if not msg.is_error and msg.subtype == "success" and not self.interrupted:
                 g["verify"] = "done"
+            # 再记一笔（同一个 id 以最后一行为准）：以前只改了内存里的数，goals.jsonl 还是补核对之前的花费和“没做完”，
+            # 下次开工前估钱偏低（2026-12-05 审查发现）
+            try:
+                await self.goal_ended(g)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
             await self.emit_meta()
         if msg.is_error or msg.subtype != "success":
             if self.interrupted:
@@ -2243,7 +2389,9 @@ class Runner:
         self.interrupted = True
         if user:
             self.user_stopped = True
+            dropped = list(self.queue)
             self.queue.clear()
+            await self.release_buttons(dropped)
         for fut, _ in list(self.pending.values()):
             if not fut.done():
                 fut.set_result(None)
@@ -2321,15 +2469,22 @@ class Runner:
             await self.toast(ws, "这一轮已经撤销过了，或者后面又有了新的一轮", "error")
             return
         self.busy = True       # 撤销期间别的窗口不能发消息（以前撤销时没占住）
+        await self.emit_meta()  # 别的窗口也显示“忙”
         try:
             result = await asyncio.to_thread(snapshots.undo_last_agent_turn, it.get("commit") or "")
-        finally:
-            self.busy = False
+        except Exception as e:  # noqa: BLE001
+            log(traceback.format_exc())
+            result = f"撤销没做成：{short(e, 120)}"
+        self.busy = False
         if result.startswith("已撤销"):
             await self.update(idx, can_undo=False, undone=True)
             await self.toast(ws, "已撤销这一轮的文件改动", "ok")
         else:
             await self.toast(ws, result, "error")
+        # 撤销期间别的窗口发的话排进了队列：接着发出去（以前 busy 改回 False 就完了，排着的一直不发，
+        # 后台也因为队列不空关不掉，2026-12-05 审查发现）
+        await self.next_in_queue()
+        await self.emit_meta()
 
 
 RUNNER: Runner | None = None
@@ -2373,6 +2528,25 @@ def list_sessions_json(archived: bool | None = False) -> list[dict]:
     return out
 
 
+HIST_CTX: dict[str, int] = {}     # 读历史时顺便记下：这个对话最后一次请求的上下文大小（打开后显示、换模型时提醒用）
+PLAN_TAIL = "\n\n（先不要动手改任何东西："
+
+
+def history_display(text: str) -> str:
+    """重新打开历史对话时，用户那一句显示成当时打的命令（/goal x、/audit x、/plan x、继续目标），
+    不是发给模型的那一整段说明（以前 /audit 显示成整段内部提示，2026-12-05 审查发现）。"""
+    for tpl, cmd in ((AUDIT_PROMPT, "/audit"), (GOAL_PROMPT, "/goal")):
+        head, tail = tpl.split("{goal}", 1)
+        tail = tail.strip()
+        if text.startswith(head) and text.endswith(tail) and len(text) > len(head) + len(tail):
+            return f"{cmd} {text[len(head):len(text) - len(tail)].strip()}"
+    if text.startswith("继续完成这个目标：") and "\n上次停下的原因：" in text:
+        return "继续目标"
+    if PLAN_TAIL in text:
+        return "/plan " + text.split(PLAN_TAIL, 1)[0].strip()
+    return text
+
+
 def history_items(sid: str) -> tuple[list[dict], dict]:
     """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。"""
     items: list[dict] = []
@@ -2402,8 +2576,15 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
                         texts.append(clean_user_text(b.get("text", "")))
                 text = "\n".join(t for t in texts if t)
             if text:
-                items.append({"kind": "user", "text": text, "files": []})
+                items.append({"kind": "user", "text": history_display(text), "files": []})
         elif m.type == "assistant" and isinstance(content, list):
+            u = (m.message or {}).get("usage")
+            if isinstance(u, dict):
+                try:
+                    HIST_CTX[sid] = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                                    "cache_creation_input_tokens", "output_tokens"))
+                except (TypeError, ValueError):
+                    pass
             for b in content:
                 if b.get("type") == "text" and (b.get("text") or "").strip():
                     items.append({"kind": "assistant", "text": b["text"], "html": render_md(b["text"]),
@@ -2462,6 +2643,7 @@ def settings_json(s: dict) -> dict:
     return {
         "main_model": s["main_model"], "main_effort": s["main_effort"], "approval_mode": s["approval_mode"],
         "budget": s["budget"], "browser": s["browser"], "goal_budget": s["goal_budget"], "monthly_cap": s["monthly_cap"],
+        "audit_budget": s.get("audit_budget") or 15.0,
         "daily_cap": s.get("daily_cap") or 0, "goal_model": s.get("goal_model") or "",
         "verify_goals": s.get("verify_goals", True),
         "verify_mode": s.get("verify_mode", "standard"),
@@ -2646,7 +2828,25 @@ async def guard(request: web.Request, handler):
         raise
     except Exception as e:  # noqa: BLE001
         log(traceback.format_exc())
-        return fail(f"出错了：{short(e, 200)}", 500)
+        return fail(f"出错了：{os_error_cn(e)}", 500)
+
+
+def os_error_cn(e: Exception) -> str:
+    """接口里意外出错时给人看的话：常见的系统错误说人话（以前直接带出 [Errno 28] No space left on device 这类原文）。"""
+    win = getattr(e, "winerror", None)
+    no = getattr(e, "errno", None)
+    if isinstance(e, OSError):
+        if no == 28 or win == 112:
+            return "磁盘满了，清理一些空间再试。"
+        if win == 32 or win == 33:
+            return "文件被别的程序占用着（比如在 Excel、Word 里开着），关掉它再试。"
+        if no == 13 or win == 5:
+            return "没有权限：文件可能是只读的、被别的程序占用，或者在受保护的文件夹里。"
+        if win == 1155:
+            return "这种文件没有能打开它的程序。可以点“在文件夹中显示”，自己选程序打开。"
+        if no == 2 or win in (2, 3):
+            return "找不到这个文件或文件夹（可能已经被移走或删掉了）。"
+    return "程序内部出了点问题（详情记在 logs/gui.log），再试一次；一直不行就重启助手。"
 
 
 LAUNCH_CODES: dict[str, float] = {}     # 一次性开窗口码 → 过期时间
@@ -2718,7 +2918,7 @@ async def api_sessions_bulk(request):
     if not all(isinstance(i, str) and re.fullmatch(r"[0-9a-fA-F-]{8,64}", i) for i in ids):
         return fail("参数不对")
     done = skipped = 0
-    for sid in dict.fromkeys(ids):
+    for sid in dict.fromkeys(i.lower() for i in ids):     # 大写的编号也认成同一个对话（以前能绕过“正在进行的不能动”）
         if sid == RUNNER.session_id and action != "restore":
             if RUNNER.busy:
                 skipped += 1               # 正在干活的对话不动
@@ -2727,16 +2927,38 @@ async def api_sessions_bulk(request):
         try:
             if action == "delete":
                 await asyncio.to_thread(delete_session, sid, str(WORKSPACE))
+                forget_last_session(sid)
             else:
                 await asyncio.to_thread(tag_session, sid, ARCHIVED_TAG if action == "archive" else None, str(WORKSPACE))
             done += 1
         except Exception as e:  # noqa: BLE001
             log(f"bulk {action} {sid}: {e!r}")
             skipped += 1
+    await sessions_changed()
     return ok(done=done, skipped=skipped)
 
 
 SESSION_GONE = "这个对话已经不在了（可能在另一个窗口删掉了），列表已刷新。"
+
+
+def sid_of(request) -> str:
+    """网址里的对话编号统一成小写：以前大写的编号能绕过“正在进行的对话不能删”（Windows 文件名不分大小写，删的是同一个）"""
+    return str(request.match_info["sid"]).strip().lower()
+
+
+async def sessions_changed() -> None:
+    """对话列表变了（改名、置顶、删除、整理）：告诉所有窗口刷新侧栏。以前只有做这件事的窗口刷新，
+    别的窗口还列着已删的对话，点进去是一个空白的对话（2026-12-05 审查发现）"""
+    await RUNNER.emit({"op": "sessions_changed"})
+
+
+def forget_last_session(sid: str) -> None:
+    """删掉的正好是“上次的对话”：清掉这个记录，resume.bat、命令行的 /resume 不再去接一个已经不在的对话。"""
+    try:
+        if LAST_SESSION.exists() and LAST_SESSION.read_text(encoding="utf-8").strip().lower() == sid:
+            LAST_SESSION.unlink()
+    except OSError:
+        pass
 
 
 async def session_op(fn, *args):
@@ -2751,7 +2973,7 @@ async def session_op(fn, *args):
 
 
 async def api_rename(request):
-    sid = request.match_info["sid"]
+    sid = sid_of(request)
     title = " ".join(str((await jbody(request)).get("title", "")).split())[:80]
     if not title:
         return fail("名字不能为空")
@@ -2760,11 +2982,12 @@ async def api_rename(request):
     if sid == RUNNER.session_id:
         RUNNER.title = title
         await RUNNER.emit_meta()
+    await sessions_changed()
     return ok()
 
 
 async def api_delete(request):
-    sid = request.match_info["sid"]
+    sid = sid_of(request)
     if RUNNER.switching:
         return fail("正在切换对话，稍等一下再试")
     if sid == RUNNER.session_id:
@@ -2773,6 +2996,8 @@ async def api_delete(request):
         await RUNNER.new_chat()
     if (gone := await session_op(delete_session, sid, str(WORKSPACE))) is not None:
         return gone
+    forget_last_session(sid)
+    await sessions_changed()
     return ok()
 
 
@@ -2900,11 +3125,17 @@ async def api_get_settings(request):
 
 async def api_save_settings(request):
     d = await jbody(request)
-    model, effort = d.get("main_model"), d.get("main_effort")
-    mode = d.get("approval_mode")
+    if RUNNER.switching:
+        # 切换对话途中保存：可能在半路换模型（2026-12-05 审查发现）
+        return fail("正在切换对话，稍等一下再保存")
+    # 没带的项保持现在的值：网页只发改过的项，两个窗口都开着设置时，不会把另一个窗口刚改的审批方式、上限改回去
+    s0 = RUNNER.s
+    model, effort = d.get("main_model", s0["main_model"]), d.get("main_effort", s0["main_effort"])
+    mode = d.get("approval_mode", s0["approval_mode"])
     try:
-        budget = float(d.get("budget"))
+        budget = float(d.get("budget", s0["budget"]))
         goal_budget = float(d.get("goal_budget", RUNNER.s["goal_budget"]))
+        audit_budget = float(d.get("audit_budget", RUNNER.s.get("audit_budget") or 15.0))
         monthly_cap = float(d.get("monthly_cap", RUNNER.s["monthly_cap"]))
         if "daily_cap" in d and d["daily_cap"] in (None, ""):
             return fail("每日花费上限不能留空：不想限制就填 0")      # 以前留空会被当成 0（不限）悄悄存下
@@ -2916,6 +3147,10 @@ async def api_save_settings(request):
         return fail("单个对话花费上限要在 $0.5 到 $200 之间")
     if not 0.1 <= goal_budget <= 100:
         return fail("目标预算要在 $0.1 到 $100 之间")
+    if not 0.1 <= audit_budget <= 100:
+        return fail("/audit 预算要在 $0.1 到 $100 之间")
+    if audit_budget > budget:
+        return fail(f"/audit 预算（${audit_budget:g}）不能超过单个对话花费上限（${budget:g}）：超过的部分会被对话上限先拦下")
     if not 1 <= monthly_cap <= 10000:
         return fail("每月花费上限要在 $1 到 $10000 之间")
     if daily_cap and not 0.5 <= daily_cap <= monthly_cap:
@@ -2939,8 +3174,9 @@ async def api_save_settings(request):
     # 审批方式马上切换（正在干活的这一轮也立刻按新的来）。以前只写进 .env，界面显示已改，这一轮剩下的时间还是旧的档位
     await RUNNER.set_approval(mode)
     update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
-                "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if flag(d.get("browser")) else "0",
-                "ENABLE_DOCS_MCP": "1" if flag(d.get("docs_mcp")) else "0", "GOAL_BUDGET_USD": f"{goal_budget:g}",
+                "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if flag(d.get("browser", s0["browser"])) else "0",
+                "ENABLE_DOCS_MCP": "1" if flag(d.get("docs_mcp", s0.get("docs_mcp", True))) else "0",
+                "GOAL_BUDGET_USD": f"{goal_budget:g}", "AUDIT_BUDGET_USD": f"{audit_budget:g}",
                 "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
                 **({"VERIFY_GOALS": "1" if flag(d["verify_goals"]) else "0"} if "verify_goals" in d else {}),
                 **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {}), **more})
@@ -3058,10 +3294,11 @@ async def api_activity(request):
 
 
 async def api_pin(request):
-    sid = request.match_info["sid"]
+    sid = sid_of(request)
     pinned = flag((await jbody(request)).get("pinned"))
     if (gone := await session_op(tag_session, sid, "pinned" if pinned else None, str(WORKSPACE))) is not None:
         return gone
+    await sessions_changed()
     return ok()
 
 
@@ -3171,6 +3408,9 @@ async def api_switch_workspace(request):
     target = Path(os.path.expandvars(str(target))).expanduser().resolve()
     if target == WORKSPACE.resolve():
         return fail("现在用的就是这个文件夹")
+    if RESTART.is_set() or RUNNER.switching:
+        # 已经在换（另一个窗口刚点过）：以前两边都提示成功，实际用的是最后写进设置的那个
+        return fail("正在切换，稍等几秒再试")
     if RUNNER.busy or RUNNER.queue:
         return fail("Agent 正在干活，等它做完再换文件夹")
     custom = target != HOME_WS.resolve()
@@ -3184,7 +3424,15 @@ async def api_switch_workspace(request):
         return ok(needs_confirm=True, files=found)
     snap = True
     if custom:
-        snap = await asyncio.to_thread(folder_fits_snapshots, target)
+        # 大文件夹要扫几秒：这期间占住（别的窗口发的话会退回输入框），扫完再看一次忙不忙。
+        # 以前这几秒里别的窗口开始的任务，随后被重启强杀，钱花了、话也丢了（2026-12-05 审查发现）
+        RUNNER.switching = True
+        try:
+            snap = await asyncio.to_thread(folder_fits_snapshots, target)
+        finally:
+            RUNNER.switching = False
+        if RUNNER.busy or RUNNER.queue or RESTART.is_set():
+            return fail("Agent 刚开始干活，等它做完再换文件夹")
         remember_workspace(target, snap)
     update_env({"WORKSPACE_DIR": str(target) if custom else ""})
     log(f"switch workspace -> {target}")
@@ -3294,7 +3542,11 @@ async def api_set_key(request):
     except anthropic.APIConnectionError:
         return fail("连不上 Anthropic 服务器，检查一下网络或代理。")
     except anthropic.APIStatusError as e:
-        return fail(WORKSPACE_HELP if is_workspace_error(str(e)) else f"验证失败：{short(e, 200)}")
+        if is_workspace_error(str(e)):
+            return fail(WORKSPACE_HELP)
+        # 说人话：限流、服务器出错、没权限分开说（以前是英文原文，分不清是 key 错了还是服务器暂时坏了）
+        known = api_error_help(str(e), getattr(e, "status_code", None))
+        return fail(f"验证没通过：{known[0]}" if known else f"验证失败：{short(e, 200)}")
     days = d.get("days")
     expires = (dt.date.today() + dt.timedelta(days=int(days))).isoformat() if days else ""
     update_env({"ANTHROPIC_API_KEY": key, "KEY_EXPIRES": expires})
@@ -3367,17 +3619,25 @@ async def on_ws_message(ws, m: dict) -> None:
         if shown and not (0 <= i < len(labels) and labels[i] == shown):
             i = labels.index(shown) if shown in labels else -1   # 前面那条刚发出去、位置变了：按内容找
         if 0 <= i < len(r.queue):
-            r.queue.pop(i)
+            await r.release_buttons([r.queue.pop(i)])
             await r.emit_meta()
         return
-    if kind == "send":
-        await r.mark_block_retried(str(m.get("text", "")).strip(), short(str(m.get("display") or ""), 200) or None)
     display = short(str(m.get("display") or ""), 200) or None    # /review 这类命令：对话里只显示命令本身
+    if kind in ("send", "goal", "plan"):
+        # 发不出去、也不能排队的时候：把原话退回给这个窗口（网页发出后已经清空了输入框，以前只闪一下提示，打的字就没了）
+        why = ("正在切换工作文件夹，几秒后自动刷新，这句话没有发出去。" if RESTART.is_set()
+               else "正在停止，这句话没有发出去，等几秒再发。" if r.busy and r.user_stopped
+               else "正在切换，这句话没有发出去，稍等一下再发。" if r.switching and not r.busy
+               else "Agent 正在干活，/plan 不能排队，等它做完再发。" if kind == "plan" and r.busy else "")
+        if why:
+            await r.unsent(ws, m, why)
+            return
     if kind == "send" and r.busy:
-        text = str(m.get("text", "")).strip()
+        text = str(m.get("text") or "").strip()
         files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
         if text or files:
             r.queue.append({"text": text or "请看一下我上传的文件。", "files": files, "display": display})
+            await r.mark_block_retried(text, display)    # 排上了就算用过（停止时排着的被清掉，按钮会恢复）
             await r.emit_meta()
             await r.toast(ws, "已排队：当前任务做完后自动发送", "ok")
         return
@@ -3422,14 +3682,14 @@ async def on_ws_message(ws, m: dict) -> None:
         return
     r.user_stopped = r.interrupted = False      # 你开始一件新事：上一次停止留下的标记清掉（准备期间再点停止才算数）
     if kind == "send":
-        text = str(m.get("text", "")).strip()
+        text = str(m.get("text") or "").strip()
         files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
         if text or files:
             await r.send(text or "请看一下我上传的文件。", files, display)
     elif kind == "new":
         await r.new_chat()
     elif kind == "open":
-        await r.open_session(str(m.get("id")))
+        await r.open_session(str(m.get("id") or "").strip().lower(), ws)
     elif kind == "model" and m.get("model") in MODEL_IDS:
         await r.set_model(m["model"], user=True)
     elif kind == "effort" and m.get("effort") in EFFORTS:
@@ -3439,7 +3699,7 @@ async def on_ws_message(ws, m: dict) -> None:
     elif kind == "handoff":
         await r.handoff()
     elif kind == "plan":
-        text = str(m.get("text", "")).strip()
+        text = str(m.get("text") or "").strip()
         if text:
             await r.start_plan(text)
     elif kind == "goal":
@@ -3460,12 +3720,19 @@ async def on_ws_message(ws, m: dict) -> None:
                 return
             await r.start_goal(text)
     elif kind == "retry":
+        idx = m.get("idx")
+        if isinstance(idx, int) and not isinstance(idx, bool) and any(
+                it.get("kind") == "user" for it in r.items[max(0, idx + 1):]):
+            # 点的是往上翻到的一条旧出错提示：“重试”只能重做最近一轮，以前会把后来已经成功的那一轮再做一遍（再花钱、再改文件）
+            await r.toast(ws, "这条出错提示是之前的，后面已经又聊过了。要重做那件事，直接再说一遍就好。", "error")
+            return
         await r.retry()
     elif kind == "compact":
-        if r.client:
+        # 刚打开的历史对话还没连上 Claude 程序（r.client 是空的）也能压缩：以前提示“还没开始或很短”，其实没压缩（2026-12-05 审查发现）
+        if r.client or (r.session_id and r.items):
             await r.compact()
         else:
-            await r.toast(ws, "这个对话还没开始，或者已经很短了，不需要压缩。")
+            await r.toast(ws, "这个对话还没开始，不需要压缩。")
 
 
 

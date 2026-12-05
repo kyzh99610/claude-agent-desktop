@@ -225,6 +225,8 @@ def load_settings() -> dict:
         "approval_mode": "bypass" if g("APPROVAL_MODE", "auto").strip().lower() in ("bypass", "all") else "auto",
         "browser": g("ENABLE_BROWSER", "1").strip() == "1",
         "goal_budget": _num(g("GOAL_BUDGET_USD"), 10.0),
+        # /audit 分头审代码一次的预算：实测一次 $10.3–11.1（2026-12-03、12-05 四次），用一般目标的 $10 大多审到最后被停下
+        "audit_budget": _num(g("AUDIT_BUDGET_USD"), 15.0),
         # /goal 用哪个模型：空着就跟当前选的模型一样；填了就在目标开始时换过去、做完换回来
         "goal_model": (g("GOAL_MODEL") or "").strip(),
         **spend_caps(g),
@@ -254,6 +256,7 @@ def load_settings() -> dict:
         "reviewer_model": g("REVIEWER_MODEL", REVIEWER_DEFAULT),
     }
     s["goal_budget"] = min(s["goal_budget"], s["budget"])   # 目标预算超过对话上限也没用：按对话上限算
+    s["audit_budget"] = min(s["audit_budget"], s["budget"])
     return s
 
 
@@ -321,6 +324,10 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
     """把 Claude 程序报的 API 错误翻译成大白话。返回（说明，建议的按钮：settings / new / None）；认不出就返回 None。
     这些原文是用假的本机服务器让 Claude 程序实际报出来的（tests/test_errors.py 里有原样的例子）。"""
     low = (text or "").lower()
+    if status is None:
+        # 有的出错只给了原文（“Error code: 429 - {...}”）：从里面取状态码，以前这一路 429、5xx 都认不出（2026-12-05 审查发现）
+        m = re.search(r"error code:?\s*(\d{3})\b", low)
+        status = int(m.group(1)) if m else None
     if "exceeded maximum buffer size" in low:
         return ("Agent 刚才拿回来的一段内容太大（比如一张很大的截图或图片），超过了程序能接收的上限，这一轮停下了。"
                 "做到的部分都还在：点“继续目标”或者直接说“接着做”就行；尽量让它把大图存成文件再看。"), None
@@ -343,16 +350,25 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
         return "API key 无效或已经过期。在设置里换一个新的 key 就好。", "settings"
     if "prompt is too long" in low or "too many tokens" in low:
         return "这个对话太长了，超过了模型一次能读的上限。发 /compact 压缩一下再继续，或者点“新对话”。", "new"
-    if status == 429 or "rate limit" in low:
+    if status == 429 or "rate limit" in low or "rate_limit" in low:
         return "请求太频繁了（每分钟的用量到上限了），等一两分钟再试。", None
     if status == 529 or "overloaded" in low:
         return ("Anthropic 服务器太忙（过载），自动重试了几次还是不行。过几分钟再发一次就好；"
                 "着急的话可以先换成 Sonnet 试试。"), None
     if (status or 0) >= 500 or "internal server error" in low:
         return f"Anthropic 服务器暂时出了问题（{status or '5xx'}），一般过一会儿就好，稍后再发一次。", None
+    if status == 404 or "not_found_error" in low:
+        return ("找不到要用的模型或地址（404）：可能是模型名不对、这个 key 还用不了这个模型，或者代理地址不对。"
+                "在设置里换个模型试试。"), "settings"
+    if "certificate" in low or "ssl" in low:
+        return ("连接 Anthropic 时证书校验没通过：多半是代理、杀毒软件或公司网络在中间拦截了。"
+                "换个网络试试，或者检查代理设置。"), None
+    if "proxy" in low:
+        return "代理连不上：检查一下代理 / VPN 是不是开着、地址对不对。", None
     if any(k in low for k in ("connection refused", "econnrefused", "connection error", "unable to connect",
-                              "fetch failed", "enotfound", "etimedout", "network")):
-        return "连不上 Anthropic 服务器：检查一下网络，或者代理 / VPN 是不是开着、能不能用。", None
+                              "fetch failed", "enotfound", "etimedout", "network", "timed out", "timeout",
+                              "getaddrinfo", "name resolution")):
+        return "连不上 Anthropic 服务器（或者等太久没有回应）：检查一下网络，或者代理 / VPN 是不是开着、能不能用。", None
     return None
 
 
