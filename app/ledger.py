@@ -632,7 +632,7 @@ def _next_cycle(start: dt.date) -> dt.date:
 
 def usage_report(days, titles: dict | None = None) -> dict:
     """给用量面板用的汇总。days: "cycle"（本账单周期）/ 整数天数 / None（全部）。"""
-    from common import PRICES, cache_write_mult
+    from common import PRICES, cache_write_mult, model_key
 
     titles = titles or {}
     today = dt.date.today()
@@ -683,7 +683,7 @@ def usage_report(days, titles: dict | None = None) -> dict:
     model_sum = sum(u["cost"] for u in by_model.values())
     for m, u in sorted(by_model.items(), key=lambda kv: -kv[1]["cost"]):
         tokens = u["input"] + u["output"] + u["cache_read"] + u["cache_write"]
-        p = next((v for k, v in PRICES.items() if m.startswith(k)), None)   # 模型名可能带日期后缀
+        p = PRICES.get(model_key(m) or "")   # 模型名可能带日期后缀；claude-sonnet-5-50 这种别的型号不算
         if p:
             saved_by_cache += u["cache_read"] * (p[0] - p[2]) / 1e6
         models.append({**u, "model": m, "tokens": tokens, "hit": cache_hit_rate(u),

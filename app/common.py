@@ -168,15 +168,23 @@ PRICES = {
 PRICES_LONG = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
 
 
-def model_price(model: str | None, prompt_tokens: int = 0):
-    """模型的每百万 token 价格（输入, 输出, 缓存读）。模型名可能带日期后缀，按前缀匹配。"""
-    if not model:
-        return None
-    for k, v in PRICES.items():
-        if model.startswith(k):
-            long = PRICES_LONG.get(k)
-            return long[1] if long and prompt_tokens > long[0] else v
+def model_key(model: str | None) -> str | None:
+    """价格表里对应的那个模型：名字完全一样，或者后面接的是日期、[1m] 这类后缀（-、[、@ 开头）。
+    以前只看开头，claude-sonnet-5-50 这种别的型号也被当成 Sonnet 5.5 估价（2026-12-05 审查发现）。"""
+    m = str(model or "")
+    for k in PRICES:
+        if m == k or (m.startswith(k) and m[len(k)] in "-[@"):
+            return k
     return None
+
+
+def model_price(model: str | None, prompt_tokens: int = 0):
+    """模型的每百万 token 价格（输入, 输出, 缓存读）。模型名可能带日期后缀（见 model_key）。"""
+    k = model_key(model)
+    if k is None:
+        return None
+    long = PRICES_LONG.get(k)
+    return long[1] if long and prompt_tokens > long[0] else PRICES[k]
 
 for d in (HOME_WS / "output", LOGS):
     d.mkdir(parents=True, exist_ok=True)

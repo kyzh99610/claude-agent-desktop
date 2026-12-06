@@ -99,7 +99,8 @@
   function baseModel(id) {
     const s = String(id || '');
     const known = [...new Set([...Object.keys(MODEL_NAMES), ...models.map((m) => m && m.id).filter(Boolean)])].sort((a, b) => b.length - a.length);
-    return known.find((k) => s.startsWith(k)) || s;
+    // 后面只能接日期、[1m] 这类后缀（-、[、@ 开头）：claude-sonnet-5-50 这种别的型号不算成 Sonnet 5.5
+    return known.find((k) => s === k || (s.startsWith(k) && '-[@'.includes(s[k.length]))) || s;
   }
   const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || id || '其他'; };
   // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
@@ -683,6 +684,7 @@
     const el = h(`<div class="card plan-card">
       <div class="card-head">${icon('layout')}Agent 的方案：看看行不行，批准后才开始动手</div>
       <div class="md plan-md"></div>
+      ${(Array.isArray(it.notes) ? it.notes : []).map((n) => `<div class="plan-warn">${icon('alert')}<span>${esc(n)}</span></div>`).join('')}
       <div class="card-actions">
         <button class="btn primary" data-c="approve">${icon('check')}批准并开始</button>
         <button class="btn" data-c="revise">${icon('pencil')}我要修改</button>

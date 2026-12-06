@@ -173,10 +173,17 @@ def goal_prompt(text: str) -> str:
 def goal_text_of(m: dict) -> str:
     """网页发来的目标：/audit 发的带 audit 标记，这里加上开头。钱不够时点“仍然开始”，网页把加过开头的原样发回来，不再加一次。"""
     text = str(m.get("text") or "").strip()      # text 是 null 时以前建出一个叫“None”的目标
-    rest = text[len(AUDIT_TAG):].strip() if is_audit(text) else text
+    tagged = is_audit(text)
+    rest = text[len(AUDIT_TAG):].strip() if tagged else text
     if not rest:
         return ""
-    return AUDIT_TAG + rest if m.get("audit") or is_audit(text) else text
+    if m.get("audit") or (tagged and m.get("force")):
+        return AUDIT_TAG + rest
+    if tagged:
+        # 用 /goal 打的话正好以内部开头开始：以前被当成 /audit，换上贵得多的提示（2026-12-05 审查发现）。
+        # 冒号换成半角：你的原话意思不变，只是不再被认成 /audit
+        return AUDIT_TAG[:-1] + ":" + rest
+    return text
 
 
 def goal_display(text: str) -> str:
@@ -1087,12 +1094,15 @@ class Runner:
         out.append((self.s["budget"] - spent, "这个对话的花费上限"))
         return sorted(out, key=lambda x: x[0])
 
-    def goal_shortfall(self, new_session: bool = False, audit: bool = False) -> str | None:
+    def goal_shortfall(self, new_session: bool = False, audit: bool = False,
+                       model: str | None = None, extra: float = 0.0) -> str | None:
         """开工前估一下剩的钱够不够做完一个目标：按这个模型最近做的目标一般花多少（中间值，至少 3 个才估）。
         够（或者没有可参考的）返回 None；不够返回一句说明。目标预算不算在内：那是你有意设的，到了可以点“继续目标”。
-        audit：/audit 分头审代码比一般目标贵得多，只跟以前的 /audit 比（也不把它们算进一般目标的估算）。"""
+        audit：/audit 分头审代码比一般目标贵得多，只跟以前的 /audit 比（也不把它们算进一般目标的估算）。
+        model：批准方案后的目标接着用当前模型（换不了），按它估，也不提“换成 Sonnet”；extra：这一轮还没记账的花费。"""
         gm = self.s.get("goal_model") or ""
-        model = gm if gm in MODEL_IDS else self.model
+        fixed = bool(model)
+        model = model or (gm if gm in MODEL_IDS else self.model)
         try:
             fc = ledger.goal_forecast(model, kind="audit" if audit else "")
         except Exception:  # noqa: BLE001   记录文件坏了之类：不估，照常开始
@@ -1105,12 +1115,12 @@ class Runner:
             # /audit 预算比以前的 /audit 一般花的还少：大概率审到一半被停下，先说一声（以前不提醒，2026-12-05 审查发现）
             return (f"最近 {fc['n']} 次 /audit 一般花 ${fc['median']:.2f}，比“/audit 预算” ${ab:g} 多，很可能审到一半就停下；"
                     "可以在 设置 → 更多设置 里调高")
-        amount, label = self.money_left(new_session=new_session)[0]
+        amount, label = self.money_left(extra=extra, new_session=new_session)[0]
         # 已经花到上限（剩 0）：交给原来的上限检查，它会直接说“到了每日上限，没有发出去”
         if amount >= fc["median"] or amount < 0.01:
             return None
         more = sum(c > amount for c in fc["costs"])
-        tip = ("" if not model.startswith(("claude-opus", "claude-fable"))
+        tip = ("" if fixed or not model.startswith(("claude-opus", "claude-fable"))
                else "；想接着做，可以在设置里把“/goal 用哪个模型”换成便宜的 Sonnet")
         return (f"{label}只剩约 ${amount:.2f}，最近 {fc['n']} 个用 {MODEL_NAME.get(model, model)} 做的目标里"
                 f"有 {more} 个花得比这多（中间值 ${fc['median']:.2f}），这个目标很可能做到一半就停下{tip}")
@@ -1900,17 +1910,22 @@ class Runner:
     async def check_live_budget(self) -> None:
         g = self.goal
         over = g and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted
+        stopping = False      # 这次已经因为目标预算叫停了：同一刻月 / 日上限也到了，不再停第二次、发第二条（2026-12-05 审查发现）
         if over and g["status"] == "active":
             g["status"] = "budget"
             g["reason"] = f"花到预算了（约 ${g.get('spent', 0) + self.live_cost:.2f} / ${g['budget']:g}）"
             g["cut"] = True                     # 没经过验收就停了：成品可能已经差不多了
             await self.notice("tip", f"目标模式花到预算 ${g['budget']:g} 了，先停下来。觉得值得继续就点顶部的“继续目标”。")
             self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的目标照常做
+            stopping = True
         elif over and g["status"] == "done" and g.get("verify") == "running" and not g.get("verify_stop"):
             # 核对也算在目标预算里：花到了就停下核对（目标本身已经验收通过，照样算完成）
             g["verify_stop"] = True
             await self.notice("tip", f"核对花到目标预算 ${g['budget']:g} 了，先停下。目标本身已经验收通过。")
             self.bg(self.stop(user=False))
+            stopping = True
+        if stopping:
+            self.cap_stop_sent = True
         if not self.interrupted and not self.cap_stop_sent and time.time() - self.last_cap_check > 5.0:
             # 这一轮进行中也按实时花费查每月 / 每日上限：Claude 程序手里的额度是连接时算的，
             # 之后命令行版、批量处理、别的窗口花的钱它看不见，以前这一轮能冲过上限（2026-12-03 /audit 审旧版时提出）
@@ -2328,8 +2343,11 @@ class Runner:
 
     async def review_plan(self, input_data: dict):
         plan_text = str(input_data.get("plan") or "（Agent 没有写出方案内容）")
+        task = getattr(self, "plan_task", "")
+        notes = (await self.plan_goal_notes() if task and not (self.goal and self.goal["status"] in ("active", "waiting"))
+                 else [])
         _, idx, answer = await self.wait_for_user({"kind": "plan_review", "html": render_md(plan_text),
-                                                   "text": plan_text, "status": "pending"})
+                                                   "text": plan_text, "status": "pending", "notes": notes})
         choice = (answer or {}).get("choice")
         reason = ((answer or {}).get("reason") or "").strip()
         if choice == "approve":
@@ -2353,6 +2371,24 @@ class Runner:
             # 放到后台切换：这里正处在“等你答复”的回调里，同步切换可能卡住整轮
             self.bg(self.apply_mode(self.normal_mode()))
         return PermissionResultDeny(message="用户取消了这个方案。不要执行，简短确认一句就停下。", interrupt=False)
+
+    async def plan_goal_notes(self) -> list[str]:
+        """批准方案后自动按目标来做，但它接着用正在跑的这一轮，不走 /goal 开工前那一套：换不了“目标用的模型”，
+        也没先估钱够不够（2026-12-05 审查发现）。把这两件事写在方案卡片上，批准前就看得到。"""
+        notes = []
+        gm = self.s.get("goal_model") or ""
+        if gm in MODEL_IDS and gm != self.model:
+            now, want = MODEL_NAME.get(self.model, self.model), MODEL_NAME[gm]
+            notes.append(f"批准后接着用 {now} 做：这一轮正在进行，中途换不了模型，设置里“/goal 用哪个模型”（{want}）这次不生效。"
+                         f"想用 {want} 做，可以点取消，再用 /goal 发这个任务。")
+        try:
+            warn = await asyncio.to_thread(self.goal_shortfall, False, False, self.model or None, self.live_cost)
+        except Exception:  # noqa: BLE001   估不出来就不提，照常让你批准
+            log(traceback.format_exc())
+            warn = None
+        if warn:
+            notes.append(warn + "。批准后钱不够时会自动停下，已经写好的文件会留着。")
+        return notes
 
     async def ask_questions(self, input_data: dict):
         questions = input_data.get("questions", [])
@@ -2386,12 +2422,17 @@ class Runner:
         """user：你点的停止（排着的也一起不做了）；目标花到自己的预算由程序停下时传 False，排着的照常接着做。"""
         if not self.busy:
             return
+        already = self.interrupted
         self.interrupted = True
         if user:
             self.user_stopped = True
             dropped = list(self.queue)
             self.queue.clear()
             await self.release_buttons(dropped)
+        if already:
+            # 这一轮已经叫停过（双击“停止核对”、程序刚因为预算停下你又点了停止）：排着的照上面清掉，
+            # 但不再中断一次、不再多排一个强制收尾（2026-12-05 审查发现）
+            return
         for fut, _ in list(self.pending.values()):
             if not fut.done():
                 fut.set_result(None)

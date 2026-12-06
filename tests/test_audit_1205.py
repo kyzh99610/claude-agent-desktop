@@ -514,5 +514,113 @@ class LedgerBits(unittest.TestCase):
         self.assertAlmostEqual(t["cost"], 100.0)
 
 
+class Leftovers(Base):
+    """第一次修完后剩下的几条（同一天接着修）。"""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.notes = []
+
+        async def notice(level, text, action=None, **k):
+            self.notes.append(text)
+        self.r.notice = notice
+
+    async def test_g27_plan_card_says_model_and_money(self):
+        """G27 批准方案后的目标接着用当前模型、开工前也没估钱：方案卡片上先写清楚（以前什么都不说）"""
+        r = self.r
+        r.s["goal_model"], r.model = "claude-sonnet-5-5", "claude-opus-5-5"
+        seen = []
+
+        def shortfall(new_session=False, audit=False, model=None, extra=0.0):
+            seen.append(model)
+            return "今天的额度只剩约 $1.00，这个目标很可能做到一半就停下"
+        r.goal_shortfall = shortfall
+        notes = await r.plan_goal_notes()
+        self.assertEqual(seen, ["claude-opus-5-5"])           # 按真正要用的模型估，不按设置里的目标模型
+        self.assertIn("中途换不了模型", notes[0])
+        self.assertIn("只剩约 $1.00", notes[1])
+
+    async def test_g27_fixed_model_no_switch_tip(self):
+        """G27 模型换不了时，钱不够的提示不再建议“把目标模型换成 Sonnet”"""
+        r = self.r
+        r.model, r.s["daily_cap"] = "claude-opus-5-5", 1.0
+        fc = {"median": 2.0, "n": 5, "costs": [1.5, 2.0, 2.5, 3.0, 1.8]}
+        with mock.patch.object(ledger, "goal_forecast", lambda model, kind="": fc):
+            self.assertIn("Sonnet", r.goal_shortfall())
+            fixed = r.goal_shortfall(model="claude-opus-5-5")
+        self.assertIn("只剩约 $1.00", fixed)
+        self.assertNotIn("Sonnet", fixed)
+
+    async def test_g30_budget_and_cap_stop_once(self):
+        """G30 目标预算和每日上限同一刻到：只停一次、只说一次（以前停两次、发两条）"""
+        r = self.r
+        r.busy, r.last_cap_check = True, 0.0
+        r.goal = r.new_goal("写报告", "")
+        r.goal["spent"], r.live_cost = 9.0, 1.5
+        hit = ("day", "到了每日上限 $20", "今天的额度用完了", "settings")
+        with mock.patch.object(ledger, "spend_cap_hit", lambda s, extra=0.0: hit):
+            await r.check_live_budget()
+        self.assertEqual(len([n for n in self.notes if "停" in n]), 1)
+        self.assertEqual(r.goal["status"], "budget")
+
+    async def test_g30_double_click_stop_interrupts_once(self):
+        """G30 双击“停止核对”：只中断一次（以前中断两次、排两个强制收尾）；后点的是“停止”时排着的照样清掉"""
+        r = self.r
+        calls = []
+
+        class Client:
+            async def interrupt(self):
+                calls.append(1)
+        r.client, r.busy = Client(), True
+        r.queue = [{"text": "排着的", "files": [], "display": None}]
+        await r.stop(user=False)
+        await r.stop(user=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(r.queue), 1)
+        await r.stop(user=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(r.queue, [])
+        self.assertTrue(r.user_stopped)
+
+
+class LeftoverWords(unittest.TestCase):
+    def test_g21_goal_with_internal_prefix_is_not_audit(self):
+        """G21 用 /goal 打的话正好以“分头审代码：”开头：不再被当成 /audit；“仍然开始”重发的 /audit 照样是 /audit"""
+        tag = gui.AUDIT_TAG
+        typed = gui.goal_text_of({"text": tag + "审登录"})
+        self.assertFalse(gui.is_audit(typed))
+        self.assertIn("审登录", typed)
+        self.assertTrue(gui.is_audit(gui.goal_text_of({"text": tag + "审登录", "force": True})))
+        self.assertTrue(gui.is_audit(gui.goal_text_of({"text": "审登录", "audit": True})))
+
+    def test_u33_model_suffix_boundary(self):
+        """U33 模型名只认日期、[1m] 这类后缀：claude-sonnet-5-50 这种别的型号不当成 Sonnet 5.5（按最贵的估）"""
+        self.assertEqual(common.model_key("claude-sonnet-5-5-20261101"), "claude-sonnet-5-5")
+        self.assertEqual(common.model_key("claude-opus-5-5[1m]"), "claude-opus-5-5")
+        self.assertEqual(common.model_key("claude-haiku-5-5"), "claude-haiku-5-5")
+        self.assertIsNone(common.model_key("claude-sonnet-5-50"))
+        self.assertEqual(gui.price_for("claude-sonnet-5-50"), max(common.PRICES.values(), key=lambda v: v[1]))
+
+    def test_u23_light_mode_contrast(self):
+        """U23 浅色模式：绿底、红底上的白字和白底上的绿、红、黄字，对比度都要 >= 4.5（以前 3.5 / 4.4 / 3.6）"""
+        import re
+        css = (common.ROOT / "app" / "gui" / "style.css").read_text(encoding="utf-8")
+        root = css[css.index(":root {"):css.index("}", css.index(":root {"))]
+
+        def lum(hexv):
+            c = [int(hexv[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        def ratio(a, b):
+            x, y = sorted((lum(a), lum(b)), reverse=True)
+            return (x + 0.05) / (y + 0.05)
+        var = {k: v for k, v in re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", root)}
+        self.assertGreaterEqual(ratio(var["ok"], var["on-ok"]), 4.5)
+        self.assertGreaterEqual(ratio(var["bad"], var["on-bad"]), 4.5)
+        for k in ("ok", "bad", "warn"):
+            self.assertGreaterEqual(ratio(var[k], var["bg"]), 4.5, k)
+
+
 if __name__ == "__main__":
     unittest.main()

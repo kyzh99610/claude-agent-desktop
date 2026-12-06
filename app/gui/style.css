@@ -17,9 +17,10 @@
   --code-bg: #f4f5f7;
   --pre-bg: #1f2330;
   --pre-text: #e6e8ee;
-  --ok: #1f9d55;
-  --bad: #d64545;
-  --warn: #b7791f;
+  /* 浅色模式：以前绿底白字 3.5、红底白字 4.4、白底黄字 3.6，都不到 4.5；加深一点后都在 4.5 以上（2026-12-05 审查发现） */
+  --ok: #157f44;
+  --bad: #c93c3c;
+  --warn: #9a6416;
   --warn-soft: #fff8eb;
   --warn-line: #f4d9a6;
   --bad-soft: #fff1f1;
@@ -710,6 +711,8 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 /* /plan 方案卡片 */
 .card.plan-card { border-color: var(--accent); background: var(--accent-soft); }
 .card.plan-card .card-head .ic { color: var(--accent); }
+.plan-warn { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: var(--warn-soft); border: 1px solid var(--warn-line); font-size: 13px; }
+.plan-warn .ic { color: var(--warn); flex: none; margin-top: 2px; }
 .plan-md { margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: var(--panel); max-height: 420px; overflow-y: auto; font-size: 14px; }
 .plan-done { margin: 6px 0 6px 42px; font-size: 13px; color: var(--muted); }
 .plan-done > summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; list-style: none; }
