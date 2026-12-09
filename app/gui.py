@@ -48,7 +48,7 @@ import ledger  # noqa: E402
 import sandbox  # noqa: E402
 import snapshots  # noqa: E402
 from aiohttp import WSMsgType, web  # noqa: E402
-from chat import HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
+from chat import HANDOFF_FILE, HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
 from claude_agent_sdk import (  # noqa: E402
     AssistantMessage,
     HookMatcher,
@@ -451,6 +451,14 @@ def explain_result(msg: ResultMessage, budget: float, cap_hit: tuple | None = No
     return f"出错了：{short(text, 300) or msg.subtype}（详细记录在 logs 文件夹）", None
 
 
+def progress_written(since: float) -> bool:
+    """交接这一轮有没有真的写出 PROGRESS.md（修改时间晚于这一轮开始，留 2 秒误差）。"""
+    try:
+        return (WORKSPACE / HANDOFF_FILE).stat().st_mtime >= since - 2
+    except OSError:
+        return False
+
+
 def explain_exception(e: Exception) -> str:
     if isinstance(e, CLINotFoundError):
         return "找不到 Claude 程序。请双击 setup.bat 重新安装。"
@@ -462,7 +470,8 @@ def explain_exception(e: Exception) -> str:
     known = api_error_help(str(e))     # Claude 程序启动失败、结果出错时带出来的 API 错误：同样翻译成大白话
     if known:
         return known[0]
-    return f"出错了：{short(e, 300)}"
+    # 没有说明文字的错误（比如超时）至少说出是哪种错，以前只显示“出错了：”（2026-12-09 定时审查发现）
+    return f"出错了：{short(e, 300) or type(e).__name__}"
 
 
 TASK_CREATED = re.compile(r"Task #(\w+) created")
@@ -747,7 +756,10 @@ class Runner:
         self.live_sub: dict[str, float] = {}  # 帮手的请求（没有流式数据）按完整消息算过多少钱
         self.sub_keys: dict[tuple, str] = {}  # 帮手请求输入那一侧的 token 数 → 请求编号（认出结果里的最后一次请求）
         self.retry_idx: int | None = None     # 本轮“服务器繁忙，正在重试”那条提示
-        self.switching = False                # 正在换对话（新对话 / 打开历史）
+        # 正在换对话（新对话 / 打开历史）。换对话本身也会调用这里：保留原来的值，不在这里清掉。
+        # 2026-12-09 定时审查发现：以前打开历史时这里提前清掉了标记，读历史那几秒里另一个窗口发话、预启动、删除都被放行，
+        # “已花”显示成两倍、发的话从界面上消失
+        self.switching = getattr(self, "switching", False)
         # 闲置压缩用：上一轮结束的时间、上一轮最后一次主对话请求的真实上下文大小（按账单算的，比估算准）
         self.last_active = 0.0
         self.last_ctx = 0
@@ -980,7 +992,7 @@ class Runner:
             self.model, self.model_before_goal = self.model_before_goal, None
 
     async def new_chat(self, keep_queue: bool = False) -> None:
-        self.switching = True
+        prev, self.switching = self.switching, True   # 别的操作里顺带调用时，不提前清掉外面的标记
         try:
             await self.close_client()
             if not keep_queue:
@@ -990,7 +1002,7 @@ class Runner:
             await self.emit(self.snapshot())
             await self.note_dropped(dropped)
         finally:
-            self.switching = False
+            self.switching = prev
 
     async def note_dropped(self, dropped: list[dict]) -> None:
         """你自己换了对话，排着的事（比如目标在等你回答时排的下一个目标）不带过去：说一声是哪几件（以前悄悄清掉）。"""
@@ -998,7 +1010,7 @@ class Runner:
             await self.notice("info", "换了对话，" + dropped_note(dropped))
 
     async def open_session(self, sid: str, ws=None) -> None:
-        self.switching = True
+        prev, self.switching = self.switching, True
         try:
             try:
                 info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
@@ -1024,7 +1036,7 @@ class Runner:
             await self.emit(self.snapshot())
             await self.note_dropped(dropped)
         finally:
-            self.switching = False
+            self.switching = prev
 
     def start_job(self, coro) -> None:
         self.busy = True
@@ -1667,8 +1679,14 @@ class Runner:
 
     async def handoff(self) -> None:
         async def job():
+            started = time.time()
             await self._turn(HANDOFF_PROMPT, display="请把目前的进度写进 PROGRESS.md，准备交接")
             if self.result_seen and self.result_ok and not self.interrupted:
+                if not progress_written(started):
+                    # 2026-12-09 定时审查发现：以前只看这一轮正常结束，Agent 没写文件也照样换新对话、显示“已读取”，
+                    # 旧对话的上下文就丢了
+                    await self.notice("error", f"交接没完成：{HANDOFF_FILE} 没有写出来，还留在原来的对话里。可以再点一次交接。")
+                    return
                 old_title = self.title
                 await self.close_client()
                 if self.user_stopped:       # 关旧程序的那几秒里你点了停止：不开始第二轮（以前停止标记被下一轮开头清掉，照样跑）
@@ -2198,7 +2216,9 @@ class Runner:
         if changed:
             commit = await asyncio.to_thread(snapshots.head)
             files = await asyncio.to_thread(snapshots.commit_changes, commit)
-        for i, it in enumerate(self.items):
+        # 这一轮没改文件（比如压缩）就不动前面卡片的撤销按钮：以前上一轮改过文件的那张也被关掉，撤不了了
+        # （2026-12-09 定时审查发现；撤销前会核对存档编号，不会撤错）
+        for i, it in enumerate(self.items if changed else []):
             if it.get("kind") == "turn" and it.get("can_undo"):
                 await self.update(i, can_undo=False)
         await self.add({
@@ -2212,7 +2232,8 @@ class Runner:
         if self.turn == 1 and self.session_id:
             if self.pending_title:
                 title, self.pending_title = self.pending_title, None
-                self.bg(self.apply_title(self.session_id, title))
+                # 第一轮里你已经自己改了名：不再改回“接续：…”（2026-12-09 定时审查发现）
+                self.bg(self.apply_title(self.session_id, title, keep_custom=True))
             elif not self.resumed:
                 self.bg(self.auto_title(self.session_id, self.first_display or prompt))
         if self.goal and self.goal["status"] == "active" and getattr(self, "goal_in_turn", False):
@@ -2269,16 +2290,18 @@ class Runner:
             log(f"auto title: {e!r}")
             return
         title = clean_title(title)[:24]
-        try:   # 第一轮还在跑时你已经自己改了名字：不拿自动起的盖掉
-            info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
-            if info and info.custom_title:
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        if title:
-            await self.apply_title(sid, title)
+        if title:   # 第一轮还在跑时你已经自己改了名字：不拿自动起的盖掉
+            await self.apply_title(sid, title, keep_custom=True)
 
-    async def apply_title(self, sid: str, title: str) -> None:
+    async def apply_title(self, sid: str, title: str, keep_custom: bool = False) -> None:
+        """keep_custom：你已经自己改过名就不改（自动起的标题、交接后的“接续：…”）。"""
+        if keep_custom:
+            try:
+                info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
+                if info and info.custom_title:
+                    return
+            except Exception:  # noqa: BLE001
+                pass
         try:
             await asyncio.to_thread(rename_session, sid, title, str(WORKSPACE))
         except Exception as e:  # noqa: BLE001
@@ -2516,12 +2539,15 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             log(traceback.format_exc())
             result = f"撤销没做成：{short(e, 120)}"
-        self.busy = False
-        if result.startswith("已撤销"):
-            await self.update(idx, can_undo=False, undone=True)
-            await self.toast(ws, "已撤销这一轮的文件改动", "ok")
-        else:
-            await self.toast(ws, result, "error")
+        # 推送完界面再放开“忙”：以前先放开，等推送的那一下另一个窗口发的话会和排队的那句同时跑两轮（2026-12-09 定时审查发现）
+        try:
+            if result.startswith("已撤销"):
+                await self.update(idx, can_undo=False, undone=True)
+                await self.toast(ws, "已撤销这一轮的文件改动", "ok")
+            else:
+                await self.toast(ws, result, "error")
+        finally:
+            self.busy = False
         # 撤销期间别的窗口发的话排进了队列：接着发出去（以前 busy 改回 False 就完了，排着的一直不发，
         # 后台也因为队列不空关不掉，2026-12-05 审查发现）
         await self.next_in_queue()
@@ -2779,7 +2805,11 @@ def safe_name(name: str) -> str:
     # CON、NUL.txt、COM1 这类是 Windows 保留的设备名：写进去不会成为文件（2026-11-30 助手审自己旧代码时提出）
     if re.fullmatch(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", name, re.IGNORECASE):
         name = "_" + name
-    return (name or "文件")[:120]
+    name = name or "文件"
+    if len(name) > 120:   # 太长时截掉中间，后缀（.pdf 这些）留着：以前一起截掉了（2026-12-09 定时审查发现）
+        stem, dot, ext = name.rpartition(".")
+        name = stem[:119 - len(ext)] + "." + ext if dot and 0 < len(ext) <= 10 else name[:120]
+    return name
 
 
 def unique_path(folder: Path, name: str) -> Path:
@@ -3390,7 +3420,9 @@ def export_markdown(r: "Runner") -> str:
 async def api_export(request):
     if not RUNNER.items:
         return fail("这个对话还是空的")
-    name = safe_name(f"对话记录-{RUNNER.title or '未命名'}-{dt.datetime.now():%m%d-%H%M}.md")
+    # 标题里的 / 先换掉：以前“修复 a/b 的问题”导出成“b 的问题-….md”（2026-12-09 定时审查发现）
+    title = re.sub(r"[/\\]", "_", RUNNER.title or "未命名")
+    name = safe_name(f"对话记录-{title}-{dt.datetime.now():%m%d-%H%M}.md")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     dest = unique_path(OUTPUT, name)
     dest.write_text(export_markdown(RUNNER), encoding="utf-8")

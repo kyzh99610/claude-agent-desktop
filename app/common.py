@@ -89,7 +89,9 @@ def folder_fits_snapshots(p: Path) -> bool:
     """文件数、总大小在范围内才开自动存档（跳过依赖包、编译产物这些文件夹）。"""
     n = size = 0
     for dirpath, dirnames, filenames in os.walk(p):
-        dirnames[:] = [d for d in dirnames if d not in SNAPSHOT_SKIP_DIRS and not d.startswith(".venv")]
+        # 目录联接不进去算：存档也不进去（2026-12-09 定时审查发现以前会把联接指向的大文件夹整个算进来）
+        dirnames[:] = [d for d in dirnames if d not in SNAPSHOT_SKIP_DIRS and not d.startswith(".venv")
+                       and not os.path.isjunction(os.path.join(dirpath, d))]
         n += len(filenames)
         for f in filenames:
             try:

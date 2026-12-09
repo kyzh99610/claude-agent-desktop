@@ -434,7 +434,8 @@ def goal_rows() -> list[dict]:
         text = GOALS_LOG.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return []
-    for line in text.splitlines():
+    # 只按真正的换行分行：目标文字里带 U+2028 时 splitlines 会拆开，这个目标就从列表里消失（2026-12-09 定时审查发现）
+    for line in text.split("\n"):
         try:
             d = json.loads(line)
         except ValueError:

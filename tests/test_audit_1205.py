@@ -179,8 +179,10 @@ class GoalFlow(Base):
             turns.append(prompt)
         r._turn = fake_turn
         r.start_job = lambda coro: ran.append(asyncio.ensure_future(coro))
-        await r.handoff()
-        await ran[0]
+        # 12-09 起交接要确认 PROGRESS.md 真的写出来了：这里当作写好了（不往真的工作文件夹里写）
+        with mock.patch.object(gui, "progress_written", lambda since: True):
+            await r.handoff()
+            await ran[0]
         self.assertEqual(len(turns), 2)
         self.assertEqual((r.goal or {}).get("text"), "写报告")
         self.assertEqual(r.goal["status"], "budget")

@@ -66,7 +66,8 @@ def parse_file(path: Path) -> tuple[list[dict], list[dict], tuple[str, float] | 
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return [], [], None
-    for line in text.splitlines():
+    # 只按真正的换行分行：splitlines 还会在 U+2028 这些字符处断开，那一行就解析失败、少算钱（2026-12-09 定时审查发现）
+    for line in text.split("\n"):
         # 先按字符串粗筛，跳过占大头的请求原文等行，不用每行都解析 JSON
         if '"type":"assistant"' in line:
             kind = "assistant"

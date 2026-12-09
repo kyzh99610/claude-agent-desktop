@@ -12,8 +12,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import re
 import subprocess
+import time
+from pathlib import Path
 
 from common import CLAUDE_HOME, CUSTOM_WS, SNAPSHOT_SKIP_DIRS, SNAPSHOTS_ON, WORKSPACE
 
@@ -48,12 +52,69 @@ def available() -> bool:
     return _available
 
 
-def _write_exclude() -> None:
+# 2026-12-09 定时审查发现：Agent 干活时你上传的文件、截图（都在 uploads 里）以前被算成 Agent 这一轮的改动，
+# 点“撤销本轮”会把它们一起删掉。上传的文件是你的，不放进存档，撤销也不会碰
+HIDE_ALWAYS = ("uploads",)
+
+
+def _links() -> list[str]:
+    """工作文件夹里的目录联接（mklink /J）和符号链接，相对路径。只找不进去。
+    2026-12-09 定时审查发现：git 会钻进目录联接，把工作文件夹外面的文件记进存档，撤销时再把外面的真文件删掉。"""
+    out: list[str] = []
+    stack = [str(WORKSPACE)]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink() or os.path.isjunction(e.path):
+                    out.append(Path(os.path.relpath(e.path, WORKSPACE)).as_posix())
+                elif e.is_dir(follow_symlinks=False) and e.name != ".git" and not (
+                        CUSTOM_WS and (e.name in SNAPSHOT_SKIP_DIRS or e.name.startswith(".venv"))):
+                    stack.append(e.path)       # 你选的文件夹里依赖包这些本来就不存档，不用进去找
+            except (OSError, ValueError):
+                continue
+    return sorted(out)
+
+
+def _pattern(rel: str) -> str:
+    """一个路径写成忽略规则：从工作文件夹开头算，特殊字符前面加反斜杠。"""
+    return "/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", rel)
+
+
+def _write_exclude(links: list[str] | None = None) -> None:
     """你自己选的文件夹：依赖包、编译产物、浏览器快照不存档（你文件夹自己的 .gitignore 也照样生效）。
-    每次启动都重写一遍，这样以后新增的忽略规则对以前建好的存档也生效。"""
-    (GIT_DIR / "info").mkdir(exist_ok=True)
-    (GIT_DIR / "info" / "exclude").write_text("\n".join(f"{d}/" for d in sorted(SNAPSHOT_SKIP_DIRS))
-                                              + "\n.venv*/\n*.pyc\n", encoding="utf-8")
+    每个文件夹都不存档：上传的文件、目录联接和符号链接（见上）。每次存档前都重写一遍。"""
+    lines = ([f"{d}/" for d in sorted(SNAPSHOT_SKIP_DIRS)] + [".venv*/", "*.pyc"]) if CUSTOM_WS else []
+    lines += [_pattern(x) for x in (*HIDE_ALWAYS, *(links or []))]
+    (GIT_DIR / "info").mkdir(parents=True, exist_ok=True)
+    (GIT_DIR / "info" / "exclude").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _hide_links() -> None:
+    """存档前：更新忽略名单。以前已经记进存档的上传文件、联接里的文件，单独存一次把它们从存档里拿掉
+    （只改存档，硬盘上的文件不动）。这样之后撤销时 git 不会去删它们。"""
+    links = _links()
+    _write_exclude(links)
+    specs = [f":(literal){x}" for x in (*HIDE_ALWAYS, *links)]
+    if _git("ls-files", "--", *specs).stdout.strip():
+        _git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *specs)
+        _git("commit", "-q", "-m", "不再存档：上传的文件、文件夹联接")
+
+
+def _clear_stale_lock() -> None:
+    """存档做到一半程序被强行关掉，会留下 index.lock，之后每次存档、撤销都悄悄失败（2026-12-09 定时审查发现）。
+    启动时发现放了两分钟以上的锁就删掉（正常存档几秒就完，不会留这么久）。"""
+    lock = GIT_DIR / "index.lock"
+    try:
+        if lock.exists() and time.time() - lock.stat().st_mtime > 120:
+            lock.unlink()
+    except OSError:
+        pass
 
 
 def _move_old_repo() -> None:
@@ -89,15 +150,14 @@ def ensure_repo() -> None:
         return
     _move_old_repo()
     if GIT_DIR.exists():
-        if CUSTOM_WS:
-            _write_exclude()
+        _clear_stale_lock()
+        _write_exclude(_links())
         return
     GIT_DIR.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "--bare", str(GIT_DIR)], capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _git("config", "core.bare", "false")
-    if CUSTOM_WS:
-        _write_exclude()
+    _write_exclude(_links())
     # 只对这个本地仓库生效的署名，不改你电脑的全局 git 设置
     _git("config", "user.name", "Claude Agent")
     _git("config", "user.email", "agent@localhost")
@@ -111,14 +171,20 @@ def _dirty() -> bool:
 
 
 def snapshot_user_changes() -> None:
-    if available() and _dirty():
+    if not available():
+        return
+    _hide_links()
+    if _dirty():
         _git("add", "-A")
         _git("commit", "-q", "-m", "你的改动（自动存档）")
 
 
 def snapshot_agent_turn(turn: int, prompt: str) -> bool:
     """agent 改了文件就存档，返回是否有改动。"""
-    if not (available() and _dirty()):
+    if not available():
+        return False
+    _hide_links()
+    if not _dirty():
         return False
     title = " ".join(prompt.split())[:50]
     _git("add", "-A")
@@ -161,6 +227,7 @@ def undo_last_agent_turn(expect: str = "") -> str:
     以前第二次会把再上一轮的改动也撤掉，还提示“已撤销这一轮”（2026-12-02 审查实测）"""
     if not available():
         return "没装 git，无法撤销。"
+    _hide_links()      # 以前记进存档的联接、上传文件先拿掉（拿掉时会多一次存档，这次就不撤了，免得删到外面的文件）
     head = _git("log", "-1", "--format=%s").stdout.strip()
     if not head.startswith(AGENT_TAG):
         return "最近一次存档不是 agent 的改动，没有可撤销的内容。"
@@ -169,7 +236,13 @@ def undo_last_agent_turn(expect: str = "") -> str:
     snapshot_user_changes_after_agent = _dirty()
     if snapshot_user_changes_after_agent:
         return "你在 agent 改完之后又手动改过文件，为了不丢你的改动，这次不自动撤销。"
-    _git("reset", "-q", "--hard", "HEAD~1")
+    cur = _git("rev-parse", "HEAD").stdout.strip()
+    r = _git("reset", "-q", "--hard", "HEAD~1")
+    if r.returncode != 0 or _git("rev-parse", "HEAD").stdout.strip() == cur:
+        # 2026-12-09 定时审查发现：文件被 Excel、Word 占着时只撤回了一部分，以前照样说“已撤销”，按钮也没了。
+        # 现在把文件放回 Agent 改完的样子（撤了一半最乱），告诉你关掉再试，撤销按钮留着
+        _git("reset", "-q", "--hard", cur)
+        return "有文件正被别的程序占用（比如 Excel、Word），这次没有撤销，文件还是 Agent 改完的样子。关掉那些文件后再点一次撤销。"
     return f"已撤销：{head[len(AGENT_TAG):].strip()}"
 
 
