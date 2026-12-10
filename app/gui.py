@@ -743,6 +743,7 @@ class Runner:
         self.tool_idx: dict[str, int] = {}
         self.stream_q: list[int] = []
         self.context_tokens = 0
+        self.compact_point: int | None = None   # Claude 程序报的“到多少自动压缩”（get_context_usage）；还没问到时是 None
         self.interrupted = False
         self.result_seen = False
         self.result_ok = False
@@ -817,6 +818,7 @@ class Runner:
         return {
             "session_id": self.session_id, "title": self.title, "busy": self.busy, "model": self.model,
             "context_tokens": self.context_tokens, "compact_at": self.s["compact_at"],
+            "compact_point": self.compact_point if self.compact_point and self.compact_point <= self.s["compact_at"] else None,
             "nudge_at": CONTEXT_NUDGE_TOKENS, "session_cost": round(self.cost_offset + self.cost_seen, 4),
             "effort": self.effort, "version": STARTED, "cache_write_mult": cache_write_mult(),
             "budget": self.s["budget"], "cycle": {**cycle_info(), "daily_cap": self.s.get("daily_cap") or 0},
@@ -2321,6 +2323,9 @@ class Runner:
         except Exception:  # noqa: BLE001
             return
         self.context_tokens = int(cu.get("totalTokens", 0) or 0)
+        # Claude 程序真正开始自动压缩的位置：上限减去它留的余量（实测 2026-12-10：每档都留 3.3 万，400K 档在 367K 压缩）
+        point = cu.get("autoCompactThreshold")
+        self.compact_point = point if isinstance(point, int) and point > 0 else None
         # 目标模式自己跑完的那一轮不提醒“换件事开新对话”：排着的下一个目标本来就在新对话里做，提示只是噪音（实测）。
         # 你接着在这个对话里说话时，下一轮照样会提醒
         if self.context_tokens > CONTEXT_NUDGE_TOKENS and not self.nudged and not getattr(self, "goal_in_turn", False):
@@ -3738,6 +3743,7 @@ async def on_ws_message(ws, m: dict) -> None:
             return
         update_env({"COMPACT_AT_TOKENS": str(v)})
         r.s = load_settings()           # 下一句话按新上限重新连接（接着同一个对话）
+        r.compact_point = None          # 旧上限下报的压缩位置作废：下一句话后再问；这之前界面按新上限减 33K 估
         await r.emit_meta()
         return
     if kind == "idle_compact":

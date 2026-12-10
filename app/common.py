@@ -230,7 +230,8 @@ def load_settings() -> dict:
         "scout_model": g("SCOUT_MODEL", "claude-haiku-5-5"),
         "researcher_model": g("RESEARCHER_MODEL", "claude-sonnet-5-5"),
         "worker_model": g("WORKER_MODEL", "claude-sonnet-5-5"),
-        "compact_at": int(min(max(_num(g("COMPACT_AT_TOKENS"), 200000), 100000), 1000000)),
+        # 默认 400K：和 Claude Code 现在的默认（auto，约 40 万）一样（2026-12-10 用户要求；以前是 200K）
+        "compact_at": int(min(max(_num(g("COMPACT_AT_TOKENS"), 400000), 100000), 1000000)),
         "batch_model": g("BATCH_MODEL", "claude-sonnet-5-5"),
         "batch_effort": g("BATCH_EFFORT", "low"),
         # 只有两档：auto 智能判断 / bypass 全部放行（旧版的 ask、all 分别并进这两档）

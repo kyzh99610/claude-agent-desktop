@@ -514,8 +514,9 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
         print("  实际账单：https://platform.claude.com/cost")
     elif cmd == "/context":
         cu = await client.get_context_usage()
+        point = cu.get("autoCompactThreshold") or S["compact_at"]
         print(f"  当前上下文约 {int(cu.get('totalTokens', 0)) // 1000}K token"
-              f"（到 {S['compact_at'] // 1000}K 左右会自动压缩）")
+              f"（到 {int(point) // 1000}K 左右会自动压缩）")
         for c in cu.get("categories", [])[:8]:
             print(f"    {c.get('name')}: {int(c.get('tokens', 0)) // 1000}K")
     elif cmd == "/undo":

@@ -841,11 +841,13 @@
     const sc = $('#session-cost');
     sc.hidden = !(m.session_cost > 0);
     sc.textContent = `已花 ${fmtMoney(m.session_cost)}`;
-    const cap = ctxLabel(m.compact_at || 200000);
+    const cap = ctxLabel(m.compact_at || 400000);
+    // 真正开始压缩的位置：Claude 程序报的数（比上限少约 33K，留给写总结）；还没问到时按上限减 33K 估
+    const point = ctxLabel(m.compact_point || Math.max(0, (m.compact_at || 400000) - 33000));
     ctx.textContent = k ? `上下文 ${k}K / ${cap}` : `上下文 ${cap}`;
     ctx.classList.toggle('warn', (m.context_tokens || 0) > (m.nudge_at || 120000));
     const idleTxt = m.idle_at ? `\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '';
-    ctx.dataset.tip = `上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${cap} 附近会自动压缩${(m.nudge_at || 120000) < (m.compact_at || 200000) ? `；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
+    ctx.dataset.tip = `上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? `；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
     renderCredit(m.cycle || {});
     renderEffort();
     renderQueue();
@@ -1674,8 +1676,8 @@
   function ctxLabel(v) { return v >= 1e6 ? (v / 1e6) + 'M' : Math.round(v / 1000) + 'K'; }
   const CTX_INFO = {
     100000: ['精简', '最省：压缩得勤，早先的细节忘得快'],
-    200000: ['标准（推荐）', '日常够用'],
-    400000: ['大', '长任务、大文件'],
+    200000: ['标准', '日常够用，更省一点'],
+    400000: ['大（推荐）', '和 Claude Code 现在的默认一样，长任务、大文件也装得下'],
     1000000: ['最大', '整个代码库、整本书一次看完；一轮几十次请求就是几美元'],
   };
   $('#ctx').onclick = (e) => {

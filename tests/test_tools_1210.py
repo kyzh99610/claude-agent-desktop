@@ -225,6 +225,33 @@ class NodeLaunchers(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in bin_dir.iterdir()), ["eslint.cmd", "tsc.cmd"])
 
 
+class ContextSize(unittest.TestCase):
+    """2026-12-10 用户：“现在claude 不是auto default成400k吗，试试也让他400k”"""
+
+    def test_default_is_400k(self):
+        env_file = _support.temp_dir() / ".env"
+        env_file.write_text("MAIN_MODEL=claude-opus-5-5\n", encoding="utf-8")
+        with mock.patch.object(common, "ENV_FILE", env_file), mock.patch.dict(os.environ):
+            os.environ.pop("COMPACT_AT_TOKENS", None)
+            self.assertEqual(common.load_settings()["compact_at"], 400_000)
+
+    def test_real_compaction_point_reaches_the_page(self):
+        """Claude 程序在上限减 33K 处压缩（400K 档是 367K）：界面显示它报的数，不再说“到 400K 附近”"""
+        r = gui.Runner()
+
+        async def usage():
+            return {"totalTokens": 52_000, "autoCompactThreshold": 367_000}
+
+        r.client = mock.Mock(get_context_usage=usage)
+        r.s = {**r.s, "compact_at": 400_000}
+        gui.asyncio.run(r.update_context())
+        self.assertEqual(r.meta()["compact_point"], 367_000)
+        r.s = {**r.s, "compact_at": 200_000}                  # 刚换小、还没重新问到：旧数比新上限还大，不显示
+        self.assertIsNone(r.meta()["compact_point"])
+        src = (_support.ROOT / "app" / "gui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("m.compact_point", src)
+
+
 class SandboxStatus(unittest.TestCase):
     def status(self, exe):
         with mock.patch.object(sandbox, "supported", lambda: True), \
