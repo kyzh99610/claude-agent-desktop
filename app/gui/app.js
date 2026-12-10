@@ -429,6 +429,15 @@
         const st = it.status === 'running' ? '<span class="spin"></span>' : it.status === 'error' ? icon('x', 'bad') : icon('check', 'ok');
         return h(`<div class="tool ${it.nested ? 'nested' : ''} ${esc(it.status)}" title="${esc(it.detail || it.desc)}">${icon(toolIcon(it.name))}<span class="tool-text">${esc(it.desc)}</span>${st}</div>`);
       }
+      case 'compacted': {
+        // “这里压缩过一次”：之前的内容照样留在页面上给你看，但模型之后只记得总结里的要点和最近用过的文件
+        const how = { manual: '手动压缩', idle: '闲置压缩' }[it.trigger] || '自动压缩';
+        const sizes = it.pre && it.post ? ` · ${fmtTok(it.pre)} → ${fmtTok(it.post)} token` : '';
+        const el = h(`<div class="compact-line"><div class="compact-rule" data-tip="上面的内容还在页面上，但从这里开始，模型只记得压缩时写的总结和最近用过的文件。"><span>${icon('compress')}${how}${sizes}</span></div>
+          ${it.summary ? '<details class="compact-sum"><summary>压缩时写的总结（之后模型记得的就是这些）</summary><div class="md"></div></details>' : ''}</div>`);
+        if (it.summary) { const md = $('.md', el); md.innerHTML = it.html; enhanceMarkdown(md); }
+        return el;
+      }
       case 'approval': return renderApproval(it);
       case 'question': return renderQuestion(it);
       case 'turn': {
@@ -1701,6 +1710,7 @@
     const idleNote = !meta.idle_possible ? '缓存设成了只保留 5 分钟，闲置压缩不起作用'
       : `对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写；对话内容超过 ${Math.round((meta.idle_min || 50000) / 1000)}K 才压，只在窗口开着时`;
     popMenu(e.currentTarget, [
+      { label: '上下文明细', note: '看看上下文里都装了什么、什么最占地方、离自动压缩还有多远（不花钱）', run: openContextDetail },
       ...sizes,
       { label: '压缩上下文', note: '现在就把前面的内容总结成要点，后面每次请求更便宜', run: () => meta.busy ? toast('等它做完再压缩', 'error') : send({ type: 'compact' }) },
       { label: '交接后开新对话', note: '先把进度写进 PROGRESS.md，新对话接着干', run: () => meta.busy ? toast('等它做完再交接', 'error') : send({ type: 'handoff' }) },
@@ -1708,6 +1718,63 @@
         run: () => { if (send({ type: 'idle_compact', on: !meta.idle_compact })) toast(meta.idle_compact ? '闲置压缩已关' : '闲置压缩已开', 'ok'); } },
     ]);
   };
+  // 上下文明细（像 Claude Code 的 /context）：Claude 程序自己报的各部分各占多少
+  const CTX_GROUP = {
+    conversation: ['对话内容', 'var(--series-1)', '你和 Agent 的往来、工具结果；越聊越多，压缩就是压这一块'],
+    system: ['系统提示和工具', 'var(--series-2)', '每次请求都带着，压缩不掉'],
+    prefs: ['技能和偏好', 'var(--series-3)', '技能包目录、你的长期偏好；每次都带着'],
+  };
+  async function openContextDetail() {
+    let data;
+    try { data = await api('/api/context'); } catch (err) { return toast(err.message, 'error'); }
+    const d = data.context;
+    if (!d) return toast(data.reason || '现在看不了明细', 'error');
+    const max = d.max || meta.compact_at || 400000;
+    const kTok = (v) => (v >= 1000 ? `${Math.round(v / 1000)}K` : String(v));   // 和右上角“上下文 30K / 400K”同一种写法
+    const pct = (v) => `${Math.max(0, Math.min(100, (v / max) * 100)).toFixed(2)}%`;
+    const share = (v) => (d.total ? `${Math.round((v / d.total) * 100)}%` : '');
+    const segs = ['conversation', 'system', 'prefs'].filter((g) => d.groups[g] > 0).map((g) => {
+      const [name, color] = CTX_GROUP[g];
+      return `<span class="ctx-seg" style="width:${pct(d.groups[g])};background:${color}" data-tip="${esc(`${name}：${fmtTok(d.groups[g])} token（占已用的 ${share(d.groups[g])}）`)}"></span>`;
+    }).join('');
+    const marker = d.point ? `<span class="ctx-mark" style="left:${pct(d.point)}" data-tip="${esc(`到 ${kTok(d.point)} 会自动压缩（上限 ${ctxLabel(max)}，留一点余量写总结）`)}"><i>自动压缩</i></span>` : '';
+    const legend = ['conversation', 'system', 'prefs'].map((g) => {
+      const [name, color, note] = CTX_GROUP[g];
+      return `<div class="ctx-leg" data-tip="${esc(note)}"><span class="sw" style="background:${color}"></span><span>${name}</span><b>${fmtTok(d.groups[g] || 0)}</b></div>`;
+    }).join('');
+    const rows = (list, total, fmt) => {
+      const top = Math.max(1, ...list.map((x) => x.tokens));
+      return list.map((x) => `<div class="ctx-row"><span>${esc(x.name)}</span><span class="ctx-track"><span style="width:${((x.tokens / top) * 100).toFixed(1)}%"></span></span><b>${fmtTok(x.tokens)}</b><em>${total ? `${Math.round((x.tokens / total) * 100)}%` : ''}</em></div>`).join('');
+    };
+    const conv = d.groups.conversation || 0;
+    const partsTotal = d.parts.reduce((a, p) => a + p.tokens, 0);
+    const biggest = d.parts.slice().sort((a, b) => b.tokens - a.tokens)[0];
+    const tips = [];
+    if (d.point && d.total > d.point * 0.75) tips.push(`离自动压缩只差 ${kTok(Math.max(0, d.point - d.total))} 了。接着做同一件事没关系；要换一件事，先交接再开新对话更省钱。`);
+    if (biggest && partsTotal && biggest.tokens / partsTotal > 0.4) {
+      if (biggest.name === '工具返回的结果') tips.push('工具返回的结果最占地方：读大文件、命令输出很长都会把上下文撑大。让它只打印摘要、只读需要的那几行，或者做完一段就压缩。');
+      else if (biggest.name === '附加信息') tips.push('附加信息最占地方：这是 Claude 程序自己带上的（系统提示快照、干活时排进来的消息、读过的文件等），压缩时会一起清掉。');
+    }
+    if (!tips.length) tips.push('上下文还很宽裕，不用管它。');
+    const toolRows = d.tools.map((t) => `<div class="ctx-row"><span>${esc(t.name)}</span><span class="ctx-track"><span style="width:${((t.call + t.result) / Math.max(1, d.tools[0].call + d.tools[0].result) * 100).toFixed(1)}%"></span></span><b>${fmtTok(t.call + t.result)}</b><em data-tip="调用 ${fmtTok(t.call)} + 结果 ${fmtTok(t.result)}">调用+结果</em></div>`).join('');
+    const back = modal(`<div class="modal-head"><h2>上下文明细</h2><button class="icon-btn" data-close aria-label="关闭">${icon('x')}</button></div>
+      <div class="modal-body viz ctx-detail">
+        <p class="ctx-sum">现在约 <b>${kTok(d.total)}</b> token，上限 ${ctxLabel(max)}${d.point ? `，到 <b>${kTok(d.point)}</b> 会自动压缩（还差 ${kTok(Math.max(0, d.point - d.total))}）` : ''}。每次请求都要把这些重读一遍（缓存价约 5%）。</p>
+        <div class="ctx-bar" role="img" aria-label="${esc(`已用 ${fmtTok(d.total)}，上限 ${ctxLabel(max)}`)}">${segs}${marker}</div>
+        <div class="ctx-legend">${legend}<div class="ctx-leg"><span class="sw free"></span><span>还空着</span><b>${kTok(Math.max(0, max - d.total))}</b></div></div>
+        <div class="ctx-tip">${icon('help')}<div>${tips.map(esc).join('<br>')}</div></div>
+        ${conv ? `<h3>对话内容由什么组成（共 ${fmtTok(conv)}）</h3>${rows(d.parts, partsTotal)}` : '<h3>对话内容</h3><p class="u-sub">还没开始聊。</p>'}
+        ${toolRows ? `<h3>最占地方的工具</h3>${toolRows}` : ''}
+        ${d.attachments.length ? `<h3>附加信息里最大的几项</h3>${rows(d.attachments, d.parts.find((p) => p.name === '附加信息')?.tokens || 0)}` : ''}
+        <h3>每次都带着的固定部分（共 ${fmtTok((d.groups.system || 0) + (d.groups.prefs || 0))}）</h3>${rows(d.fixed, d.total)}
+        <p class="u-sub">技能包 ${d.skills.count} 个，平时只带目录（${fmtTok(d.skills.tokens)}），用到才读全文。${d.deferred ? `另有约 ${fmtTok(d.deferred)} 的工具说明按需加载，用到时才调出来，不占上下文。` : ''}${d.mcp.length ? ` 外接工具：${d.mcp.map((s) => `${esc(s.name)} ${s.tools} 个（已调出 ${s.loaded} 个）`).join('、')}。` : ''}</p>
+      </div>
+      <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" data-a="compact">现在压缩</button></div>`, 'wide');
+    $('[data-a=compact]', back).onclick = () => {
+      if (meta.busy) return toast('等它做完再压缩', 'error');
+      if (send({ type: 'compact' })) back.close();
+    };
+  }
   $('#approval-chip').onclick = (e) => {
     e.stopPropagation();
     const cur = meta.approval_mode === 'bypass' ? 'bypass' : 'auto';

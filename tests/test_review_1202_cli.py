@@ -85,6 +85,7 @@ class ChatCase(unittest.IsolatedAsyncioTestCase):
                   mock.patch.object(chat, "S", self.s),
                   mock.patch.object(chat, "read_spend_caps", lambda: {}),     # 不读你真实 .env 里的上限
                   mock.patch.object(chat, "ClaudeSDKClient", FakeClient),
+                  mock.patch.object(chat, "start_sandbox", mock.AsyncMock(return_value=None)),   # 不去给真文件夹打沙盒标记
                   mock.patch.object(chat.snapshots, "snapshot_user_changes", lambda: None),
                   mock.patch.object(chat.snapshots, "snapshot_agent_turn", lambda *a: False)):
             p.start()

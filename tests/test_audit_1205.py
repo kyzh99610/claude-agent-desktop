@@ -463,7 +463,13 @@ class Interface(Base):
         """U12 打开历史对话：上下文大小按记录里最后一次请求估（以前显示 0，换模型也不提醒要多花钱）"""
         usage = {"input_tokens": 10, "cache_read_input_tokens": 120000, "cache_creation_input_tokens": 0, "output_tokens": 500}
         msgs = [SimpleNamespace(type="assistant", message={"content": [{"type": "text", "text": "hi"}], "usage": usage})]
-        with mock.patch.object(gui, "get_session_messages", lambda sid, directory=None: msgs):
+        # 12-10 起先读整个记录（压缩前的也要），读不了才用 get_session_messages：两条路都要算对
+        entries = [{"type": "assistant", "message": msgs[0].message}]
+        with mock.patch.object(gui, "full_transcript", lambda sid: entries):
+            gui.history_items("s1")
+        self.assertEqual(gui.HIST_CTX.pop("s1"), 120510)
+        with mock.patch.object(gui, "full_transcript", lambda sid: None), \
+                mock.patch.object(gui, "get_session_messages", lambda sid, directory=None: msgs):
             gui.history_items("s1")
         self.assertEqual(gui.HIST_CTX.pop("s1"), 120510)
 

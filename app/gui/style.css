@@ -730,6 +730,41 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .goal-bar.done b { color: var(--ok); }
 .goal-bar.stopped { border-color: var(--warn-line); background: var(--warn-soft); }
 .goal-bar .btn, .goal-bar .icon-btn { flex: none; }
+/* 上下文明细：一条按上限算的长条（三种颜色 + 自动压缩的位置），下面是图例和几张小表 */
+.ctx-detail h3 { font-size: 14px; margin: 18px 0 8px; }
+.ctx-sum { margin: 0 0 14px; line-height: 1.7; }
+.ctx-bar { position: relative; display: flex; height: 14px; border-radius: 4px; background: var(--grid); margin: 6px 0 26px; }
+.ctx-seg { height: 100%; min-width: 2px; border-right: 2px solid var(--panel); box-sizing: border-box; }
+.ctx-seg:first-child { border-radius: 4px 0 0 4px; }
+.ctx-mark { position: absolute; top: -4px; width: 2px; height: 22px; margin-left: -1px; background: var(--text); }
+.ctx-mark i { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); font-style: normal; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.ctx-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
+.ctx-leg { display: inline-flex; align-items: center; gap: 6px; }
+.ctx-leg b { font-weight: 600; }
+.ctx-leg .sw { width: 10px; height: 10px; border-radius: 3px; }
+.ctx-leg .sw.free { background: var(--grid); border: 1px solid var(--line); }
+.ctx-tip { display: flex; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; line-height: 1.6; }
+.ctx-tip .ic { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent); }
+.ctx-row { display: grid; grid-template-columns: minmax(120px, 190px) 1fr 64px 64px; align-items: center; gap: 10px; font-size: 13px; padding: 3px 0; }
+.ctx-row b { text-align: right; font-weight: 600; }
+.ctx-row em { font-style: normal; color: var(--muted); font-size: 12px; }
+@media (max-width: 600px) {
+  .ctx-row { grid-template-columns: 96px 1fr 52px; gap: 8px; }
+  .ctx-row em { display: none; }
+}
+.ctx-track { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.ctx-track span { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--series-1); }
+
+/* 压缩分界线：一条横线，中间写“自动压缩 · 172K → 7.8K token”；下面可以点开压缩时写的总结 */
+.compact-line { margin: 14px 0; }
+.compact-rule { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.compact-rule::before, .compact-rule::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
+.compact-rule span { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.compact-rule .ic { width: 14px; height: 14px; }
+.compact-sum { margin: 6px auto 0; max-width: 760px; }
+.compact-sum > summary { list-style: none; cursor: pointer; text-align: center; font-size: 12.5px; color: var(--accent); }
+.compact-sum > summary::-webkit-details-marker { display: none; }
+.compact-sum .md { margin-top: 6px; padding: 8px 12px; border-radius: 8px; background: var(--info-soft); font-size: 13px; max-height: 360px; overflow: auto; }
 .goal-line { margin: 8px 0 8px 42px; display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 7px 12px; border-radius: 10px; border: 1px dashed var(--accent); background: var(--accent-soft); }
 .goal-line b { color: var(--accent); flex: none; }
 .goal-line.done { border-style: solid; border-color: var(--ok); }

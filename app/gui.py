@@ -28,10 +28,11 @@ import urllib.request
 import uuid
 import webbrowser
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_price  # noqa: E402
+from common import COMPACT_INSTRUCTIONS, DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
@@ -97,10 +98,6 @@ HIDDEN_TAG = "__hidden"
 ARCHIVED_TAG = "archived"      # 整理对话时“归档”的：不在侧边栏列出，能在“已归档”里找回
 RESTART = threading.Event()            # 换了工作文件夹：当前进程退出，新进程用新文件夹接着服务
 WS_NAME = WORKSPACE.name if CUSTOM_WS else "workspace（默认）"
-# 压缩时的总结要求（借鉴 OpenAI Agents SDK / Codex 的结构化总结）
-COMPACT_INSTRUCTIONS = ("用中文按这几部分总结：用户的目标；用户的要求和偏好；已经做出的决定；相关文件路径；"
-                        "已完成 / 还没完成的事。有矛盾时以最新的为准，被推翻的旧结论标“已作废”，"
-                        "没核实过的标“未核实”。")
 TITLE_PROMPT = "给下面这条请求起一个简短的中文标题（不超过 12 个字），只输出标题本身，不要引号和句号：\n\n"
 
 MODELS = [
@@ -383,7 +380,8 @@ def sandbox_status(s: dict) -> str:
                 + ("浏览器工具在沙盒里用没有窗口的 Chromium（看不到窗口，可以让它截图）" if headless_browser()
                    else "沙盒里没有浏览器工具（Edge 在沙盒里起不来）：双击 setup.bat 装上沙盒用的 Chromium 就有了")
                 + (f"。有 {len(warn)} 处没标上：{'；'.join(warn)[:200]}" if warn else ""))
-    return sandbox.STATE.get("problem") or "没准备好"
+    # 没准备好时 Agent 不会启动（12-10 起不再悄悄退回不进沙盒的方式）：在这里说清楚，关掉开关就是你自己选的按原来的方式跑
+    return f"{sandbox.STATE.get('problem') or '没准备好'}：为了安全，Agent 不会启动。可以重启程序再试；关掉这个开关就按原来的方式跑"
 
 
 def prepare_sandbox() -> dict:
@@ -460,7 +458,18 @@ def progress_written(since: float) -> bool:
         return False
 
 
+class SandboxNotReady(RuntimeError):
+    """安全沙盒开着但没准备好：这次不启动 Agent（不悄悄退回不进沙盒的方式）。"""
+
+    def __str__(self) -> str:
+        return (f"{self.args[0] if self.args else '安全沙盒没准备好'}。为了安全，这次没有启动 Agent：不进沙盒的话，"
+                "它跑的命令有可能读到你的 API key。可以重启程序再试；要先用起来，点“打开设置”，"
+                "在 更多设置 里把“Windows 安全沙盒”关掉，再点“重试”（就按原来的方式跑：只靠检查命令文字拦危险操作）。")
+
+
 def explain_exception(e: Exception) -> str:
+    if isinstance(e, SandboxNotReady):
+        return str(e)
     if isinstance(e, CLINotFoundError):
         return "找不到 Claude 程序。请双击 setup.bat 重新安装。"
     if isinstance(e, ProcessError):
@@ -768,6 +777,7 @@ class Runner:
         self.idle_armed = False               # 上一轮是正常的一轮（不是压缩），可以在闲置时压缩一次
         self.idle_run: dict | None = None     # 正在做的闲置压缩（压缩前多大、用的模型）
         self.compact_post: int | None = None  # 最近一次压缩后剩多少 token
+        self.compact_items: list[int] = []     # 这一轮加的压缩分界线（位置）
         self.turn_kind = "normal"
         self.last_turn_cost = 0.0
         # 主对话缓存只保留 5 分钟：只用于“后面还排着目标”的目标。它做完会马上换到新对话做下一个，
@@ -806,6 +816,15 @@ class Runner:
     async def update(self, idx: int, **patch) -> None:
         self.items[idx].update(patch)
         await self.emit({"op": "update", "idx": idx, "patch": patch})
+
+    async def fill_compact_summary(self, idxs: list[int], sid: str) -> None:
+        """这一轮压缩过：从对话记录里取出压缩时写的总结，放进分界线（SDK 的消息里不带总结的文字）。
+        一轮里只压缩一次是常态；万一压了两次，只有最后一条拿得到（前面那条重新打开对话时会补上）。"""
+        text = (await asyncio.to_thread(latest_compact_summary, sid)).strip()
+        idx = idxs[-1]
+        if not text or sid != self.session_id or idx >= len(self.items) or self.items[idx].get("kind") != "compacted":
+            return          # 这期间换了对话、清了屏：不往别的对话里塞
+        await self.update(idx, summary=text, html=render_md(text))
 
     async def notice(self, level: str, text: str, action: str | None = None, **extra) -> None:
         """extra：按钮要用的东西，比如 send_text（点了就替你发这句话）、send_cmd（点了就替你执行这条 / 命令）。"""
@@ -885,7 +904,7 @@ class Runner:
 
     async def wait_sandbox(self) -> None:
         """安全沙盒第一次要把工作文件夹里已有的文件都改一遍标记（后台线程，大文件夹要几十秒）：连 Claude 程序前等它做完。
-        没准备好（比如文件夹在不支持的磁盘上）就按原来的方式跑，并说一声：安全上退了一步，你得知道"""
+        没准备好（比如文件夹在不支持的磁盘上）就不启动，抛 SandboxNotReady：不悄悄退回不进沙盒的方式"""
         task = SANDBOX_TASK
         if task is None:
             return
@@ -894,10 +913,12 @@ class Runner:
         if not task.done():
             await self.notice("info", "第一次开启安全沙盒：正在给工作文件夹设置权限，稍等一会儿（只有这一次）。")
             await asyncio.shield(task)
-        if not sandbox.STATE.get("ok") and not getattr(self, "sandbox_warned", False):
-            self.sandbox_warned = True
-            await self.notice("error", f"{sandbox.STATE.get('problem') or '安全沙盒没准备好'}。这次按原来的方式运行"
-                                       "（只靠检查命令文字，挡不住所有读 key 的写法）。可以在 设置 → 更多设置 里看沙盒状态。")
+        # 沙盒开着却没准备好：不启动 Agent（以前退回不进沙盒照样跑，只提示一句——安全上退了一步却还在干活）。
+        # 你在 设置 → 更多设置 里把沙盒关掉，就是你自己选的按原来的方式跑
+        if not sandbox.STATE.get("ok"):
+            raise SandboxNotReady(sandbox.STATE.get("problem") or "安全沙盒没准备好")
+        if keyproxy.ACTIVE is None:
+            raise SandboxNotReady("本机 key 转发没启动起来")
 
     async def warm(self) -> None:
         """你开始打字时，提前把 Agent 程序启动好，第一句回得更快（启动不花钱）。"""
@@ -1730,6 +1751,7 @@ class Runner:
         self.turn_kind = "compact" if prompt.startswith("/compact") else "normal"
         self.last_turn_cost = 0.0
         self.compact_post = None          # 这一轮有没有压缩，看这一轮自己的分界线（不用上一次压缩留下的数）
+        self.compact_items = []           # 这一轮加的压缩分界线（位置）：轮末从对话记录里补上总结
         if prompt.startswith("/compact") or prompt in (HANDOFF_PROMPT, HANDOFF_RESUME):
             # 压缩、交接这一轮不能“重新生成”：以前会把上一句已经答过的话再发一遍（再花一次钱，甚至再改一次文件）
             self.last_turn = None
@@ -1776,6 +1798,9 @@ class Runner:
             if not self.result_seen:
                 await self.notice("error", explain_exception(e))
             await self.close_client()       # 进程可能已经退出，下一句话重新连接
+        except SandboxNotReady as e:
+            log(f"sandbox not ready: {e.args!r}")
+            await self.notice("error", str(e), "settings")
         except Exception as e:  # noqa: BLE001
             log(traceback.format_exc())
             await self.notice("error", explain_exception(e))
@@ -2110,12 +2135,16 @@ class Runner:
                 pre, post = meta.get("pre_tokens"), meta.get("post_tokens")
                 sizes = f"（{pre // 1000}K → {max(1, post // 1000)}K token）" if isinstance(pre, int) and isinstance(post, int) else ""
                 self.compact_post = post if isinstance(post, int) else None
+                # 对话里加一条“这里压缩过一次”的分界线（重新打开历史时也是这样显示）；总结这一轮结束后从对话记录里补上
+                item = compacted_item(meta, "idle" if self.idle_run is not None else None)
+                self.compact_items.append(await self.add(item))
                 if self.idle_run is not None:
                     self.idle_run["pre_meta"] = pre if isinstance(pre, int) else None   # 闲置压缩：做完再一起说明
                 elif meta.get("trigger") == "manual":
                     await self.notice("info", f"已压缩上下文{sizes}：前面的内容总结成了要点，后面每一轮更省钱。")
                 else:
-                    await self.notice("info", f"对话比较长了，已经自动压缩了早期内容{sizes}，后面每一轮更省钱。")
+                    await self.notice("info", f"对话比较长了，已经自动压缩了早期内容{sizes}，后面每一轮更省钱。"
+                                              "点上面分界线里的“压缩时写的总结”能看到它还记得什么。")
             return
 
         if isinstance(msg, AssistantMessage):
@@ -2195,6 +2224,9 @@ class Runner:
             except OSError:      # 文件被占用、没有权限：以前抛错，这一轮的花费跟着没记上（2026-12-03 /audit 审旧版时实测）
                 pass
         self.result_ok = msg.subtype == "success" and not msg.is_error
+        if self.compact_items and self.session_id:
+            self.bg(self.fill_compact_summary(list(self.compact_items), self.session_id))
+            self.compact_items = []
         if STOP_NOTICES.get(msg.stop_reason or ""):
             await self.notice("tip", STOP_NOTICES[msg.stop_reason])
         if self.goal and getattr(self, "goal_in_turn", False):
@@ -2620,18 +2652,107 @@ def history_display(text: str) -> str:
     return text
 
 
+def full_transcript(sid: str) -> list[dict] | None:
+    """整个对话的记录，压缩过的也从头到尾：要显示的消息，加上每次压缩的分界线（system / compact_boundary）。
+
+    SDK 的 get_session_messages 只从最新一段往回走，碰到压缩的分界线就停（它故意不跟 logicalParentUuid），
+    所以压缩过的对话重新打开只剩压缩后那一小段，开头还是一大段英文总结，像是你发的（2026-12-10 实测：
+    记录 446 行的对话只显示 4 条）。这里从分界线顺着 logicalParentUuid 接回压缩前那一段，每一段都用 SDK 自己的
+    拼接办法（包括并行工具的结果）。用到 SDK 的内部函数（SDK 版本固定在 requirements.txt）：读不了就返回 None，
+    调用方退回 get_session_messages 的老样子，不会打不开对话。"""
+    try:
+        from claude_agent_sdk._internal import sessions as sdk_sessions
+        content = sdk_sessions._read_session_file(sid, str(WORKSPACE))
+        if not content:
+            return []
+        entries = sdk_sessions._parse_transcript_entries(content)
+        by_uuid = {e["uuid"]: e for e in entries}
+        chain = sdk_sessions._build_conversation_chain(entries)
+        segments, followed = [], set()
+        while chain:
+            segments.append(chain)
+            root = chain[0]
+            back = root.get("logicalParentUuid") if root.get("subtype") == "compact_boundary" else None
+            if not back or back not in by_uuid or back in followed:
+                break
+            followed.add(back)
+            walk, seen, cur = [], set(), by_uuid[back]
+            while cur is not None and cur["uuid"] not in seen:
+                seen.add(cur["uuid"])
+                walk.append(cur)
+                parent = cur.get("parentUuid")
+                cur = by_uuid.get(parent) if parent else None
+            walk.reverse()
+            chain = sdk_sessions._recover_orphaned_parallel_tool_results(by_uuid, walk, seen)
+        out, shown = [], set()
+        for seg in reversed(segments):
+            for e in seg:
+                # 压缩时原样留下的最近一段（compactMetadata.preservedSegment）万一前后两段都带着，只显示一次
+                if e["uuid"] in shown:
+                    continue
+                if e.get("type") == "system" and e.get("subtype") == "compact_boundary" or sdk_sessions._is_visible_message(e):
+                    shown.add(e["uuid"])
+                    out.append(e)
+        return out
+    except Exception as e:  # noqa: BLE001
+        log(f"full transcript {sid}: {e!r}")
+        return None
+
+
+def message_text(content) -> str:
+    """一条消息里的文字（content 可能是字符串，也可能是一串块）。"""
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def compacted_item(meta: dict | None, trigger: str | None = None) -> dict:
+    """对话里“这里压缩过一次”的分界线。summary 是压缩时写的总结（之后模型只记得这些要点和最近用过的文件）。"""
+    meta = meta or {}
+
+    def num(*keys):
+        for k in keys:
+            if isinstance(meta.get(k), int):
+                return meta[k]
+        return None
+    return {"kind": "compacted", "trigger": trigger or meta.get("trigger") or "auto",
+            "pre": num("preTokens", "pre_tokens"), "post": num("postTokens", "post_tokens"), "summary": "", "html": ""}
+
+
+def latest_compact_summary(sid: str) -> str:
+    """这个对话最近一次压缩写的总结（Claude 程序写在对话记录里，SDK 的消息里不带）。没有就返回空字符串。"""
+    entries = full_transcript(sid) or []
+    for e in reversed(entries):
+        if e.get("isCompactSummary"):
+            return message_text((e.get("message") or {}).get("content"))
+    return ""
+
+
 def history_items(sid: str) -> tuple[list[dict], dict]:
-    """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。"""
+    """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。压缩过的对话从头显示，每次压缩一条分界线。"""
     items: list[dict] = []
     tool_idx: dict[str, int] = {}
     plan: dict[str, dict] = {}
     task_pending: dict[str, dict] = {}
-    try:
-        msgs = get_session_messages(sid, directory=str(WORKSPACE))
-    except Exception as e:  # noqa: BLE001
-        log(f"history {sid}: {e!r}")
-        return [{"kind": "notice", "level": "error", "text": "读取这个对话的记录失败了。", "action": None}], {}
-    for m in msgs:
+    entries = full_transcript(sid)
+    if entries is None:
+        try:
+            entries = [{"type": m.type, "message": m.message} for m in get_session_messages(sid, directory=str(WORKSPACE))]
+        except Exception as e:  # noqa: BLE001
+            log(f"history {sid}: {e!r}")
+            return [{"kind": "notice", "level": "error", "text": "读取这个对话的记录失败了。", "action": None}], {}
+    for e in entries:
+        if e.get("subtype") == "compact_boundary":
+            items.append(compacted_item(e.get("compactMetadata")))
+            continue
+        if e.get("isCompactSummary"):
+            # 压缩时写的总结：收进上面那条分界线里（点开才看），不再当成你发的一大段英文
+            text = message_text((e.get("message") or {}).get("content")).strip()
+            if not items or items[-1].get("kind") != "compacted":
+                items.append(compacted_item(None))
+            items[-1].update(summary=text, html=render_md(text))
+            continue
+        m = SimpleNamespace(type=e.get("type"), message=e.get("message"))
         content = (m.message or {}).get("content")
         if m.type == "user":
             if isinstance(content, str):
@@ -3332,6 +3453,88 @@ async def api_usage(request):
     return ok(usage=await asyncio.to_thread(ledger.usage_report, days, titles))
 
 
+# 上下文明细里各部分的中文名和归类：对话内容 / 系统提示和工具 / 技能和偏好（三种颜色，和用量面板同一套）
+CTX_NAMES = {"System prompt": ("系统提示", "system"), "System tools": ("内置工具说明", "system"),
+             "MCP tools": ("外接工具（MCP）说明", "system"), "Custom agents": ("帮手（子 Agent）说明", "system"),
+             "Memory files": ("我的偏好（CLAUDE.md）", "prefs"), "Skills": ("技能包目录", "prefs"),
+             "Messages": ("对话内容", "conversation")}
+CTX_ATTACH_NAMES = {"prompt_snapshot": "系统提示快照", "queued_command": "干活时排进来的消息", "file": "读过的文件",
+                    "skill_listing": "技能包目录", "deferred_tools_record": "按需加载的工具清单",
+                    "deferred_tools_delta": "按需加载的工具清单（变动）", "agent_listing_delta": "帮手清单（变动）",
+                    "environment": "运行环境说明", "date": "日期", "budget_usd": "花费上限", "todo": "任务清单",
+                    "task_status": "任务清单", "compact_file_reference": "压缩后带回的文件", "instructions": "我的偏好"}
+
+
+def context_summary(cu: dict) -> dict:
+    """把 get_context_usage 的结果（和 Claude Code 的 /context 同一份数据）整理成界面要的样子。只留数字和名字。"""
+    def n(v) -> int:
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+    groups = {"conversation": 0, "system": 0, "prefs": 0}
+    fixed, deferred = [], 0
+    for c in cu.get("categories") or []:
+        name, tok = str(c.get("name") or ""), n(c.get("tokens"))
+        if c.get("isDeferred"):
+            deferred += tok           # 按需加载的工具：说明不在上下文里，用到才调出来
+            continue
+        if name in ("Autocompact buffer", "Free space") or not tok:
+            continue
+        label, group = CTX_NAMES.get(name, (name, "system"))
+        groups[group] += tok
+        if group != "conversation":
+            fixed.append({"name": label, "group": group, "tokens": tok})
+    mb = cu.get("messageBreakdown") or {}
+    parts = [{"name": k, "tokens": n(mb.get(v))} for k, v in (
+        ("工具返回的结果", "toolResultTokens"), ("工具调用", "toolCallTokens"), ("Agent 的回答", "assistantMessageTokens"),
+        ("你的消息", "userMessageTokens"), ("附加信息", "attachmentTokens"))]
+    other = n(mb.get("unattributedTokens")) + n(mb.get("redirectedContextTokens"))
+    if other:
+        parts.append({"name": "其他", "tokens": other})
+    tools = sorted(({"name": str(t.get("name") or ""), "call": n(t.get("callTokens")), "result": n(t.get("resultTokens"))}
+                    for t in mb.get("toolCallsByType") or [] if isinstance(t, dict)),
+                   key=lambda t: t["call"] + t["result"], reverse=True)[:6]
+    attach = sorted(({"name": CTX_ATTACH_NAMES.get(str(a.get("name")), str(a.get("name") or "")), "tokens": n(a.get("tokens"))}
+                     for a in mb.get("attachmentsByType") or [] if isinstance(a, dict)),
+                    key=lambda a: a["tokens"], reverse=True)[:5]
+    mcp: dict[str, dict] = {}
+    for t in cu.get("mcpTools") or []:
+        srv = mcp.setdefault(str(t.get("serverName") or ""), {"name": str(t.get("serverName") or ""), "tools": 0, "loaded": 0, "tokens": 0})
+        srv["tools"] += 1
+        srv["loaded"] += 1 if t.get("isLoaded") else 0
+        srv["tokens"] += n(t.get("tokens"))
+    skills = cu.get("skills") or {}
+    return {"total": n(cu.get("totalTokens")), "max": n(cu.get("maxTokens")), "point": n(cu.get("autoCompactThreshold")),
+            "groups": groups, "fixed": fixed, "deferred": deferred, "parts": [p for p in parts if p["tokens"]],
+            "tools": [t for t in tools if t["call"] + t["result"]], "attachments": [a for a in attach if a["tokens"]],
+            "memory": [{"name": Path(str(m.get("path") or "")).name or "CLAUDE.md", "tokens": n(m.get("tokens"))}
+                       for m in cu.get("memoryFiles") or [] if isinstance(m, dict)],
+            "skills": {"count": n(skills.get("includedSkills")), "tokens": n(skills.get("tokens"))},
+            "mcp": sorted(mcp.values(), key=lambda s: s["name"])}
+
+
+async def api_context(request):
+    """上下文明细（像 Claude Code 的 /context）：Claude 程序自己报的各部分各占多少。不花钱：不给模型发请求。"""
+    r = RUNNER
+    if not r.client:
+        await r.warm()          # 刚打开的历史对话还没连上：先连上（启动不花钱）
+    if not r.client:
+        if r.s.get("sandbox", True) and SANDBOX_TASK is not None and SANDBOX_TASK.done() and not sandbox.STATE.get("ok"):
+            return ok(context=None, reason="安全沙盒没准备好，Agent 没有启动，看不了明细（原因见对话里的提示）。")
+        return ok(context=None, reason="还没连上 Claude 程序（没填 key，或者正在打开对话），过一会儿再看。")
+    try:
+        cu = await asyncio.wait_for(r.client.get_context_usage(), 15)
+    except Exception as e:  # noqa: BLE001
+        log(f"context detail: {e!r}")
+        return ok(context=None, reason="Claude 程序这会儿没回明细，等它做完这一步再看。")
+    d = context_summary(cu if isinstance(cu, dict) else {})
+    r.context_tokens = d["total"] or r.context_tokens
+    r.compact_point = d["point"] or r.compact_point
+    await r.emit_meta()
+    return ok(context=d)
+
+
 def all_session_titles() -> dict:
     """所有文件夹里的对话标题（请求明细要用：帮手、换过文件夹的对话也要认得出来）。“后台对话”是程序自己开的。"""
     out = {}
@@ -3837,6 +4040,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/memory", api_memory)
     app.router.add_get("/api/diff", api_diff)
     app.router.add_get("/api/usage", api_usage)
+    app.router.add_get("/api/context", api_context)
     app.router.add_get("/api/activity", api_activity)
     app.router.add_post("/api/calibrate", api_calibrate)
     app.router.add_post("/api/sessions/{sid}/pin", api_pin)

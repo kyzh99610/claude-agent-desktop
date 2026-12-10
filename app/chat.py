@@ -546,7 +546,8 @@ def banner() -> None:
 
 
 async def start_sandbox():
-    """Windows 安全沙盒（和图形界面同一套，见 sandbox.py）：打标记、开本机 key 转发。没准备好就照原来的方式跑，并说一声。"""
+    """Windows 安全沙盒（和图形界面同一套，见 sandbox.py）：打标记、开本机 key 转发。
+    返回 key 转发；沙盒关着（或这台电脑用不了）返回 None；开着却没准备好返回 False：不启动（以前照原来的方式跑，只提示一句）。"""
     if not (sandbox.supported() and S.get("sandbox", True)):
         return None
     from common import ENV_FILE, HOME_WS, SANDBOX_USER_SECRETS
@@ -555,14 +556,18 @@ async def start_sandbox():
                                  secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", CLAUDE_HOME / "gui-server.json"],
                                  user_secrets=SANDBOX_USER_SECRETS, log=lambda m: None)
     if not st.get("ok"):
-        print(f"{YELLOW}  {st.get('problem')}。这次按原来的方式运行（只靠检查命令文字，挡不住所有读 key 的写法）。{RESET}")
-        return None
+        print(f"{RED}  {st.get('problem') or '安全沙盒没准备好'}。为了安全，这次没有启动 Agent："
+              f"不进沙盒的话，它跑的命令有可能读到你的 API key。{RESET}")
+        print("  可以重启再试；要先用起来，打开图形界面（gui.bat），在 设置 → 更多设置 里把“Windows 安全沙盒”关掉，再运行这里。")
+        return False
     return await keyproxy.KeyProxy(lambda: S["api_key"], log=lambda m: None).start()
 
 
 async def main_async(argv: list[str]) -> None:
     resume, first, one_shot, model = None, None, False, None
     proxy = await start_sandbox()
+    if proxy is False:
+        sys.exit(1)
     try:
         await run_main(argv, resume, first, one_shot, model)
     finally:

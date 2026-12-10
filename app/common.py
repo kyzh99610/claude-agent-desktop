@@ -1249,6 +1249,27 @@ def tool_env() -> dict:
     return env
 
 
+# 压缩时的总结要求（借鉴 OpenAI Agents SDK / Codex 的结构化总结）。手动压缩、闲置压缩把它跟在 /compact 后面；
+# 自动压缩由 compact_hook 交给 Claude 程序
+COMPACT_INSTRUCTIONS = ("用中文按这几部分总结：用户的目标；用户的要求和偏好；已经做出的决定；相关文件路径；"
+                        "已完成 / 还没完成的事。有矛盾时以最新的为准，被推翻的旧结论标“已作废”，"
+                        "没核实过的标“未核实”。")
+
+
+def compact_hook() -> dict:
+    """自动压缩也按 COMPACT_INSTRUCTIONS 写总结。以前只有手动、闲置压缩用了它，对话长到上限时 Claude 程序自己压缩，
+    写的是默认的英文总结（2026-12-10 查到）。官方文档：PreCompact 命令钩子正常退出时，它打印的内容就是这次总结的要求；
+    matcher "auto" 管自动压缩和 Claude 程序自己的闲置压缩，手动的 /compact 本来就带着要求，不重复。
+    直接启动 Python（exec 形式，不经过 shell：沙盒里没有 Git Bash），-I 不读工作文件夹里的任何东西，只把要求原样打印出来。
+    用有控制台的 python.exe：界面是 pythonw 跑的，它没有标准输出。"""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
+        exe = exe.parent / "python.exe"
+    code = "import sys; sys.stdout.buffer.write(sys.argv[1].encode('utf-8'))"
+    return {"PreCompact": [{"matcher": "auto", "hooks": [
+        {"type": "command", "command": str(exe), "args": ["-I", "-c", code, COMPACT_INSTRUCTIONS], "timeout": 30}]}]}
+
+
 SANDBOX_NOTE = ("\n- 你在 Windows 安全沙盒里运行：命令用 PowerShell 跑（没有 Git Bash，ls、cat 这类是 PowerShell 的别名）；"
                 "只能改工作文件夹里的文件，程序文件夹、.env、存密钥的文件读不了也改不了，这是系统挡的，不要想办法绕。"
                 "要装 Python 包就装到工作文件夹里（pip install --target .pylibs 包名，用时把 .pylibs 加进 PYTHONPATH），"
@@ -1331,6 +1352,7 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
     else:
         # key 由 key_helper.py 交给 Claude 程序，不放进环境变量（Agent 运行的命令拿不到）
         settings = {"apiKeyHelper": key_helper_command(), "disableSkillShellExecution": True}
+    settings["hooks"] = compact_hook()
 
     return ClaudeAgentOptions(
         model=s["main_model"],
