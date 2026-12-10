@@ -1513,8 +1513,9 @@
         <div class="set-group">其他</div>
         <div class="set-sec">
           <h3>外接工具（MCP）${helpIcon('mcp')}</h3><p>按需自动加载：平时不占 token，Agent 用到时才调出来。一般都开着就好。</p>
-          <label class="switch"><input id="docs" type="checkbox" ${s.docs_mcp ? 'checked' : ''}>编程文档查询（Context7，免费）：写代码时查最新的库文档。查询内容（库名、问题）会发给 Context7，不发你的文件</label>
-          <label class="switch" style="margin-top:8px"><input id="browser" type="checkbox" ${s.browser ? 'checked' : ''}>网页操作（Playwright + Edge）：让 Agent 打开网页、点按钮、填表。能执行代码、上传本地文件、读 cookie 的工具已禁用</label>
+          <label class="switch"><input id="docs" type="checkbox" ${s.docs_mcp ? 'checked' : ''}>查文档（免费，不用 key）：Context7（各种编程库的最新文档）、微软文档（Windows、PowerShell、Office、.NET）、DeepWiki（GitHub 开源项目问答）。查询内容（库名、问题）会发给这几个服务，不发你的文件</label>
+          <label class="switch" style="margin-top:8px"><input id="browser" type="checkbox" ${s.browser ? 'checked' : ''}>网页操作（Playwright）：让 Agent 打开网页、点按钮、填表、截图。平时用 Edge，看得到窗口；安全沙盒里用没有窗口的 Chromium，要看就让它截图。能执行代码、上传本地文件、读 cookie 的工具已禁用</label>
+          <p class="card-tip" style="margin:10px 0 0">另外 Agent 还能直接用这些（setup.bat 装的，不用开关）：Python 的表格、Word、PPT、PDF、画图库，ruff（查错、排版）、pytest（跑测试）；JavaScript 的 typescript（类型检查）、eslint（查错）、prettier（排版）；命令行的 pandoc（文档格式转换）、rg（快速搜文件内容）。</p>
         </div>
         <div class="set-sec">
           <h3>我的偏好（长期记忆）</h3><p>Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。</p>

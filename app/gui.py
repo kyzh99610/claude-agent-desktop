@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, model_price  # noqa: E402
+from common import DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_price  # noqa: E402
 from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
@@ -380,7 +380,8 @@ def sandbox_status(s: dict) -> str:
     if sandbox.STATE.get("ok") and keyproxy.ACTIVE is not None:
         warn = sandbox.STATE.get("warnings") or []
         return ("已开启：Agent 的命令在低级别沙盒里跑，读不到 .env、界面口令和 ~/.claude、~/.ssh、~/.aws；Claude 程序不拿真 key。"
-                "沙盒里没有浏览器工具（Edge 在沙盒里起不来），要操作网页时临时关掉沙盒"
+                + ("浏览器工具在沙盒里用没有窗口的 Chromium（看不到窗口，可以让它截图）" if headless_browser()
+                   else "沙盒里没有浏览器工具（Edge 在沙盒里起不来）：双击 setup.bat 装上沙盒用的 Chromium 就有了")
                 + (f"。有 {len(warn)} 处没标上：{'；'.join(warn)[:200]}" if warn else ""))
     return sandbox.STATE.get("problem") or "没准备好"
 

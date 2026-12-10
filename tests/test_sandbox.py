@@ -223,6 +223,7 @@ class Options(unittest.TestCase):
         s = dict(gui.Runner().s, api_key=FAKE, sandbox=True)
         fake_proxy = mock.Mock(url="http://127.0.0.1:5555", token="sk-ant-sandbox-standin")
         with mock.patch.object(keyproxy, "ACTIVE", fake_proxy), \
+                mock.patch.object(common, "headless_browser", lambda: None), \
                 mock.patch.dict(sandbox.STATE, {"ok": True, "cli": r"C:\x\agent-bin\claude.exe", "tmp": r"C:\x\agent-tmp"}):
             o = common.build_options(s)
         self.assertEqual(str(o.cli_path), r"C:\x\agent-bin\claude.exe")
@@ -237,7 +238,8 @@ class Options(unittest.TestCase):
         self.assertNotIn("apiKeyHelper", json.loads(o.settings))
         self.assertNotIn(FAKE, json.dumps(o.env) + json.dumps(o.settings))
         self.assertIn("安全沙盒", o.system_prompt["append"])
-        # Edge 在低级别下起不来，放到沙盒外面又等于开口子：沙盒里不提供浏览器工具
+        # Edge 在低级别下起不来，放到沙盒外面又等于开口子：没装沙盒用的无界面 Chromium 时，沙盒里不提供浏览器工具
+        # （装了的情况见 test_tools_1210.BrowserConfig）
         self.assertNotIn("browser", o.mcp_servers)
         self.assertFalse([t for t in o.allowed_tools if t.startswith("mcp__browser__")])
         self.assertTrue(o.env["npm_config_cache"].startswith(r"C:\x\agent-tmp"))

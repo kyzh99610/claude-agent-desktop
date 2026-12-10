@@ -152,7 +152,9 @@ SNAPSHOTS_ON = HAS_GIT and ((not CUSTOM_WS) or next((r.get("snap", False) for r 
                                                      if r.get("path") == str(WORKSPACE)), False))
 OUTPUT = WORKSPACE / "output"           # 交付物放这里（你自己的文件夹里用到时才建）
 TOOLS_VENV = ROOT / ".venv-tools"      # agent 写脚本时用的 Python（装好了处理表格、文档、PDF、画图的库）
-TOOLS_NODE = ROOT / ".tools-node"      # agent 生成 Word / PPT 时用的 Node 库
+TOOLS_NODE = ROOT / ".tools-node"      # agent 生成 Word / PPT 时用的 Node 库，写 JS 用的 typescript / eslint / prettier，浏览器工具
+TOOLS_BROWSER = ROOT / ".tools-browser"   # 浏览器工具在安全沙盒里用的无界面 Chromium
+TOOLS_BIN = ROOT / ".tools-bin"        # 命令行小工具：pandoc、ripgrep（每个一个子文件夹，官方压缩包原样解开）
 
 # 每百万 token 的美元价格（输入, 输出, 缓存读取），只用于估算。实际以 Console 账单为准。
 def cache_write_mult() -> float:
@@ -430,13 +432,15 @@ APPEND_PROMPT = """
   - 改文件用 Edit 做局部修改，不要整份重写。
   - 多步骤的数据处理（批量读表格、统计、格式转换），写一个 Python 脚本一次跑完，只打印摘要，
     不要逐个文件反复调用工具。
-- 需要打开网页、点按钮、填表、给网页截图时，用浏览器工具（mcp__browser__*，用 ToolSearch 加载），它用的是电脑上的 Edge。
+- 需要打开网页、点按钮、填表、给网页截图时，用浏览器工具（mcp__browser__*，用 ToolSearch 加载）。
   - 改了网页或程序界面的布局：用 browser_resize 在常见窗口宽度（1024、1280、1366 左右；要支持手机的再看 390）各看一眼，确认原来的东西（日期、标题、按钮）没被挤掉、遮住或挤出屏幕，再算做完。
   - 截图、图片这类大内容存成文件再看（截图工具带 filename；在网页里执行脚本时只返回尺寸、文件名这类小结果），不要把整段 base64 读回来：又贵，太大还会让这一轮直接中断。
 - 运行环境已经准备好，直接用，不要重复安装：
   - `python` 已装好 pandas、numpy、openpyxl、xlsxwriter、matplotlib、python-docx、python-pptx、pypdf、
     pdfplumber、reportlab、pillow、requests、beautifulsoup4、lxml、markdown、jinja2。缺别的库可以 pip install。
   - Node.js 已装好 docx 和 pptxgenjs（require 即可用）。
+  - 写完代码可以直接用这些检查：`python -m ruff check`（查错）、`python -m pytest`、`tsc --noEmit`（类型检查）、`eslint`、`prettier --check`；
+    还有 `rg`（搜文件内容）、`pandoc`（文档格式转换）。
   - 没有 soffice / LibreOffice 命令。需要把 Office 文件转 PDF、渲染成图片检查效果、或重算 Excel 公式时，
     用 dsoffice（路径用绝对路径）：`dsoffice convert --input 绝对路径.docx --output 绝对路径.pdf`、
     `dsoffice render --input 文件 --output-dir 文件夹 --pages 1`、`dsoffice recalculate --input a.xlsx --output b.xlsx`。
@@ -1150,12 +1154,42 @@ BROWSER_MCP = {
     "browser": {
         "type": "stdio",
         # Windows 上 npx 是 .cmd 脚本，需要通过 cmd /c 启动；用电脑自带的 Edge，不用另装浏览器
+        # （setup.bat 装过 .tools-node 时不走这里，用装好的那份，见 browser_mcp）
         "command": "cmd",
         "args": ["/c", "npx", "-y", "@playwright/mcp@0.0.83", "--browser", "msedge"],
         # 固定从官方 npm 下载：工作文件夹（可能是你自己的项目）里要是有 .npmrc，也改不了下载来源
         "env": {"npm_config_registry": "https://registry.npmjs.org/"},
     }
 }
+
+
+def headless_browser() -> Path | None:
+    """setup.bat 装的无界面 Chromium（沙盒里用）；没装返回 None。"""
+    return next(TOOLS_BROWSER.glob("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"), None)
+
+
+def browser_mcp(sandbox_tmp: str | None = None) -> dict:
+    """浏览器工具怎么启动。返回 {} 表示这次不提供。
+    - 平时：用 .tools-node 里装好的 Playwright MCP（版本跟着锁文件，启动不用再下载）带电脑自带的 Edge，能看到窗口；
+      没装过就照旧用 npx 现下。
+    - 安全沙盒里：Edge 在低完整性级别下起不来（2026-12-02 实测）。改用 Playwright 自己那份无界面 Chromium，
+      关掉它自带的沙盒（--no-sandbox）：整个进程本来就在低级别下，网页里的代码就算跑出浏览器，能做的也不比 Agent 自己多
+      （2026-12-10 实测低级别下能打开网页、截图）。没装这两样就不提供（以前沙盒里一律不提供）。
+      sandbox_tmp 是沙盒里能写的临时文件夹：Playwright 要在 LOCALAPPDATA 下记一个小状态文件，
+      真正的 AppData 沙盒写不了（实测报 EPERM），只给浏览器工具把 LOCALAPPDATA 指到这里。"""
+    cli = TOOLS_NODE / "node_modules" / "@playwright" / "mcp" / "cli.js"
+    node = shutil.which("node")
+    have_cli = cli.exists() and bool(node)
+    if sandbox_tmp:
+        exe = headless_browser()
+        if not (have_cli and exe):
+            return {}
+        return {"browser": {"type": "stdio", "command": node, "args": [
+            str(cli), "--browser", "chromium", "--headless", "--isolated", "--no-sandbox", "--executable-path", str(exe)],
+            "env": {"LOCALAPPDATA": str(Path(sandbox_tmp) / "localappdata")}}}
+    if have_cli:
+        return {"browser": {"type": "stdio", "command": node, "args": [str(cli), "--browser", "msedge"]}}
+    return dict(BROWSER_MCP)
 
 # 浏览器工具分三类（Playwright MCP 0.0.83 一共约 90 个工具）：
 # 1. 一律不提供：能直接执行代码（官方自己说“等同远程执行代码”，还绕过它的文件限制）、上传本地文件、
@@ -1177,9 +1211,15 @@ BROWSER_READONLY = [f"mcp__browser__{t}" for t in (
     "browser_verify_element_visible", "browser_verify_list_visible", "browser_verify_text_visible",
     "browser_verify_value")]
 
-# 查最新的编程库文档（免费，不需要 key）。写代码时比上网乱搜更准、更省 token。
-# 隐私：查询（库名、要查的问题）会发给第三方服务 Context7（Upstash），不发你的文件；不想用可以在设置里关掉。
-DOCS_MCP = {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}}
+# 查文档（都免费、不需要 key）。写代码时比上网乱搜更准、更省 token。
+# - Context7：各种编程库的最新文档
+# - 微软文档（Microsoft Learn 官方）：Windows、PowerShell、Office、Excel 公式、.NET、Azure（沙盒里命令都用 PowerShell 跑，常用得上）
+# - DeepWiki：GitHub 上开源项目的说明和问答（要借用、看懂别人的项目时）
+# 2026-12-10 实测三个都不用 key 就能列出工具、查到内容。
+# 隐私：查询（库名、要查的问题）会发给这几个第三方服务，不发你的文件；不想用可以在设置里一起关掉。
+DOCS_MCP = {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"},
+            "mslearn": {"type": "http", "url": "https://learn.microsoft.com/api/mcp"},
+            "deepwiki": {"type": "http", "url": "https://mcp.deepwiki.com/mcp"}}
 
 
 def key_helper_command() -> str:
@@ -1199,16 +1239,23 @@ def tool_env() -> dict:
     modules = TOOLS_NODE / "node_modules"
     if modules.exists():
         env["NODE_PATH"] = str(modules)
-        bin_dir = modules / ".bin"          # dsoffice 等命令
+        bin_dir = modules / ".bin"          # dsoffice、tsc、eslint、prettier 等命令
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", os.environ.get("PATH", ""))
+    # pandoc、rg：官方压缩包解开后 exe 在子文件夹里，把放 exe 的那层加进 PATH
+    exe_dirs = sorted({str(p.parent) for p in TOOLS_BIN.glob("*/**/*.exe")}) if TOOLS_BIN.exists() else []
+    if exe_dirs:
+        env["PATH"] = os.pathsep.join(exe_dirs) + os.pathsep + env.get("PATH", os.environ.get("PATH", ""))
     return env
 
 
 SANDBOX_NOTE = ("\n- 你在 Windows 安全沙盒里运行：命令用 PowerShell 跑（没有 Git Bash，ls、cat 这类是 PowerShell 的别名）；"
                 "只能改工作文件夹里的文件，程序文件夹、.env、存密钥的文件读不了也改不了，这是系统挡的，不要想办法绕。"
                 "要装 Python 包就装到工作文件夹里（pip install --target .pylibs 包名，用时把 .pylibs 加进 PYTHONPATH），"
-                "装到别处会被系统拒绝。沙盒里没有浏览器工具（mcp__browser__*）：读网页用 WebFetch；"
-                "确实要点按钮、填表、给网页截图时，告诉用户可以在 设置 → 更多设置 里临时关掉安全沙盒。")
+                "装到别处会被系统拒绝。")
+SANDBOX_BROWSER_NOTE = ("浏览器工具（mcp__browser__*）在沙盒里是没有窗口的 Chromium："
+                        "能打开网页、点按钮、填表、截图，用户看不到浏览器窗口，要给用户看就截图。只是读网页内容的话用 WebFetch 更省。")
+SANDBOX_NO_BROWSER = ("这次沙盒里没有浏览器工具（mcp__browser__*）：读网页用 WebFetch；"
+                      "确实要点按钮、给网页截图时，告诉用户可以在 设置 → 更多设置 里打开网页操作，或双击 setup.bat 装上沙盒用的 Chromium。")
 
 
 # 你电脑上别的存密钥的地方：安全沙盒里的程序也不准读（用户 2026-12-02 同意）。~/.claude 里有 Claude Code 的登录信息
@@ -1218,6 +1265,12 @@ SANDBOX_USER_SECRETS = [Path.home() / ".ssh", Path.home() / ".aws", USER_CLAUDE,
 def sandbox_cli() -> str:
     import sandbox
     return sandbox.STATE["cli"]
+
+
+def sandbox_tmp() -> str:
+    """沙盒里能写的临时文件夹（agent-tmp）。"""
+    import sandbox
+    return sandbox.STATE["tmp"]
 
 
 def sandbox_active(s: dict):
@@ -1254,18 +1307,15 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
     # 全部放行时 SDK 会提醒“can_use_tool 不会被调用”：这是预期的（提问、方案审批仍会走到它），不用提醒
     warnings.filterwarnings("ignore", message="can_use_tool will not be invoked")
     permission_mode = permission_mode_for(s)
-    mcp = {**(BROWSER_MCP if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}
-    allowed = (list(AUTO_ALLOWED) + (["mcp__context7"] if "context7" in mcp else [])
-               + (BROWSER_READONLY if "browser" in mcp else []))
     # Windows 安全沙盒（sandbox.py、keyproxy.py）：Claude 程序用打了“低级别”标记的那份副本启动，它和它跑的所有命令都在低级别下，
     # 读不到 .env、界面口令，也读不了助手后台的内存；它也不拿真 key，只拿一个替身口令，请求经本机转发换上真 key。
     # Git Bash 在低级别下起不来，命令改用 PowerShell
     proxy = sandbox_active(s)
-    if proxy and "browser" in mcp:
-        # 浏览器工具在沙盒里用不了：Edge 在低级别下起不来（2026-12-02 实测：启动超时、“Access is denied”）；
-        # 让它在沙盒外面跑又等于开了个口子（Agent 能直接调它的“上传本地文件”“执行代码”），所以沙盒里干脆不提供
-        mcp.pop("browser")
-        allowed = [t for t in allowed if t not in BROWSER_READONLY]
+    # 浏览器工具：沙盒里用无界面 Chromium，跟着 Claude 程序一起在低级别下跑（不放到沙盒外面：那等于开了个口子，
+    # Agent 能直接调它的“上传本地文件”“执行代码”）；没装那份 Chromium 时沙盒里就不提供
+    mcp = {**(browser_mcp(sandbox_tmp() if proxy else None) if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}
+    allowed = (list(AUTO_ALLOWED) + [f"mcp__{k}" for k in DOCS_MCP if k in mcp]
+               + (BROWSER_READONLY if "browser" in mcp else []))
     shell = "PowerShell" if proxy else SHELL_TOOL
     tools = [shell if t == SHELL_TOOL else t for t in MAIN_TOOLS]
     env = tool_env()
@@ -1304,7 +1354,8 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         extra_args={"allow-dangerously-skip-permissions": None},
         can_use_tool=can_use_tool,
         agents=build_agents(s, shell),
-        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT + (SANDBOX_NOTE if proxy else "")},
+        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT + (
+            SANDBOX_NOTE + (SANDBOX_BROWSER_NOTE if "browser" in mcp else SANDBOX_NO_BROWSER) if proxy else "")},
         # 只读取本项目自己的设置（workspace/CLAUDE.md 和 workspace/.claude/），
         # 不加载你电脑上 Claude Code 的个人设置、插件和连接器。
         setting_sources=["project"],

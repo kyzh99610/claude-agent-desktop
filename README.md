@@ -28,6 +28,9 @@
    - 程序本身的 Python 环境
    - Agent 写脚本时用的库：Excel、Word、PPT、PDF、画图、网页解析
    - Word / PPT 生成工具和 `dsoffice`，用来把 Office 文件转成 PDF 或图片、重算 Excel 公式，不需要安装 LibreOffice
+   - 写代码用的检查工具：Python 的 ruff（查错、排版）、pytest（跑测试）；JavaScript 的 typescript（类型检查）、eslint（查错）、prettier（排版）
+   - 命令行小工具：pandoc（文档格式转换，Word 技能读 .docx 要用）、ripgrep（`rg`，快速搜文件内容）。下载后对照官方发布的校验码，对不上就不装
+   - 浏览器工具（Playwright）和它在安全沙盒里用的无界面 Chromium（约 290MB）
    - Anthropic 官方技能包：Word、Excel、PPT、PDF、网页设计、写文档、海报设计、统一配色、自己做新技能
    - markitdown：把 Word / PPT / Excel / PDF 转成纯文本，Agent 读文档更省 token
 3. 创建 API key：打开 <https://platform.claude.com/settings/keys>。
@@ -165,7 +168,7 @@ Opus / Sonnet / Fable 用满 100 万也不加价（官方价格页）；Haiku �
 | 提示缓存保留 1 小时（默认 5 分钟） | 看一看、想一想再回复，缓存还在；一小时内开新对话也能复用 |
 | 但排队的目标里，后面还排着下一个的，缓存只保留 5 分钟 | 它做完马上换新对话做下一个，这个对话的缓存用不上了，写缓存按 1.25 倍而不是 2 倍收（实测：自动跑的审查每轮省 $0.4～0.6）。最后一个目标、你自己发的话照样 1 小时。目标做完不再弹“上下文很长、建议开新对话”的提示（下一个目标本来就在新对话里） |
 | 但帮手和压缩总结这类一次性请求的缓存只保留 5 分钟 | 它们不会隔几分钟再接着用，写缓存按 1.25 倍而不是 2 倍收（实测） |
-| 外接工具（浏览器、编程文档）按需加载 | 平时不占 token，用到时才调出来 |
+| 外接工具（浏览器、查文档）按需加载 | 平时不占 token，用到时才调出来 |
 | 读文档先用 markitdown 转成纯文本 | 比直接读 Word / PDF 省很多 token |
 | 命令输出最多读回 15000 字符 | 大段日志不会塞满上下文 |
 | 帮手不能再派帮手，同时最多 5 个；禁止复制整段对话的 fork | 防止一个问题膨胀成很贵的 agent 树 |
@@ -202,7 +205,7 @@ Opus / Sonnet / Fable 用满 100 万也不加价（官方价格页）；Haiku �
   - `.env`、界面口令文件打了“低级别程序不准读”的标记，助手后台的内存它也打不开。**不管换什么写法、自己写什么程序，Windows 都直接拒绝**（实测拼字符串读、用完整路径读、复制、读内存、读口令全部被拒）。以前只靠检查命令文字，总有新写法能绕过。
   - Claude 程序也不拿真 key：真 key 只在助手后台，Claude 程序拿一个替身口令，请求经本机转发换上真 key；转发只认助手启动的那个 Claude 程序，Agent 拿替身口令自己去用会被拒。
   - 它只能改工作文件夹（和 Claude 程序自己的对话记录文件夹）里的东西，程序文件夹、工具环境改不了；装 Python 包要装到工作文件夹里。
-  - 代价：命令改用 PowerShell（Git Bash 在低级别下起不来）；沙盒里没有浏览器工具（Edge 在低级别下起不来），读网页照常能用，要点按钮、截图时到 设置 → 更多设置 里临时关掉沙盒。换到你自己的文件夹时，会给它加一个“沙盒可写”的权限标记（只影响低级别的程序）。
+  - 代价：命令改用 PowerShell（Git Bash 在低级别下起不来）；浏览器工具在沙盒里用 Playwright 自带的无界面 Chromium（Edge 在低级别下起不来），能打开网页、点按钮、截图，只是看不到窗口（2026-12-10 起；以前沙盒里没有浏览器）。换到你自己的文件夹时，会给它加一个“沙盒可写”的权限标记（只影响低级别的程序）。
   - 你电脑上别的存密钥的地方也加了同样的标记：`~/.claude`（Claude Code 的登录信息和文件备份）、`~/.claude.json`、`~/.ssh`、`~/.aws`（不存在的跳过，以后出现了下次启动时标上）。你自己用的程序不受影响，只有沙盒里的读不到。
 - **只用 API key 计费**：程序使用独立的配置目录 `.claude-home`，看不到 Claude 桌面版 / Claude Code 的登录，不会动用订阅额度。
 - **命令审批两档**（对应 Claude Code 的 auto 和 bypass permissions）：智能判断（默认：安全的直接做，有风险的才问你）/ 全部放行（不再问你），输入框下面随时切换，马上生效。两档都保留底线：危险命令、读密钥、改程序自己的文件，能认出来的写法一律拦下（见下面的“命令规则”和“API key 保护”：检查看的是命令文字，挡不住 Agent 自己写程序去绕），它向你提问和提交方案时照样等你。
@@ -313,6 +316,7 @@ tests/                  自检用的测试
 .env                    你的设置和 API key（不要发给别人，不会提交到 git）
 app/                    程序代码：gui.py 后台、gui/ 界面、common.py 配置、ledger.py 记账、snapshots.py 存档
 app/install_extras.py   安装附加工具（setup.bat 会调用）
+.venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   附加工具：Agent 用的 Python 库、Node 库、沙盒里的浏览器、命令行小工具（setup.bat 装，不提交到 git）
 workspace/              Agent 干活的地方（运行后生成，不提交到 git）
   output/               Agent 交付的文件
   uploads/              你在界面里上传的文件
@@ -337,7 +341,9 @@ logs/usage.csv          每次调用的用量记录（可以用 Excel 打开看�
 - [aiohttp](https://github.com/aio-libs/aiohttp)（Apache-2.0）、[markdown-it-py](https://github.com/executablebooks/markdown-it-py)（MIT）、[python-dotenv](https://github.com/theskumar/python-dotenv)（BSD-3）、[Pygments](https://pygments.org)（BSD-2）、[Pillow](https://python-pillow.org)（MIT-CMU）
 - [anthropics/skills](https://github.com/anthropics/skills) 中的 9 个技能：docx、xlsx、pptx、pdf、frontend-design、skill-creator、doc-coauthoring、canvas-design、theme-factory（各自的许可证见技能文件夹；安装在 workspace 里，不随本仓库分发）
 - [@deepseek-ai/libreoffice-kit](https://www.npmjs.com/package/@deepseek-ai/libreoffice-kit)（MPL-2.0）、[docx](https://www.npmjs.com/package/docx)（MIT）、[pptxgenjs](https://www.npmjs.com/package/pptxgenjs)（MIT）
-- MCP：[Context7](https://github.com/upstash/context7)（远程服务，免费；你的查询，比如库名和问题，会发给 Context7，不发你的文件，可在设置里关掉）、[Playwright MCP](https://github.com/microsoft/playwright-mcp)（Apache-2.0，可选；能执行代码、上传本地文件、读写 cookie 的工具已禁用）
+- 写代码用：[ruff](https://github.com/astral-sh/ruff)（MIT）、[pytest](https://pytest.org)（MIT）、[PyYAML](https://pyyaml.org)（MIT）、[TypeScript](https://www.typescriptlang.org)（Apache-2.0）、[ESLint](https://eslint.org)（MIT）、[Prettier](https://prettier.io)（MIT）
+- 命令行：[pandoc](https://pandoc.org)（GPL-2.0 及以后版本；单独的程序，Agent 用命令调用）、[ripgrep](https://github.com/BurntSushi/ripgrep)（MIT / Unlicense）；Playwright 自带的 [Chromium](https://www.chromium.org)（BSD 等，见它文件夹里的说明）
+- MCP：[Context7](https://github.com/upstash/context7)、[微软文档 Microsoft Learn](https://learn.microsoft.com/training/support/mcp)、[DeepWiki](https://deepwiki.com)（都是远程服务，免费、不用 key；你的查询，比如库名和问题，会发给这几个服务，不发你的文件，可在设置里一起关掉）、[Playwright MCP](https://github.com/microsoft/playwright-mcp)（Apache-2.0，可选；能执行代码、上传本地文件、读写 cookie 的工具已禁用）
 
 ## 许可证
 

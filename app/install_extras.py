@@ -1,15 +1,21 @@
 """安装附加工具（setup.bat 会自动运行；也可以单独运行，可重复运行）。
 
-1. .venv-tools   agent 写脚本时用的 Python 库：表格、Word、PPT、PDF、画图、网页解析
-2. .tools-node   生成 Word / PPT 的 Node 库，以及 dsoffice（DeepSeek 开源的 libreoffice-kit：
-                 Office 文件转 PDF / 图片、重算 Excel 公式，不用安装 LibreOffice）
-3. workspace/.claude/skills   Anthropic 官方技能包（Word、Excel、PPT、PDF、网页设计等；许可证见各技能文件夹）
+1. .venv-tools   agent 写脚本时用的 Python 库：表格、Word、PPT、PDF、画图、网页解析；
+                 写代码用的 ruff（查错 + 排版）、pytest（跑测试）、pyyaml
+2. .tools-node   生成 Word / PPT 的 Node 库，dsoffice（DeepSeek 开源的 libreoffice-kit：
+                 Office 文件转 PDF / 图片、重算 Excel 公式，不用安装 LibreOffice）；
+                 写 JavaScript 用的 typescript（类型检查）、eslint（查错）、prettier（排版）；浏览器工具 Playwright MCP
+3. .tools-browser   浏览器工具在安全沙盒里用的无界面 Chromium（Playwright 官方那份；Edge 在沙盒里起不来）
+4. .tools-bin    命令行小工具：pandoc（Word 技能读 .docx 用它）、ripgrep（rg，快速搜文件内容；沙盒里没有 grep）
+5. workspace/.claude/skills   Anthropic 官方技能包（Word、Excel、PPT、PDF、网页设计等；许可证见各技能文件夹）
 
-缺 Node.js 时会跳过第 2 步，其余照常安装。
+缺 Node.js 时会跳过第 2、3 步，其余照常安装。
 
 版本都固定在测试过的那一版，重装不会悄悄换成新版：
 - Python 库：固定到测试过的版本，只接受修 bug 的小版本更新（~=）
 - Node 库：按随项目一起的锁文件 app/tools-node-lock.json 精确安装（npm ci），连间接依赖也一模一样
+- 浏览器：用锁文件里那一版 Playwright 自己的安装命令，装它对应的那一版 Chromium
+- 命令行小工具：固定版本，下载后对照官方发布页上的 SHA-256，对不上就不装
 - 技能包：固定到 anthropics/skills 的某一次提交（SKILLS_COMMIT），不跟着最新版变
 想升级时，改这里的版本号 / 提交号，测一遍再用。
 """
@@ -17,7 +23,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -31,16 +39,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_VENV = ROOT / ".venv-tools"
 TOOLS_NODE = ROOT / ".tools-node"
+TOOLS_BROWSER = ROOT / ".tools-browser"
+TOOLS_BIN = ROOT / ".tools-bin"
 SKILLS_DIR = ROOT / "workspace" / ".claude" / "skills"
 
-PY_PACKAGES = [   # 2026-11-14 测试过的版本
+PY_PACKAGES = [   # 2026-11-14 测试过的版本（ruff、pytest、pyyaml 是 2026-12-10 加的）
     "pandas~=3.1.1", "numpy~=2.5.4", "openpyxl~=3.1.5", "xlsxwriter~=3.3.1", "matplotlib~=3.11.2",
     "python-docx~=1.2.0", "python-pptx~=1.0.2", "pypdf~=7.1.0", "pdfplumber~=0.11.10", "reportlab~=5.1.0",
     "pillow~=13.0.0", "requests~=2.34.2", "beautifulsoup4~=4.15.0", "lxml~=6.1.3", "markdown~=3.11.3",
     "jinja2~=3.1.6", "tabulate~=0.10.0", "charset-normalizer~=3.5.2", "markitdown[docx,pptx,xlsx,pdf]~=0.1.9",
+    "ruff~=0.17.7", "pytest~=9.2.0", "pyyaml~=6.0.4",
 ]
+NODE_DEPS = {
+    "@deepseek-ai/libreoffice-kit": "^0.1.3", "docx": "^9.15.4", "pptxgenjs": "^4.0.1",
+    # 2026-12-10 加：浏览器工具（固定 0.0.83：common.BROWSER_BLOCKED 按这一版的工具列表写的，新版可能多出没管住的工具）
+    "@playwright/mcp": "0.0.83",
+    # 写 JavaScript / TypeScript 用：类型检查、查错、排版
+    "typescript": "^7.0.2", "eslint": "^10.16.0", "@eslint/js": "^10.0.1", "globals": "^17.15.0", "prettier": "^3.10.2",
+}
 NODE_OVERRIDES = {"fflate": "^0.8.3", "image-size": "^2.0.3"}
-NODE_LOCK = ROOT / "app" / "tools-node-lock.json"     # 测试过的完整依赖树（43 个包；锁文件里另有一条是根项目自己）
+# 命令行小工具：官方发布页上的固定版本和 SHA-256（GitHub 发布页给的 digest）
+CLI_TOOLS = [
+    ("pandoc", "https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip",
+     "0144b96e8c7b023fd382ec5ef5bdc475e873f1019d6fa72502492df2c9a94a3b", "pandoc.exe"),
+    ("ripgrep", "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip",
+     "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931", "rg.exe"),
+]
+NODE_LOCK = ROOT / "app" / "tools-node-lock.json"     # 测试过的完整依赖树（147 个包；锁文件里另有一条是根项目自己）
 # anthropics/skills 2026-11-14 的提交 “Update docx, pptx, xlsx, and pdf skills (#2217)”，和现在装着的一模一样
 SKILLS_COMMIT = "1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064"
 SKILLS_ZIP = f"https://github.com/anthropics/skills/archive/{SKILLS_COMMIT}.zip"
@@ -53,7 +78,7 @@ def say(msg: str) -> None:
 
 
 def install_python() -> bool:
-    say("[1/4] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…")
+    say("[1/6] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…")
     py = TOOLS_VENV / "Scripts" / "python.exe"
     # 环境还在、但跑不起来（升级 Python 后卸了旧版本，会报 No Python at …）：删掉重建。以前只看文件在不在，
     # 重跑 setup 永远修不好，Agent 运行的每个 python 命令也都指到这个坏环境
@@ -71,7 +96,7 @@ def install_python() -> bool:
 
 
 def install_node() -> bool:
-    say("[2/4] 安装 Word/PPT 生成库和 dsoffice（约 190MB）…")
+    say("[2/6] 安装 Word/PPT 生成库、dsoffice、写代码用的工具和浏览器工具（约 260MB）…")
     npm = shutil.which("npm")
     if not npm:
         say("      没找到 Node.js，跳过。需要的话去 https://nodejs.org 安装 LTS 版，再运行一次 setup.bat。")
@@ -79,7 +104,7 @@ def install_node() -> bool:
     TOOLS_NODE.mkdir(exist_ok=True)
     # overrides：把两个有已知问题的底层库升到已修复的版本（fflate 解压畸形压缩包会卡死、image-size 解析冷门图片会卡死）
     (TOOLS_NODE / "package.json").write_text(json.dumps({
-        "dependencies": {"@deepseek-ai/libreoffice-kit": "^0.1.3", "docx": "^9.15.4", "pptxgenjs": "^4.0.1"},
+        "dependencies": NODE_DEPS,
         "overrides": NODE_OVERRIDES,
     }, indent=2), encoding="utf-8")
     flags = ["--silent", "--no-audit", "--no-fund", "--ignore-scripts", "--prefix", str(TOOLS_NODE)]
@@ -95,12 +120,66 @@ def install_node() -> bool:
     if r.returncode:
         say("      失败了（不影响其他功能）。检查网络后可以重新运行 setup.bat。")
         return False
+    # npm 给每个命令放了 .ps1 和 .cmd 两个启动文件。PowerShell 优先用 .ps1，而 Windows 默认不许运行 .ps1 脚本
+    # （2026-12-10 实测：沙盒里 Agent 打 tsc、eslint、prettier 全报“running scripts is disabled”）。删掉 .ps1，PowerShell 就用 .cmd
+    for ps1 in (TOOLS_NODE / "node_modules" / ".bin").glob("*.ps1"):
+        ps1.unlink(missing_ok=True)
     say("      完成。")
     return True
 
 
+def install_browser() -> bool:
+    """浏览器工具在安全沙盒里用的无界面 Chromium。用锁文件里那一版 Playwright 自己的安装命令装，版本和 MCP 对得上。
+    2026-12-10 实测：电脑自带的 Edge 在低完整性级别下起不来；这份 Chromium 加 --no-sandbox 可以（整个进程本来就在沙盒里）。"""
+    say("[3/6] 下载浏览器工具在安全沙盒里用的 Chromium（装好约 290MB）…")
+    node = shutil.which("node")
+    cli = TOOLS_NODE / "node_modules" / "playwright-core" / "cli.js"
+    if not node or not cli.exists():
+        say("      上一步的 Node 库没装上，跳过（沙盒里就没有浏览器工具，其他功能不受影响）。")
+        return True
+    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(TOOLS_BROWSER))
+    r = subprocess.run([node, str(cli), "install", "chromium-headless-shell"], env=env)
+    if r.returncode or not browser_exe():
+        say("      失败了（不影响其他功能）。检查网络后可以重新运行 setup.bat。")
+        return False
+    say("      完成。")
+    return True
+
+
+def browser_exe() -> Path | None:
+    return next(TOOLS_BROWSER.glob("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"), None)
+
+
+def install_cli_tools() -> bool:
+    say("[4/6] 下载命令行小工具 pandoc、ripgrep（下载约 45MB，装好约 240MB）…")
+    ok = True
+    for name, url, sha, exe in CLI_TOOLS:
+        dest = TOOLS_BIN / name
+        mark = dest / ".sha256"           # 记下装的是哪一份：以后这里换了版本号，重跑 setup.bat 会换成新的
+        if mark.exists() and mark.read_text(encoding="utf-8").strip() == sha and next(dest.rglob(exe), None):
+            say(f"      {name} 已经装好")
+            continue
+        try:
+            with urllib.request.urlopen(url, timeout=300) as resp:
+                data = resp.read()
+        except Exception as e:  # noqa: BLE001
+            say(f"      {name} 下载失败（{e}），不影响其他功能。之后可以重新运行 setup.bat。")
+            ok = False
+            continue
+        if hashlib.sha256(data).hexdigest() != sha:
+            say(f"      {name} 下载的文件和官方发布的对不上（可能被网络中途改过），不装。")
+            ok = False
+            continue
+        shutil.rmtree(dest, ignore_errors=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            zf.extractall(dest)          # 整个文件夹放进去：许可证文件也留着
+        mark.write_text(sha, encoding="utf-8")
+        say(f"      + {name}")
+    return ok
+
+
 def install_skills() -> bool:
-    say("[3/4] 下载 Anthropic 官方技能包…")
+    say("[5/6] 下载 Anthropic 官方技能包…")
     try:
         with urllib.request.urlopen(SKILLS_ZIP, timeout=120) as resp:
             data = resp.read()
@@ -125,7 +204,7 @@ def install_skills() -> bool:
 
 def create_shortcut() -> bool:
     """在桌面放一个“Claude 助手”快捷方式（不弹黑色命令行窗口）。"""
-    say("[4/4] 创建桌面快捷方式…")
+    say("[6/6] 创建桌面快捷方式…")
     pythonw = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     icon = ROOT / "app" / "gui" / "icon.ico"
     if not pythonw.exists():
@@ -164,6 +243,8 @@ def create_shortcut() -> bool:
 def main() -> int:
     ok = install_python()
     ok = install_node() and ok
+    ok = install_browser() and ok
+    ok = install_cli_tools() and ok
     ok = install_skills() and ok
     ok = create_shortcut() and ok
     say("附加工具安装完成。" if ok else "部分附加工具没装上，按上面的提示处理；基本功能不受影响。")

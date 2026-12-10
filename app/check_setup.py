@@ -162,10 +162,10 @@ def check_extras() -> int:
             missing += 1
     tools_py = root / ".venv-tools" / "Scripts" / "python.exe"
     if tools_py.exists():
-        r = subprocess.run([str(tools_py), "-c", "import pandas, openpyxl, docx, pptx, pypdf, matplotlib; print(pandas.__version__)"],
+        r = subprocess.run([str(tools_py), "-c", "import pandas, openpyxl, docx, pptx, pypdf, matplotlib, ruff, pytest, yaml; print(pandas.__version__)"],
                            capture_output=True, text=True, timeout=120)
         if r.returncode == 0:
-            print(f"{OK} Agent 用的 Python 库（表格、Word、PPT、PDF、画图）")
+            print(f"{OK} Agent 用的 Python 库（表格、Word、PPT、PDF、画图，ruff、pytest）")
         else:
             print(f"{WARN} Agent 用的 Python 库不完整")
             missing += 1
@@ -175,6 +175,18 @@ def check_extras() -> int:
     dsoffice = root / ".tools-node" / "node_modules" / ".bin" / "dsoffice.cmd"
     print(f"{OK} dsoffice（Office 转 PDF / 图片）" if dsoffice.exists() else f"{WARN} 没有 dsoffice（需要 Node.js）")
     missing += 0 if dsoffice.exists() else 1
+    node_bin = root / ".tools-node" / "node_modules" / ".bin"
+    js = [n for n in ("tsc", "eslint", "prettier") if not (node_bin / f"{n}.cmd").exists()]
+    print(f"{WARN} 没有 {'、'.join(js)}（写 JavaScript 用，需要 Node.js）" if js else f"{OK} 写 JavaScript 用的 tsc、eslint、prettier")
+    missing += 1 if js else 0
+    pw = root / ".tools-node" / "node_modules" / "@playwright" / "mcp" / "cli.js"
+    chs = next((root / ".tools-browser").glob("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"), None)
+    print(f"{OK} 浏览器工具（沙盒里也能用）" if pw.exists() and chs else f"{WARN} 浏览器工具没装全（安全沙盒里就没有浏览器）")
+    missing += 0 if pw.exists() and chs else 1
+    cli = [n for n, exe in (("pandoc", "pandoc.exe"), ("ripgrep", "rg.exe"))
+           if not next((root / ".tools-bin" / n).rglob(exe), None)]
+    print(f"{WARN} 没有 {'、'.join(cli)}（命令行小工具）" if cli else f"{OK} 命令行小工具 pandoc、rg")
+    missing += 1 if cli else 0
     skills = root / "workspace" / ".claude" / "skills"
     n = len([p for p in skills.glob("*/SKILL.md")]) if skills.exists() else 0
     print(f"{OK if n else WARN} 技能包 {n} 个" + ("" if n else "（Word / Excel / PPT / PDF 技能）"))
