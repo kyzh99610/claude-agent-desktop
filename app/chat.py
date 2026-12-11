@@ -81,6 +81,13 @@ HANDOFF_PROMPT = f"""请把当前任务的进度写进 {HANDOFF_FILE}（覆盖�
 HANDOFF_RESUME = f"接着之前的任务继续。先读 {HANDOFF_FILE}，用三句话总结目前进度和你建议的下一步，等我确认再动手。"
 
 
+USAGE = """用法：
+  chat.bat                 开始对话（输入 /help 看命令）
+  chat.bat 要做的事        做完这一件事就退出
+  resume.bat               接着上一次的对话
+  chat.bat --resume 要做的事  在上一次的对话里做完这件事就退出"""
+
+
 class SessionState:
     def __init__(self) -> None:
         self.session_id: str | None = None
@@ -228,10 +235,22 @@ def describe_tool(b: ToolUseBlock) -> str | None:
     return n
 
 
+def remember_session() -> None:
+    """把当前对话记进 last_session.txt（resume.bat、/resume 接着它）。"""
+    if STATE.session_id:
+        try:
+            LAST_SESSION.write_text(STATE.session_id, encoding="utf-8")
+        except OSError:      # 写不进去也要接着记账（以前抛错，这一轮的花费没记上）
+            pass
+
+
 def show(msg) -> None:
     if isinstance(msg, SystemMessage):
         if msg.subtype == "init":
             STATE.session_id = (msg.data or {}).get("session_id") or STATE.session_id
+            # 一开始就记下这个对话（2026-12-11 定时审查发现）：以前要等第一轮做完才写，新对话第一轮中途按 Ctrl+C
+            # 或 Claude 程序崩溃时，resume.bat 接到的是上一个对话
+            remember_session()
         return
     if isinstance(msg, AssistantMessage):
         nested = msg.parent_tool_use_id is not None   # 帮手（子 agent）发出的消息
@@ -274,11 +293,7 @@ def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
     delta = total - STATE.cost_seen if total >= STATE.cost_seen else total
     STATE.cost_seen = total
     STATE.session_id = msg.session_id or STATE.session_id
-    if STATE.session_id:
-        try:
-            LAST_SESSION.write_text(STATE.session_id, encoding="utf-8")
-        except OSError:      # 写不进去也要接着记账（以前抛错，这一轮的花费没记上）
-            pass
+    remember_session()
 
     deltas = ledger.model_deltas(STATE.model_prev, msg.model_usage)
     turn_usage = ledger.sum_deltas(deltas)
@@ -347,9 +362,11 @@ async def run_turn(client: ClaudeSDKClient, text: str) -> bool:
         print(f"{RED}这个对话已经花到上限 ${S['budget']:g}，这句话没有发出去。输入 /handoff 交接给新对话接着做，"
               f"或者 /new 开新对话；也可以在图形界面的 设置 → 花费上限 里调高单个对话上限。{RESET}")
         return False
+    # 调高也要重连（2026-12-11 定时审查发现）：以前只在“真剩的比交出去的少”时重连，在图形界面调高或取消上限后，
+    # 开着的命令行窗口还按旧额度发，Claude 程序又在旧额度处停下，提示却按新上限说“到了上限”
     if STATE.given is not None and (STATE.day != dt.date.today().isoformat()
-                                    or budget_left() < STATE.given - (STATE.cost_seen - STATE.seen0) - 0.02):
-        raise Reconnect(text)          # Claude 程序手里的额度比真剩的多（或过了午夜）：重新连接拿新的
+                                    or abs(budget_left() - (STATE.given - (STATE.cost_seen - STATE.seen0))) > 0.02):
+        raise Reconnect(text)          # Claude 程序手里的额度和真剩的对不上（或过了午夜）：重新连接拿新的
     snapshots.snapshot_user_changes()
     started = time.time()
     ok = False
@@ -426,10 +443,13 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
     options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
     if model:
         # 2026-12-02 审查发现：以前重连（过了午夜、别处又花了钱）时按设置里的默认模型重建，/model 换成 Haiku 的
-        # 悄悄换回 Opus（贵 40 倍）。备用模型和主模型一样时 Claude 程序不接受，去掉（图形界面也这样做）
-        options = dataclasses.replace(options, model=model,
-                                      fallback_model=None if options.fallback_model == model else options.fallback_model)
+        # 悄悄换回 Opus（贵 40 倍）。
+        options = dataclasses.replace(options, model=model)
         STATE.model = model
+    # 备用模型和主模型一样时 Claude 程序不接受，去掉（图形界面也这样做）。2026-12-11 定时审查发现：以前只在换过模型时去掉，
+    # 设置里默认模型改成 Sonnet、备用模型也是 Sonnet 时，命令行一开始就按原样传进去
+    if options.fallback_model == options.model:
+        options = dataclasses.replace(options, fallback_model=None)
     # 交给 Claude 程序的上限：这个对话（接着旧对话时扣掉之前已经花的）、这个月、今天剩下的额度里最少的那个
     spent_conv = max(ledger.session_cost(resume), STATE.cost_seen) if resume else 0.0
     left = [S["budget"] - spent_conv, S["monthly_cap"] - ledger.spent_this_cycle()]
@@ -615,6 +635,10 @@ async def run_main(argv, resume, first, one_shot, model) -> None:
 def main() -> None:
     global S
     os.system("")  # 让 Windows 终端显示颜色
+    if sys.argv[1:] in (["--help"], ["-h"], ["/?"]):
+        # 以前 chat.bat --help 被当成一句话发给模型，白花一次钱（2026-12-11 定时审查发现）
+        print(USAGE)
+        return
     S = load_settings()
     require_api_key(S)
     snapshots.ensure_repo()
@@ -622,24 +646,29 @@ def main() -> None:
     try:
         asyncio.run(main_async(sys.argv[1:]))
     except KeyboardInterrupt:
-        # 回答到一半按 Ctrl+C：这一轮的结算没等到，账本里少了这笔。对话记录里有 Claude 程序记的累计花费就当场补上
-        # （以前要等下次 /resume 接着这个对话才补，不再接着就永远少记，2026-12-03 /audit 审旧版时提出）
-        note = ""
-        try:
-            sid = STATE.session_id
-            base = ledger.restored_cost(sid) if sid else None
-            missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", "")) if base else 0.0
-            if missing:
-                note = f"补记了这一轮没记上的 ${missing:.4f}。"
-        except Exception:  # noqa: BLE001
-            pass
-        print(f"\n已中断。{note}{ledger.cycle_summary()}")
+        print(f"\n已中断。{backfill_note()}{ledger.cycle_summary()}")
     except CLINotFoundError:
         print(f"{RED}[找不到 Claude 程序]{RESET} 请双击 setup.bat 重新安装。")
         sys.exit(1)
     except ProcessError as e:
-        print(f"{RED}[Agent 进程出错]{RESET} {e}\n  详细日志：{STDERR_LOG}\n  可以先双击 check.bat 检查环境。")
+        # Claude 程序崩溃也补记这一轮（2026-12-11 定时审查发现：以前只有 Ctrl+C 补记，崩溃那一轮的钱不进账本）
+        print(f"{RED}[Agent 进程出错]{RESET} {e}\n  详细日志：{STDERR_LOG}\n  可以先双击 check.bat 检查环境。"
+              + (f"\n  {note}" if (note := backfill_note()) else ""))
         sys.exit(1)
+
+
+def backfill_note() -> str:
+    """这一轮的结算没等到（按了 Ctrl+C、Claude 程序崩溃）：对话记录里有 Claude 程序记的累计花费就当场补上，返回一句说明。
+    以前要等下次 /resume 接着这个对话才补，不再接着就永远少记（2026-12-03 /audit 审旧版时提出）"""
+    try:
+        sid = STATE.session_id
+        base = ledger.restored_cost(sid) if sid else None
+        missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", "")) if base else 0.0
+        if missing:
+            return f"补记了这一轮没记上的 ${missing:.4f}。"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 if __name__ == "__main__":

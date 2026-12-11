@@ -3351,8 +3351,6 @@ async def api_save_settings(request):
         return fail(f"/audit 预算（${audit_budget:g}）不能超过单个对话花费上限（${budget:g}）：超过的部分会被对话上限先拦下")
     if not 1 <= monthly_cap <= 10000:
         return fail("每月花费上限要在 $1 到 $10000 之间")
-    if daily_cap and not 0.5 <= daily_cap <= monthly_cap:
-        return fail(f"每日花费上限要在 $0.5 到每月上限 ${monthly_cap:g} 之间（填 0 表示不限）")
     goal_model = str(d.get("goal_model", RUNNER.s.get("goal_model") or "") or "")
     if goal_model and goal_model not in MODEL_IDS:
         return fail("目标模式的模型不对，请重新选一下")
@@ -3368,6 +3366,10 @@ async def api_save_settings(request):
         # 每月上限原本就等于每月额度（默认如此）、这次只改了额度：上限跟着改。以前上限留在旧数，
         # 额度从 200 改成 100 后还能多花 100，正好是会扣到 Console 绑定的银行卡的那一段
         monthly_cap = float(more["MONTHLY_CREDIT_USD"])
+    # 每日上限放在每月上限跟着额度改了之后再查（2026-12-11 定时审查发现）：以前先查，只把额度从 200 调成 10 时
+    # 按旧上限 200 查过了，存下“每日 20 > 每月 10”，以后保存任何设置都报每日上限不对
+    if daily_cap and not 0.5 <= daily_cap <= monthly_cap:
+        return fail(f"每日花费上限要在 $0.5 到每月上限 ${monthly_cap:g} 之间（填 0 表示不限）")
     old_model, old_effort = RUNNER.s["main_model"], RUNNER.s["main_effort"]
     # 审批方式马上切换（正在干活的这一轮也立刻按新的来）。以前只写进 .env，界面显示已改，这一轮剩下的时间还是旧的档位
     await RUNNER.set_approval(mode)

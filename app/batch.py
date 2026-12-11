@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     import ledger  # noqa: E402
-    from common import (PRICES, ROOT, WORKSPACE_HELP, api_client, is_workspace_error, model_price,  # noqa: E402
+    from common import (PRICES, ROOT, WORKSPACE_HELP, api_client, api_error_help, is_workspace_error, model_price,  # noqa: E402
                         load_settings, require_api_key)
 
     import anthropic  # noqa: E402
@@ -48,6 +48,36 @@ IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", "
              ".webp": "image/webp"}
 MAX_FILE_MB = 20
 MAX_BATCH_MB = 250      # 官方：一批最多 256MB（整个提交请求），留一点余量
+
+
+def collecting_file() -> Path:
+    """取回结果、正在记账时 state.json 改成这个名字（另一个窗口就不会再记一次）"""
+    return STATE_FILE.with_name("state-collecting.json")
+
+
+def save_state(state: dict) -> None:
+    """先写临时文件再改名：写到一半断电也不会留下半截的 state.json（2026-12-11 定时审查发现）"""
+    tmp = STATE_FILE.with_name("state.json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE_FILE)
+
+
+def load_state() -> dict | None:
+    """读进行中的批次。文件坏了（空文件、半截、缺字段）以前每次运行都甩英文报错，也交不了新的一批，
+    现在用中文说清楚怎么办（2026-12-11 定时审查发现）"""
+    try:
+        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("batch_id") and isinstance(state.get("files"), dict):
+            state.setdefault("model", "")
+            state.setdefault("created", "")
+            return state
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
+    print(f"{STATE_FILE} 坏了，读不出进行中的批次。\n"
+          "  如果确实有一批还没取回：批次号在 logs/usage.csv 里 tool 是 batch 那一行的 session_id 一列，"
+          "可以在 https://platform.claude.com 的 Batches 页面下载结果。\n"
+          "  把这个 state.json 删掉，再双击 batch.bat 就能交新的一批。")
+    return None
 
 
 def read_text(p: Path) -> str:
@@ -225,19 +255,33 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
         ))
 
     batch = client.messages.batches.create(requests=requests)
-    # 交上去就先按估价记一笔：图形界面、命令行版的每月每日上限马上算上它（以前要等取回结果才记，
-    # 中间这段时间上限看不到这笔钱；再也不打开 batch.bat 的话就永远不记）。取回结果时按实际补差
-    ledger.record("batch", batch.id, est, {}, model)
-    STATE_FILE.write_text(json.dumps({
+    print(f"\n已提交（批次 {batch.id}）。")
+    # 先存 state.json、再记账（2026-12-11 定时审查发现）：以前先记账，记账或写文件出错（杀毒软件锁着、磁盘满、
+    # 正好按了 Ctrl+C）时 state.json 没写上，下次双击当成没有进行中的批次，重新交一遍、钱花两遍
+    state = {
         "batch_id": batch.id, "model": model, "files": mapping, "est": est,
         "created": dt.datetime.now().isoformat(timespec="seconds"),
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n已提交（批次 {batch.id}）。可以关掉窗口，下次双击 batch.bat 会接着等结果。")
+    }
+    save_state(state)
+    # 交上去就先按估价记一笔：图形界面、命令行版的每月每日上限马上算上它（以前要等取回结果才记，
+    # 中间这段时间上限看不到这笔钱；再也不打开 batch.bat 的话就永远不记）。取回结果时按实际补差
+    try:
+        ledger.record("batch", batch.id, est, {}, model)
+    except Exception as e:  # noqa: BLE001   记不上也不能让批次丢了：估价当 0，取回时按实际花费整笔记
+        print(f"（这笔估价没记进账本：{e}。取回结果时会按实际花费记上。）")
+        state["est"] = 0.0
+        try:
+            save_state(state)
+        except OSError:
+            pass
+    print("可以关掉窗口，下次双击 batch.bat 会接着等结果。")
     return True
 
 
 def wait_and_collect(client: anthropic.Anthropic) -> None:
-    state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    state = load_state()
+    if state is None:
+        return
     batch_id, model, mapping = state["batch_id"], state["model"], state["files"]
     print(f"等待批次 {batch_id}（{state['created']} 提交，{len(mapping)} 个文件）。Ctrl+C 可以先退出，结果不会丢。")
 
@@ -285,7 +329,7 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
 
     # 同一批次在两个窗口里一起等结果（第一个窗口还开着，又双击了一次 batch.bat）：只让先拿到记录的那个记账。
     # 改名是原子的，另一个窗口再改就找不到文件了。以前两边都走到这里，这笔钱记两次（2026-12-01 助手审自己旧代码时提出）
-    claimed = STATE_FILE.with_name("state-collecting.json")
+    claimed = collecting_file()
     try:
         STATE_FILE.replace(claimed)
     except FileNotFoundError:
@@ -298,7 +342,13 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         ledger.record("batch", batch_id, diff, usage_sum, model)
     else:   # 估多了：用量照记，多记的钱单独记一行往回减（用量页把它当校准一类，不画成负的柱子）
         ledger.record("batch", batch_id, 0.0, usage_sum, model)
-        ledger.record("adjust", batch_id, diff, {}, "批量处理估价多记")
+        # 退回的这笔记在提交那天（估价也是那天记的）。2026-12-11 定时审查发现：以前隔天取回时记在今天，
+        # 把“今天已花”压成负数，每日上限被放宽；跨结算日取回也让新周期凭空多出额度
+        try:
+            when = dt.datetime.fromisoformat(state.get("created") or "")
+        except ValueError:
+            when = None
+        ledger.record("adjust", batch_id, diff, {}, "批量处理估价多记", when=when)
     claimed.unlink(missing_ok=True)
     print(f"\n完成：成功 {ok} 个，结果在 {OUTPUT}")
     print(f"本批花费约 ${total_cost:.4f}（五折后）。{ledger.cycle_summary()}")
@@ -312,22 +362,31 @@ def main() -> None:
     for d in (INPUT, OUTPUT):
         d.mkdir(parents=True, exist_ok=True)
     client = api_client(s)
+    if collecting_file().exists() and not STATE_FILE.exists():
+        # 上次取回结果时中途断了（结果文件可能写好了，差额没记）。以前这个文件没人读，悄悄留着（2026-12-11 定时审查发现）
+        print(f"注意：上次取回结果时中途中断了，{collecting_file().name} 还留着。结果在 {OUTPUT}；"
+              "这一批的实际花费可能没补记，以网页上的账单为准。看完可以把这个文件删掉。\n")
     try:
         if STATE_FILE.exists() or submit(client, s):
             wait_and_collect(client)
     except KeyboardInterrupt:
-        print("\n先退出了。批次还在服务器上处理，下次双击 batch.bat 接着取结果。")
+        # 还没交上去时按 Ctrl+C 以前也说“批次还在服务器上处理”（2026-12-11 定时审查发现）
+        print("\n先退出了。" + ("批次还在服务器上处理，下次双击 batch.bat 接着取结果。" if STATE_FILE.exists()
+                             else "还没有提交，没有花钱。"))
     except anthropic.AuthenticationError:
         print("API key 无效：在图形界面的 设置 里重新粘贴一下 key。")
     except anthropic.APIConnectionError:
-        print("\n网络断了。批次还在服务器上处理，网络好了再双击 batch.bat 接着取结果。")
+        print("\n网络断了。" + ("批次还在服务器上处理，网络好了再双击 batch.bat 接着取结果。" if STATE_FILE.exists()
+                             else "这一批还没有交上去，网络好了再双击 batch.bat。"))
     except anthropic.APIStatusError as e:
         if "credit balance" in str(e).lower():
             print("API 额度不足：去 https://platform.claude.com/settings/billing 查看。")
         elif is_workspace_error(str(e)):
             print(WORKSPACE_HELP)
         else:
-            print(f"API 报错：{e}")
+            # 用和图形界面同一套中文说明（429 太忙、529 过载、模型名写错……），认不出的才显示原文（2026-12-11 定时审查发现）
+            helped = api_error_help(str(e), getattr(e, "status_code", None))
+            print(f"API 报错：{helped[0] if helped else e}")
 
 
 if __name__ == "__main__":

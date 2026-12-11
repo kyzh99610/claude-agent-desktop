@@ -125,7 +125,10 @@ def cycle_start(today: dt.date | None = None) -> dt.date:
     return dt.date(year, month, min(day, calendar.monthrange(year, month)[1]))
 
 
-def record(tool: str, session_id: str, cost: float, usage: dict | None = None, models: str = "") -> None:
+def record(tool: str, session_id: str, cost: float, usage: dict | None = None, models: str = "",
+           when: dt.datetime | None = None) -> None:
+    """when：这一笔记在哪个时间（默认现在）。批量处理隔天取回、退回多记的估价时记回提交那天：
+    以前记在取回那天，负数把“今天已花”压成负的，每日上限能被放宽到约 2 倍（2026-12-11 定时审查发现）"""
     usage = usage or {}
     try:
         cost = float(cost)
@@ -134,7 +137,7 @@ def record(tool: str, session_id: str, cost: float, usage: dict | None = None, m
     if not math.isfinite(cost):      # nan / inf 记进去以后整本账的合计都成了 nan，上限再也不触发
         return
     with _lock, _file_lock():
-        _append(tool, session_id, cost, usage, models)
+        _append(tool, session_id, cost, usage, models, when)
 
 
 def _write_rows(path, rows: list[dict]) -> None:
@@ -240,9 +243,10 @@ def _all_raw() -> list[dict]:
     return out
 
 
-def _append(tool: str, session_id: str, cost: float, usage: dict, models: str) -> None:
+def _append(tool: str, session_id: str, cost: float, usage: dict, models: str,
+            when: dt.datetime | None = None) -> None:
     row = {
-        "time": dt.datetime.now().isoformat(timespec="seconds"),
+        "time": (when or dt.datetime.now()).isoformat(timespec="seconds"),
         "tool": tool,
         "session_id": session_id,
         "cost_usd": f"{cost:.6f}",
