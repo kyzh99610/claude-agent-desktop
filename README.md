@@ -6,7 +6,7 @@
 
 Run an AI assistant with the same abilities as Claude Code on the Claude API (for example, the monthly API credits that come with a subscription). It reads and writes files, runs commands, searches the web, and hands routine work to cheaper models. Everything runs on your own Windows PC. It is built for people who cannot program at all.
 
-> **Languages** (2026-12-12): 简体中文, 繁體中文, English, 日本語, 한국어, Español, Français, Deutsch, Русский and Português (Brasil). By default the app follows the Windows display language (Traditional Chinese for Taiwan, Hong Kong and Macau; English for languages it doesn't have). You can also pick one in Settings → Appearance → Language. The agent answers in the language you pick. Languages other than Chinese and English are AI-translated; if something reads oddly, please open an issue. The agent's built-in instructions stay in Chinese (the model reads them fine), and the Chinese README ([README.zh-CN.md](README.zh-CN.md)) keeps the full measurement notes. Chinese labels are given in brackets below, for example Settings (设置).
+> **Languages** (2026-12-12): 简体中文, 繁體中文, English, 日本語, 한국어, Español, Français, Deutsch, Русский and Português (Brasil). By default the app follows the Windows display language (Traditional Chinese for Taiwan, Hong Kong and Macau; English for languages it doesn't have). You can also pick one in Settings → Appearance → Language. The agent answers in the language you pick. Languages other than Chinese and English are AI-translated; if something reads oddly, please open an issue or fix it directly: every entry is one plain sentence (`app/gui/i18n/<code>.js` for the window, `app/i18n/<code>.json` for messages), and `tests/i18n_tidy.py` lists anything missing. The agent's built-in instructions stay in Chinese (the model reads them fine), and the Chinese README ([README.zh-CN.md](README.zh-CN.md)) keeps the full measurement notes. Chinese labels are given in brackets below, for example Settings (设置).
 
 <p align="center">
   <img src="docs/screenshots/en-chat-light.png" width="49%" alt="Chat window (light)">
@@ -346,7 +346,7 @@ tests/                  The self-tests
 .env                    Your settings and API key (never share it; not committed to git)
 app/                    Code: gui.py backend, gui/ frontend, common.py config, ledger.py accounting, snapshots.py snapshots
 app/install_extras.py   Installs the extra tools (called by setup.bat)
-app/i18n/ app/gui/i18n/  Dictionaries for each language (keys are the Chinese source text; untranslated lines show in English)
+app/i18n/ app/gui/i18n/  Dictionaries for each language (keys are the Chinese source sentences; untranslated lines show in English; check with tests/i18n_tidy.py)
 .venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   Extra tools: Python and Node libraries for the agent, the sandbox browser, command-line tools (installed by setup.bat, not committed)
 workspace/              Where the agent works (created at first run, not committed)
   output/               Files the agent delivers

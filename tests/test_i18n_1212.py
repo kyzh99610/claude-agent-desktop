@@ -27,6 +27,8 @@ APP = _support.ROOT / "app"
 PY_DIR = APP / "i18n"
 JS_DIR = APP / "gui" / "i18n"
 HAN = re.compile(r"[一-鿿]")
+# 要翻译的：有汉字或全角标点（和 app/gui/i18n-split.js 的 NEEDS 一样）
+NEEDS = re.compile("[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef“”‘’]")
 OTHER = [c for c in common.LANGS if c != "zh"]
 # 用户要照着输入的命令词（/review 深度 这类）和桌面快捷方式的名字，翻译里可以留着
 ALLOWED_ZH = re.compile(r"深度|标准|中文|目标：|快捷指令|语言|审代码|Claude 助手|简体中文|繁體中文")
@@ -79,7 +81,8 @@ _PAGE_KEYS: list | None = None
 
 
 def page_keys(test: unittest.TestCase, skip: bool = True) -> list[str] | None:
-    """app.js 里每个 T('…') / TX('@…') / L`…`（用 acorn 解析；没装 node / acorn 时跳过，skip=False 时返回 None）"""
+    """app.js 里每个 T('…') / TX('@…') / L`…`（用 acorn 解析；没装 node / acorn 时跳过，skip=False 时返回 None）。
+    带块级 HTML 的按页面同一份 i18n-split.js 切成一句一句，得到的是真正要查的条目"""
     global _PAGE_KEYS
     if _PAGE_KEYS is not None:
         return _PAGE_KEYS
@@ -90,19 +93,21 @@ def page_keys(test: unittest.TestCase, skip: bool = True) -> list[str] | None:
             return None
         test.skipTest("没有 node / acorn")
     script = (
-        "const fs=require('fs');const acorn=require(process.argv[1]);"
+        "const fs=require('fs');const acorn=require(process.argv[1]);const S=require(process.argv[3]);"
         "const src=fs.readFileSync(process.argv[2],'utf8');const ast=acorn.parse(src,{ecmaVersion:'latest'});"
-        "const keys=[];(function w(n){if(!n||typeof n.type!=='string')return;"
+        "const keys=[];const add=(k)=>{const p=k.includes('<')?S.split(k):null;"
+        "if(p)p.forEach((x)=>{if(x.key!==undefined)keys.push(x.key);});else keys.push(k);};"
+        "(function w(n){if(!n||typeof n.type!=='string')return;"
         "if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&(n.callee.name==='T'||n.callee.name==='TX')"
-        "&&n.arguments[0]&&n.arguments[0].type==='Literal')keys.push(n.arguments[0].value);"
+        "&&n.arguments[0]&&n.arguments[0].type==='Literal')(n.callee.name==='T'?add:(k)=>keys.push(k))(n.arguments[0].value);"
         "if(n.type==='TaggedTemplateExpression'&&n.tag.type==='Identifier'&&n.tag.name==='L')"
-        "keys.push(n.quasi.quasis.map((q,i)=>(i?'{'+(i-1)+'}':'')+q.value.cooked).join(''));"
+        "add(n.quasi.quasis.map((q,i)=>(i?'{'+(i-1)+'}':'')+q.value.cooked).join(''));"
         "for(const k of Object.keys(n)){const v=n[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v);}})(ast);"
         "process.stdout.write(JSON.stringify(keys));")
-    out = subprocess.run([node, "-e", script, str(acorn), str(APP / "gui" / "app.js")],
+    out = subprocess.run([node, "-e", script, str(acorn), str(APP / "gui" / "app.js"), str(APP / "gui" / "i18n-split.js")],
                          capture_output=True, text=True, encoding="utf-8", timeout=60)
     test.assertEqual(out.returncode, 0, out.stderr)
-    _PAGE_KEYS = [k for k in json.loads(out.stdout) if HAN.search(k) or k.startswith("@") or k in "：；、，"]
+    _PAGE_KEYS = [k for k in json.loads(out.stdout) if NEEDS.search(k) or k.startswith("@")]
     return _PAGE_KEYS
 
 
@@ -372,6 +377,90 @@ class NoChineseMarkers(unittest.TestCase):
         import snapshots
         self.assertTrue(snapshots.Undone("Undone: x").ok)
         self.assertFalse(getattr("已撤销：x", "ok", False))
+
+
+INLINE_TAGS = {"a", "b", "strong", "i", "em", "code", "kbd", "br", "wbr", "small", "u", "s", "sub", "sup", "mark"}
+TAG_NAME = re.compile(r"<!--|</?([a-zA-Z][\w-]*)")
+
+
+def run_node(test: unittest.TestCase, script: str, *args: str):
+    node = shutil.which("node")
+    if not node:
+        test.skipTest("没装 node")
+    out = subprocess.run([node, "-e", script, *args], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    test.assertEqual(out.returncode, 0, out.stderr)
+    return json.loads(out.stdout)
+
+
+class Pieces(unittest.TestCase):
+    """带 HTML 的界面文字按句子翻（app/gui/i18n-split.js）：改布局、改样式不会让 9 种语言的翻译对不上。
+    以前整个设置窗口是一个 9000 字的条目，加宽一个输入框，别的语言整个窗口就退回英文（2026-12-13 改）"""
+
+    SPLIT = APP / "gui" / "i18n-split.js"
+
+    def test_no_layout_in_dictionary_keys(self):
+        """对照表的键里只能有句子里的标签（粗体、链接、代码……），不能有 div、button 这些布局"""
+        for lang in [c for c in i18n_lite.LANGS if c != "zh"]:
+            for k in js_dict(lang):
+                with self.subTest(lang=lang, key=k[:40]):
+                    tags = {(m.group(1) or "!--").lower() for m in TAG_NAME.finditer(k)}
+                    self.assertLessEqual(tags, INLINE_TAGS)
+
+    def test_no_unused_entries(self):
+        """没有代码在用的旧条目要删掉（改了中文原文、旧翻译留着没人发现）：跑 tests\\i18n_tidy.py --fix"""
+        used = {k for _, k, _, _ in py_keys()} | {"@one"}
+        for lang in [c for c in i18n_lite.LANGS if c != "zh"]:
+            stale = sorted(k[:50] for k in py_dict(lang) if k not in used)
+            self.assertEqual(stale, [], f"app/i18n/{lang}.json 里没人用的条目")
+        used = set(page_keys(self)) | set(static_texts()) | {"@one"}
+        for lang in [c for c in i18n_lite.LANGS if c != "zh"]:
+            stale = sorted(k[:50] for k in js_dict(lang) if k not in used)
+            self.assertEqual(stale, [], f"app/gui/i18n/{lang}.js 里没人用的条目")
+
+    def test_split_cases(self):
+        script = ("const S=require(process.argv[1]);const c=JSON.parse(process.argv[2]);"
+                  "process.stdout.write(JSON.stringify(c.map((s)=>S.split(s))));")
+        cases = ['<div title="关闭">保存</div>', "<b>粗体</b>正文", "<p>{0}共 {3} 条</p>", "<div>  文字  </div>",
+                 '<input placeholder="一般留空" value="{0}">', "<div>{0}</div>", "没有标签 {0}"]
+        got = run_node(self, script, str(self.SPLIT), json.dumps(cases, ensure_ascii=False))
+        self.assertEqual(got[0], [{"lit": '<div title="'}, {"key": "关闭", "map": [], "attr": True},
+                                  {"lit": '">'}, {"key": "保存", "map": [], "attr": False}, {"lit": "</div>"}])
+        self.assertIsNone(got[1])                                   # 只有句子里的标签：整句翻
+        self.assertEqual(got[2][1], {"key": "{0}共 {1} 条", "map": [0, 3], "attr": False})   # 一块里重新编号
+        self.assertEqual(got[3], [{"lit": "<div>  "}, {"key": "文字", "map": [], "attr": False}, {"lit": "  </div>"}])
+        self.assertEqual(got[4][1], {"key": "一般留空", "map": [], "attr": True})
+        self.assertIsNone(got[5])                                   # 没有要翻译的
+        self.assertIsNone(got[6])
+
+    def test_split_is_lossless_for_every_template(self):
+        """app.js 里每段带 HTML 的文字：切开再拼回去和原文一模一样（不丢字、不多字）"""
+        node = shutil.which("node")
+        acorn = _support.ROOT / ".tools-node" / "node_modules" / "acorn"
+        if not node or not acorn.is_dir():
+            self.skipTest("没有 node / acorn")
+        script = (
+            "const fs=require('fs');const acorn=require(process.argv[1]);const S=require(process.argv[3]);"
+            "const ast=acorn.parse(fs.readFileSync(process.argv[2],'utf8'),{ecmaVersion:'latest'});const bad=[],frag=[];let n=0;"
+            "const check=(k)=>{if(!k.includes('<'))return;const p=S.split(k);if(!p)return;n++;"
+            "const back=p.map((x)=>x.key===undefined?x.lit:x.key.replace(/\\{(\\d+)\\}/g,(m,i)=>'{'+x.map[+i]+'}')).join('');"
+            "if(back!==k)bad.push(k.slice(0,80));"
+            "p.forEach((x)=>{if(x.key!==undefined&&!/[\\u4e00-\\u9fff]/.test(x.key))frag.push(x.key+' <- '+k.slice(0,60));});};"
+            "(function w(x){if(!x||typeof x.type!=='string')return;"
+            "if(x.type==='CallExpression'&&x.callee.type==='Identifier'&&x.callee.name==='T'&&x.arguments[0]&&x.arguments[0].type==='Literal')check(x.arguments[0].value);"
+            "if(x.type==='TaggedTemplateExpression'&&x.tag.type==='Identifier'&&x.tag.name==='L')"
+            "check(x.quasi.quasis.map((q,i)=>(i?'{'+(i-1)+'}':'')+q.value.cooked).join(''));"
+            "for(const k of Object.keys(x)){const v=x[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v);}})(ast);"
+            "process.stdout.write(JSON.stringify({n,bad,frag}));")
+        got = run_node(self, script, str(acorn), str(APP / "gui" / "app.js"), str(self.SPLIT))
+        self.assertGreater(got["n"], 50)
+        self.assertEqual(got["bad"], [])
+        # 只剩标点的一块 = 句子中间有个块级标签（比如按钮）把句子切断了：把那个标签放进 ${} 里，整句一个条目
+        self.assertEqual(got["frag"], [], "句子被块级标签切断了")
+
+    def test_page_loads_the_splitter_before_app(self):
+        html = (APP / "gui" / "index.html").read_text(encoding="utf-8")
+        self.assertLess(html.index("/static/i18n-split.js"), html.index("<!--I18N-->"))
+        self.assertLess(html.index("<!--I18N-->"), html.index("/static/app.js"))
 
 
 class Workflow(unittest.TestCase):

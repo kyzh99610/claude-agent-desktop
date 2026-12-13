@@ -14,15 +14,11 @@
   const EN_DICT = I18N.en || {};
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const pick = (k) => { for (const d of DICTS) if (hasOwn(d, k) && d[k]) return d; return null; };
-  const T = (s) => { const d = pick(s); return d ? d[s] : s; };
   // 同一个中文在别的语言里要不同说法时：按编号查（@xxx），中文界面和查不到时用 zh
   const TX = (id, zh) => { const d = pick(id); return d ? d[id] : zh; };
   // 日期、数字按各语言的习惯写（Intl）；中文界面还是原来的写法（万、亿、12月3日）
   const LOCALE = { zh: 'zh-CN', 'zh-TW': 'zh-TW', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', ru: 'ru-RU', pt: 'pt-BR' }[LANG] || 'en-US';
   const COMPACT = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumFractionDigits: 1 });   // 12.3K、1.2万、4.5M
-  // 代码里拼句子用的标点、引号：按语言查（中文是全角）
-  const PUNCT = { colon: T('：'), semi: T('；'), list: T('、'), comma: T('，') };
-  const Q = (s) => TX('@quote.open', '“') + s + TX('@quote.close', '”');
   // 英文的单复数：“1 steps” → “1 step”（只认这些词，$1、11 不算）
   const ONE_RE = /(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b/g;
   const one = (s) => s.replace(ONE_RE, '$11 $2');
@@ -35,18 +31,42 @@
     return alt ? { m, re: new RegExp(`(^|[^\\d.,$])1 (${alt})(?![\\p{L}-])`, 'gu') } : null;
   })();
   const oneLocal = (s) => (ONE_LOCAL ? s.replace(ONE_LOCAL.re, (all, pre, w) => `${pre}1 ${ONE_LOCAL.m.get(w)}`) : s);
+  const fill = (s, vals) => s.replace(/\{(\d+)\}/g, (m, i) => (+i < vals.length ? String(vals[+i]) : m));
+  // 查一条：有译文就换（英文、别的语言各自处理单复数）；查不到就用中文原文
+  function look(key, vals, attr) {
+    const d = pick(key);
+    if (!d) return fill(key, vals);
+    const v = attr ? d[key].replace(/"/g, '&quot;') : d[key];
+    const out = fill(v, vals);
+    return d === EN_DICT ? one(out) : oneLocal(out);
+  }
+  // 带块级 HTML 的文字一块一块翻（切法见 i18n-split.js）：改布局、改样式不会让翻译对不上。切好的结果按原文缓存
+  const PARTS = new Map();
+  function tr(src, vals) {
+    let parts = null;
+    if (src.includes('<') && window.I18N_SPLIT) {
+      parts = PARTS.get(src);
+      if (parts === undefined) { parts = window.I18N_SPLIT.split(src); PARTS.set(src, parts); }
+    }
+    if (!parts) return look(src, vals, false);
+    let out = '';
+    for (const p of parts) out += p.key === undefined ? fill(p.lit, vals) : look(p.key, p.map.map((g) => vals[g]), p.attr);
+    return out;
+  }
+  const T = (s) => (DICTS.length ? tr(s, []) : s);
   function L(strs, ...vals) {
+    if (!DICTS.length) {
+      let s = strs[0];
+      for (let i = 0; i < vals.length; i++) s += String(vals[i]) + strs[i + 1];
+      return s;
+    }
     let key = strs[0];
     for (let i = 0; i < vals.length; i++) key += '{' + i + '}' + strs[i + 1];
-    const d = pick(key);
-    if (d) {
-      const out = d[key].replace(/\{(\d+)\}/g, (m, i) => (+i < vals.length ? String(vals[+i]) : m));
-      return d === EN_DICT ? one(out) : oneLocal(out);
-    }
-    let s = strs[0];
-    for (let i = 0; i < vals.length; i++) s += String(vals[i]) + strs[i + 1];
-    return s;
+    return tr(key, vals);
   }
+  // 代码里拼句子用的标点、引号：按语言查（中文是全角）
+  const PUNCT = { colon: T('：'), semi: T('；'), list: T('、'), comma: T('，') };
+  const Q = (s) => TX('@quote.open', '“') + s + TX('@quote.close', '”');
   // index.html 里写死的中文（按钮、提示、占位文字）：别的语言时一次换掉
   function translateStatic(root) {
     if (!DICTS.length) return;
@@ -1616,7 +1636,7 @@
             <button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色（黑底白字）</button>
           </div>
           <div class="row" style="margin-top:10px"><span style="font-size:13.5px">字体大小</span>
-            <div class="seg" id="zoom-seg"><button data-v="0.9">小</button><button data-v="1">标准</button><button data-v="1.1">大</button><button data-v="1.25">特大</button></div></div>
+            <div class="seg" id="zoom-seg"><button data-v="0.9">小</button><button data-v="1">${TX('@zoom.normal', '标准')}</button><button data-v="1.1">大</button><button data-v="1.25">特大</button></div></div>
         </div>
         <div class="set-sec">
           <h3>快捷指令</h3><p>在输入框里打 / 就能选常用指令（总结、翻译、润色……），可以改成你自己的。</p>
@@ -1974,7 +1994,7 @@
         <div class="u-card"><h2>按用途</h2><p class="u-sub">钱花在哪类操作上</p>${toolTable(u)}</div>
         <div class="u-card"><h2>省钱小贴士</h2><p class="u-sub">根据你的用量</p>${tips(u)}</div>
       </div>
-      <div class="u-card viz"><h2>调用记录</h2><p class="u-sub">最近 100 条，每轮对话每个模型一行。想看<b>每一次</b>请求的缓存、用时和花费构成，点 <button class="link" id="to-activity">请求明细</button>。</p><div class="table-scroll">${recentTable(u)}</div></div>
+      <div class="u-card viz"><h2>调用记录</h2><p class="u-sub">${L`最近 100 条，每轮对话每个模型一行。想看<b>每一次</b>请求的缓存、用时和花费构成，点 ${`<button class="link" id="to-activity">${T('请求明细')}</button>`}。`}</p><div class="table-scroll">${recentTable(u)}</div></div>
       <div class="u-note">这些数字由本机记录、按官方价格估算，只统计这套程序的用量。实际扣费以 <a href="https://platform.claude.com/cost" target="_blank" rel="noopener">Console 账单</a> 为准；对不上时点上面的“按网页余额校准”。</div>`;
     drawDaily($('#daily-chart'), u);
     $('#to-activity').onclick = () => openActivity({ range: usageRange === 'all' ? 'all' : usageRange });
@@ -2150,7 +2170,7 @@
   }
   function toolTable(u) {
     if (!u.tools.length) return T('<div class="u-empty">还没有用量</div>');
-    return `<table class="u-table"><tbody>${u.tools.map((x) => L`<tr><td>${esc(TOOL_NAMES[x.tool] || x.tool)}</td><td>${x.calls} 次</td><td><b>${fmtMoney(x.cost)}</b></td></tr>`).join('')}</tbody></table>`;
+    return `<table class="u-table"><tbody>${u.tools.map((x) => `<tr><td>${esc(TOOL_NAMES[x.tool] || x.tool)}</td><td>${L`调用 ${x.calls} 次`}</td><td><b>${fmtMoney(x.cost)}</b></td></tr>`).join('')}</tbody></table>`;
   }
   function tips(u) {
     const out = [];
@@ -2362,7 +2382,7 @@
       $('#act-d-title').textContent = T('出错记录');
       html = L`<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
         <span>错误</span><span>${esc(r.msg)}</span>${r.status ? L`<span>状态码</span><span>${esc(r.status)}</span>` : ''}
-        <span>重试</span><span>${r.retry ? L`第 ${r.retry} 次${r.max_retries ? L`（最多 ${r.max_retries} 次）` : ''}，${r.retry_ms ? L`等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
+        <span>${TX('@kv.retry', '重试')}</span><span>${r.retry ? L`第 ${r.retry} 次${r.max_retries ? L`（最多 ${r.max_retries} 次）` : ''}，${r.retry_ms ? L`等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
         <p class="d-note">Claude 程序遇到网络断开、服务繁忙这类问题会自己重试。重试成功就不影响结果，也不收钱；连续失败才会在对话里报错。</p>`;
     } else {
       $('#act-d-title').textContent = T('请求详情');
@@ -2444,11 +2464,12 @@
     el.querySelectorAll('.hit').forEach((hit) => {
       hit.addEventListener('mouseenter', () => {
         const d = series[hit.dataset.i], P = d.parts || {};
-        const tr = (k, v) => `<div class="tr"><span>${k}</span><span>${v}</span></div>`;
-        tip.innerHTML = L`<b><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${modelColor(d.model)}"></i>第 ${Number(hit.dataset.i) + 1} 次 · ${esc(modelName(d.model))} · ${whoName(d.who)}</b>
-          ${tr(T('时间'), actTime(d.t, false))}${tr(T('上下文'), fmtTok(d.ctx) + ' token')}
-          ${tr(T('缓存读'), fmtMoney(P.cr))}${tr(T('缓存写'), fmtMoney((P.w1h || 0) + (P.w5m || 0)))}${tr(T('新输入'), fmtMoney(P.in))}${tr(T('输出'), fmtMoney(P.out))}
-          <div class="tr" style="margin-top:4px;font-weight:600"><span>合计</span><span>${fmtMoney(d.cost)}</span></div>`;
+        const row = (k, v) => `<div class="tr"><span>${k}</span><span>${v}</span></div>`;
+        // 只把文字交给翻译（色块、表格行不放进翻译条目）
+        tip.innerHTML = `<b><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${modelColor(d.model)}"></i>${L`第 ${Number(hit.dataset.i) + 1} 次`} · ${esc(modelName(d.model))} · ${whoName(d.who)}</b>
+          ${row(T('时间'), actTime(d.t, false))}${row(T('上下文'), fmtTok(d.ctx) + ' token')}
+          ${row(T('缓存读'), fmtMoney(P.cr))}${row(T('缓存写'), fmtMoney((P.w1h || 0) + (P.w5m || 0)))}${row(T('新输入'), fmtMoney(P.in))}${row(T('输出'), fmtMoney(P.out))}
+          <div class="tr" style="margin-top:4px;font-weight:600"><span>${T('合计')}</span><span>${fmtMoney(d.cost)}</span></div>`;
         tip.hidden = false;
         const box = el.getBoundingClientRect(), hb = hit.getBoundingClientRect();
         const z = zoomLevel();

@@ -6,7 +6,7 @@
 
 用 Claude API（例如订阅附带的每月 API 额度）跑一个和 Claude Code 同款能力的 AI 助手。它能读写文件、运行命令、上网查资料，还会把杂活分给更便宜的模型。全部在你自己的 Windows 电脑上运行，面向完全不会编程的人。
 
-> **界面语言**（2026-12-12）：简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Русский、Português (Brasil)。默认跟 Windows 的显示语言走（港澳台的 Windows 用繁体，不支持的语言用英文），也可以在 设置 → 外观 → 语言 / Language 里手动选。选了别的语言，Agent 也用那种语言回答。除了中文和英文，其他语言是 AI 翻译的，哪里翻得别扭欢迎提 issue。
+> **界面语言**（2026-12-12）：简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Русский、Português (Brasil)。默认跟 Windows 的显示语言走（港澳台的 Windows 用繁体，不支持的语言用英文），也可以在 设置 → 外观 → 语言 / Language 里手动选。选了别的语言，Agent 也用那种语言回答。除了中文和英文，其他语言是 AI 翻译的，哪里翻得别扭欢迎提 issue，也可以直接改：每一条就是一句话（窗口里的在 `app/gui/i18n/<语言>.js`，提示消息在 `app/i18n/<语言>.json`），`tests/i18n_tidy.py` 会列出缺了哪些。
 
 <p align="center">
   <img src="docs/screenshots/zh-chat-light.png" width="49%" alt="聊天界面（浅色）">
@@ -335,7 +335,7 @@ tests/                  自检用的测试
 .env                    你的设置和 API key（不要发给别人，不会提交到 git）
 app/                    程序代码：gui.py 后台、gui/ 界面、common.py 配置、ledger.py 记账、snapshots.py 存档
 app/install_extras.py   安装附加工具（setup.bat 会调用）
-app/i18n/ app/gui/i18n/  各语言的对照表（键是中文原文，没翻的句子显示英文）
+app/i18n/ app/gui/i18n/  各语言的对照表（键是一句一句的中文原文，没翻的句子显示英文；用 tests/i18n_tidy.py 检查）
 .venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   附加工具：Agent 用的 Python 库、Node 库、沙盒里的浏览器、命令行小工具（setup.bat 装，不提交到 git）
 workspace/              Agent 干活的地方（运行后生成，不提交到 git）
   output/               Agent 交付的文件
