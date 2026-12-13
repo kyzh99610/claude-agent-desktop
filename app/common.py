@@ -306,6 +306,8 @@ def load_settings() -> dict:
         "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
         # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
         "sandbox": g("SANDBOX", "1").strip() != "0",
+        # 沙盒里读不到浏览器、聊天软件、编辑器存的登录状态（SANDBOX_APP_DATA）。默认开；关掉会把标记撤掉
+        "protect_app_data": g("PROTECT_APP_DATA", "1").strip() != "0",
         # 界面语言：zh / en；没设过跟 Windows 的显示语言走
         # 界面语言：语言代码；空的 = 跟随系统
         "language": normalize(g("LANGUAGE")),
@@ -1350,6 +1352,34 @@ SANDBOX_USER_SECRETS = [Path.home() / ".ssh", Path.home() / ".aws", USER_CLAUDE,
                         # 2026-12-13 安全测试加：PowerShell 的命令历史、GitHub 命令行的登录、git 存的密码、Docker 的登录
                         Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Microsoft" / "Windows" / "PowerShell" / "PSReadLine",
                         Path.home() / ".config" / "gh", Path.home() / ".git-credentials", Path.home() / ".docker"]
+
+# 浏览器、邮件和聊天软件、编辑器、密码管理器、钱包存登录状态和密码的文件夹（2026-12-13 用户要挡 cookie）：整个打“低级别不准读”。
+# 安全测试实测沙盒里能直接读浏览器的 cookie 库和解密用的 Local State，拿到就能冒用你已登录的网站。
+# 你自己打开这些软件不受影响（它们在普通级别下跑；助手窗口用的 Edge 配置文件夹早就这样标着，照常用）。
+# 浏览器的用户数据动辄几万个文件，所以只在启动时标、已经标过就跳过（sandbox.protect_app_data）。
+# 商店安装的应用（%LOCALAPPDATA%\Packages 里的，比如 Claude 桌面版）不碰：那些文件夹由 Windows 另外管着。
+# 挡不住的：Windows 凭据管理器（它不是现读文件，标记管不到，2026-12-13 实测）——要另开一个 Windows 账号给 Agent 才行。
+# 设置 → 更多设置 里能关（protect_app_data）：万一哪天浏览器把存 cookie 的部分也放进低级别沙盒（Chrome、Edge 已经在
+# Network 文件夹上预备了权限，但 12-13 实测两个都还在普通级别跑），登录状态会存不住，关掉就撤掉标记。
+_LOCAL = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+_ROAMING = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+SANDBOX_APP_DATA = [
+    # 浏览器
+    *(_LOCAL / "Microsoft" / e / "User Data" for e in ("Edge", "Edge Beta", "Edge Dev", "Edge SxS")),
+    *(_LOCAL / "Google" / c / "User Data" for c in ("Chrome", "Chrome Beta", "Chrome Dev", "Chrome SxS")),
+    _LOCAL / "Chromium" / "User Data", _LOCAL / "BraveSoftware" / "Brave-Browser" / "User Data",
+    _LOCAL / "Vivaldi" / "User Data", _LOCAL / "Yandex" / "YandexBrowser" / "User Data",
+    _ROAMING / "Opera Software", _ROAMING / "Mozilla" / "Firefox", _ROAMING / "Waterfox", _ROAMING / "LibreWolf",
+    # 邮件、聊天
+    _ROAMING / "Thunderbird", _ROAMING / "discord", _ROAMING / "Slack", _ROAMING / "Telegram Desktop",
+    _ROAMING / "Signal", _ROAMING / "Element",
+    # 编辑器（GitHub、Copilot 等扩展的登录令牌）
+    _ROAMING / "Code", _ROAMING / "Code - Insiders", _ROAMING / "Cursor", _ROAMING / "Windsurf",
+    # 密码管理器、FTP 保存的密码
+    _ROAMING / "Bitwarden", _LOCAL / "1Password", _ROAMING / "KeePassXC", _ROAMING / "FileZilla",
+    # 加密货币钱包
+    _ROAMING / "Exodus", _ROAMING / "Electrum", _ROAMING / "atomic", _ROAMING / "Bitcoin", _ROAMING / "Ethereum",
+]
 
 
 # 项目设置里会自己运行命令、改 key 去向的项：沙盒关着时 Claude 程序在普通级别下照着做，不经过本程序的检查和审批

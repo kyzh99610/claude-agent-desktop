@@ -189,6 +189,7 @@
  "保存": "Save",
  "保存偏好": "Save preferences",
  "保存设置": "Save settings",
+ "保护浏览器和聊天软件的数据（推荐）：沙盒里的 Agent 读不到 Edge、Chrome 等浏览器存的 cookie 和密码，也读不到聊天软件、VS Code、密码管理器的登录信息。你自己用这些软件不受影响；万一哪个浏览器存不住登录状态了，关掉这个试试": "Protect browser and chat-app data (recommended): the agent in the sandbox can't read the cookies and passwords saved by Edge, Chrome and other browsers, or the sign-ins of chat apps, VS Code and password managers. Your own use of these apps isn't affected; if a browser ever stops keeping you signed in, try turning this off",
  "修改": "Modified",
  "假设所选时间里的全部 token 都用这个模型，大概要花多少。用来比较换模型能省多少（实际效果还要看任务难度）。": "Roughly what it would cost if all tokens in the selected period used this model. Use it to compare how much switching models would save (real results also depend on how hard the task is).",
  "做个小工具": "Build a small tool",

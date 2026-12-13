@@ -338,5 +338,95 @@ class MoreSecretStores(unittest.TestCase):
         self.assertIn("sandbox.protect_user_secrets, SANDBOX_USER_SECRETS", (APP / "gui.py").read_text(encoding="utf-8"))
 
 
+
+class AppDataLabels(unittest.TestCase):
+    """浏览器、聊天软件、编辑器存登录状态的文件夹（以前沙盒里能直接读 Chrome、Edge 的 cookie 库和解密用的 Local State）"""
+
+    def test_list(self):
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local").resolve()
+        roaming = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming").resolve()
+        paths = [p.resolve() for p in common.SANDBOX_APP_DATA]
+        text = [str(p).lower() for p in paths]
+        for must in (r"microsoft\edge\user data", r"google\chrome\user data", r"mozilla\firefox",
+                     r"bravesoftware\brave-browser\user data", r"roaming\discord", r"roaming\code", r"roaming\cursor"):
+            self.assertTrue(any(t.endswith(must) for t in text), must)
+        for p in paths:
+            self.assertTrue(p.is_relative_to(local) or p.is_relative_to(roaming), p)
+            self.assertNotIn("packages", [x.lower() for x in p.parts])      # 商店应用的文件夹由 Windows 管着，不碰
+            self.assertNotEqual(p, local)
+            self.assertNotEqual(p, roaming)
+        # 启动时（界面和命令行都）交给沙盒去标
+        self.assertIn("app_data=common.SANDBOX_APP_DATA", (APP / "gui.py").read_text(encoding="utf-8"))
+        self.assertIn("app_data=SANDBOX_APP_DATA", (APP / "chat.py").read_text(encoding="utf-8"))
+
+    def test_already_labelled_folders_are_skipped(self):
+        tmp = _support.temp_dir("appdata-")
+        self.addCleanup(_support.rmtree, tmp)
+        a, b, missing = tmp / "a", tmp / "b", tmp / "missing"
+        a.mkdir()
+        b.mkdir()
+        calls = []
+        with mock.patch.object(sandbox, "set_label", side_effect=lambda p, sddl: calls.append((Path(p).name, sddl))), \
+                mock.patch.object(sandbox, "protected", side_effect=lambda p: Path(p).name == "a"):
+            self.assertEqual(sandbox.protect_app_data([a, b, missing], log=lambda m: None), [])
+        self.assertEqual(calls, [("b", sandbox.PROTECT_TREE)])
+        with mock.patch.object(sandbox, "set_label", side_effect=OSError(5, "denied")), \
+                mock.patch.object(sandbox, "protected", return_value=False):
+            failed = sandbox.protect_app_data([b], log=lambda m: None)
+        self.assertEqual(len(failed), 1)
+        self.assertIn(str(b), failed[0])
+        # 设置里关掉：只撤标过的
+        calls.clear()
+        with mock.patch.object(sandbox, "set_label", side_effect=lambda p, sddl: calls.append((Path(p).name, sddl))), \
+                mock.patch.object(sandbox, "protected", side_effect=lambda p: Path(p).name == "a"):
+            self.assertEqual(sandbox.protect_app_data([a, b, missing], log=lambda m: None, on=False), [])
+        self.assertEqual(calls, [("a", "S:")])
+
+    def test_setting(self):
+        self.assertTrue(common.load_settings().get("protect_app_data", True) in (True, False))
+        self.assertEqual(gui.more_settings_env({"protect_app_data": False}), {"PROTECT_APP_DATA": "0"})
+        self.assertEqual(gui.more_settings_env({"protect_app_data": True}), {"PROTECT_APP_DATA": "1"})
+        self.assertIn('id="more-protect_app_data"', JS)
+        src = (APP / "gui.py").read_text(encoding="utf-8")
+        self.assertIn('"protect_app_data": s.get("protect_app_data", True)', src)
+        self.assertIn("sandbox.protect_app_data, common.SANDBOX_APP_DATA, log, on", src)     # 保存时马上加上 / 撤掉
+        self.assertIn('app_data_on=S.get("protect_app_data", True)', (APP / "chat.py").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(ON_WINDOWS, "只有 Windows 有这种沙盒")
+    def test_low_process_cannot_read_a_profile(self):
+        tmp = _support.temp_dir("appdata-live-")
+        self.addCleanup(_support.rmtree, tmp)
+        prof = tmp / "User Data"
+        (prof / "Default" / "Network").mkdir(parents=True)
+        (prof / "Local State").write_text('{"os_crypt": {"encrypted_key": "FAKE"}}', encoding="utf-8")
+        (prof / "Default" / "Network" / "Cookies").write_bytes(b"SQLite format 3\0FAKE")
+        self.assertFalse(sandbox.protected(prof))
+        self.assertEqual(sandbox.protect_app_data([prof], log=lambda m: None), [])
+        self.assertTrue(sandbox.protected(prof))
+        (prof / "Default" / "Network" / "Cookies-journal").write_bytes(b"new file after labelling")
+        ws = tmp / "ws"
+        ws.mkdir()
+        sandbox.set_label(ws, sandbox.LOW_TREE)
+        code = ("import os\np=r'%s'\n"
+                "def t(n,f):\n try:\n  f();print(n,'OK')\n except Exception:\n  print(n,'DENIED')\n"
+                "t('state',lambda:open(os.path.join(p,'Local State')).read())\n"
+                "t('cookies',lambda:open(os.path.join(p,'Default','Network','Cookies'),'rb').read())\n"
+                "t('journal',lambda:open(os.path.join(p,'Default','Network','Cookies-journal'),'rb').read())\n"
+                "t('list',lambda:os.listdir(p))\n") % prof
+        out = tmp / "out.txt"
+        run_low(code, ws, out)
+        res = out.read_text(errors="replace")
+        for what in ("state", "cookies", "journal", "list"):
+            self.assertIn(f"{what} DENIED", res)
+        self.assertIn("FAKE", (prof / "Local State").read_text(encoding="utf-8"))     # 你自己的程序照常能读
+        # 设置里关掉：里面的文件一起撤掉，沙盒又能读（等于没装这个功能之前）
+        self.assertEqual(sandbox.protect_app_data([prof], log=lambda m: None, on=False), [])
+        self.assertFalse(sandbox.protected(prof))
+        run_low(code, ws, out)
+        res = out.read_text(errors="replace")
+        for what in ("state", "cookies", "journal", "list"):
+            self.assertIn(f"{what} OK", res)
+
+
 if __name__ == "__main__":
     unittest.main()

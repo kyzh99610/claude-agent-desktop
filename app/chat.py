@@ -559,11 +559,12 @@ async def start_sandbox():
     返回 key 转发；沙盒关着（或这台电脑用不了）返回 None；开着却没准备好返回 False：不启动（以前照原来的方式跑，只提示一句）。"""
     if not (sandbox.supported() and S.get("sandbox", True)):
         return None
-    from common import ENV_FILE, HOME_WS, PRIVATE, SANDBOX_USER_SECRETS
+    from common import ENV_FILE, HOME_WS, PRIVATE, SANDBOX_APP_DATA, SANDBOX_USER_SECRETS
     st = await asyncio.to_thread(sandbox.prepare, root=Path(__file__).resolve().parent.parent, home=CLAUDE_HOME,
                                  workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
                                  secrets=[ENV_FILE, PRIVATE],
-                                 user_secrets=SANDBOX_USER_SECRETS, log=lambda m: None)
+                                 user_secrets=SANDBOX_USER_SECRETS, app_data=SANDBOX_APP_DATA,
+                                 app_data_on=S.get("protect_app_data", True), log=lambda m: None)
     if not st.get("ok"):
         print(_t('{0}  {1}。为了安全，这次没有启动 Agent：不进沙盒的话，它跑的命令有可能读到你的 API key。{2}', RED, st.get('problem') or _t('安全沙盒没准备好'), RESET))
         print(_t("  可以重启再试；要先用起来，打开图形界面（gui.bat），在 设置 → 更多设置 里把“Windows 安全沙盒”关掉，再运行这里。"))

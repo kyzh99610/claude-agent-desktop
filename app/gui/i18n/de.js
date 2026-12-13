@@ -190,6 +190,7 @@
  "保存": "Speichern",
  "保存偏好": "Präferenzen speichern",
  "保存设置": "Einstellungen speichern",
+ "保护浏览器和聊天软件的数据（推荐）：沙盒里的 Agent 读不到 Edge、Chrome 等浏览器存的 cookie 和密码，也读不到聊天软件、VS Code、密码管理器的登录信息。你自己用这些软件不受影响；万一哪个浏览器存不住登录状态了，关掉这个试试": "Browser- und Chat-App-Daten schützen (empfohlen): Der Agent in der Sandbox kann die von Edge, Chrome und anderen Browsern gespeicherten Cookies und Passwörter sowie die Anmeldungen von Chat-Apps, VS Code und Passwort-Managern nicht lesen. Deine eigene Nutzung dieser Apps ist nicht betroffen; falls ein Browser dich nicht mehr angemeldet hält, schalte das hier probeweise aus",
  "修改": "Ändern",
  "假设所选时间里的全部 token 都用这个模型，大概要花多少。用来比较换模型能省多少（实际效果还要看任务难度）。": "Angenommen, alle Token des gewählten Zeitraums wären mit diesem Modell verarbeitet worden: ungefähr das würde es kosten. Damit kannst du vergleichen, wie viel ein Modellwechsel spart (die tatsächliche Wirkung hängt auch von der Schwierigkeit der Aufgabe ab).",
  "做个小工具": "Ein kleines Tool bauen",

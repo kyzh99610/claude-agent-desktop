@@ -236,13 +236,39 @@ def protect_user_secrets(paths: list[Path], log=print) -> list[str]:
     return failed
 
 
+def protected(path) -> bool:
+    """这个文件夹自己已经带着“低级别不准读写、往里传”的标记（PROTECT_TREE；Windows 会把写法整理成 NWNRNX）。"""
+    label = get_label(path)
+    return "ML;OICI;" in label and ";ME)" in label and "NR" in label and "NW" in label
+
+
+def protect_app_data(paths: list[Path], log=print, on: bool = True) -> list[str]:
+    """浏览器、聊天软件这些存登录状态的大文件夹（common.SANDBOX_APP_DATA）：整个标成沙盒不准读写。
+    动辄几万个文件，每次都标一遍太慢：文件夹自己已经带着标记就跳过（里面新建的文件自动带上），没有才整个标一遍（第一次几秒）。
+    on=False（设置里关掉了）：把标过的撤掉（里面的文件一起）。返回标不上 / 撤不掉的（比如个别文件被锁着，只记一笔）。"""
+    failed = []
+    for p in paths:
+        try:
+            if not p.is_dir() or protected(p) == on:
+                continue
+            log(f"sandbox: {'protecting' if on else 'unprotecting'} {p}")
+            set_label(p, PROTECT_TREE if on else "S:")
+        except OSError as e:
+            failed.append(f"{p}（{e}）")
+            log(f"sandbox: could not {'protect' if on else 'unprotect'} {p}: {e!r}")
+    return failed
+
+
 def prepare(*, root: Path, home: Path, workspaces: list[Path], secrets: list[Path],
-            user_secrets: list[Path] | None = None, log=print) -> dict:
+            user_secrets: list[Path] | None = None, app_data: list[Path] | None = None, app_data_on: bool = True,
+            log=print) -> dict:
     """打好所有标记，准备好低级别的 Claude 程序。第一次要把工作文件夹里已有的文件都改一遍（大文件夹要几十秒），
     之后只在换了新文件夹时才做；存密钥的文件每次启动都再标一遍（便宜）。返回 STATE。"""
     STATE.update(ok=False, problem="", cli="", tmp="", warnings=[])
     if supported() and user_secrets:
         STATE["warnings"] = protect_user_secrets(user_secrets, log)
+    if supported() and app_data:
+        STATE["warnings"] += protect_app_data(app_data, log, on=app_data_on)
     if not supported():
         STATE["problem"] = _t("不是 Windows，没有这种沙盒")
         return STATE

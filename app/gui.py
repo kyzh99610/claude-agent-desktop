@@ -420,7 +420,8 @@ def prepare_sandbox() -> dict:
     return sandbox.prepare(root=ROOT, home=CLAUDE_HOME,
                            workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
                            secrets=[ENV_FILE, common.PRIVATE],
-                           user_secrets=SANDBOX_USER_SECRETS, log=log)
+                           user_secrets=SANDBOX_USER_SECRETS, app_data=common.SANDBOX_APP_DATA,
+                           app_data_on=(RUNNER.s if RUNNER else load_settings()).get("protect_app_data", True), log=log)
 PORT = 0
 STARTED = str(int(time.time()))
 
@@ -2890,6 +2891,7 @@ def settings_json(s: dict) -> dict:
         "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
             "idle_compact": s.get("idle_compact", True), "sandbox": s.get("sandbox", True),
+            "protect_app_data": s.get("protect_app_data", True),
             "monthly_credit": ledger.monthly_credit(), "cycle_day": ledger._cycle_day(),
             "workspace_id": s.get("workspace_id") or ""},
     }
@@ -2913,7 +2915,8 @@ def more_settings_env(more: dict) -> dict | str:
         if more["batch_effort"] not in EFFORTS:
             return _t("批量处理的思考深度不对，请重新选一下")
         out["BATCH_EFFORT"] = more["batch_effort"]
-    for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact"), ("SANDBOX", "sandbox")):
+    for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact"), ("SANDBOX", "sandbox"),
+                     ("PROTECT_APP_DATA", "protect_app_data")):
         if key in more:
             out[env] = "1" if flag(more[key]) else "0"
     if "workspace_id" in more:
@@ -3421,6 +3424,7 @@ async def api_save_settings(request):
     if lang_changed and (RUNNER.busy or RUNNER.queue or RESTART.is_set()):
         return fail(_t("Agent 正在干活，等它做完再换语言（换语言要重启后台）"))
     old_model, old_effort = RUNNER.s["main_model"], RUNNER.s["main_effort"]
+    old_app_data = RUNNER.s.get("protect_app_data", True)
     # 审批方式马上切换（正在干活的这一轮也立刻按新的来）。以前只写进 .env，界面显示已改，这一轮剩下的时间还是旧的档位
     await RUNNER.set_approval(mode)
     update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
@@ -3437,6 +3441,13 @@ async def api_save_settings(request):
     # 再去设置里改个每日上限，对话就被悄悄换回 Opus，缓存要重写，也没像手动换模型那样提醒要多花多少
     changed = model != old_model or effort != old_effort
     notes = [_t("已保存。花费上限、审批方式、外接工具下一句话就按新的来。")]
+    if RUNNER.s.get("protect_app_data", True) != old_app_data and sandbox.supported():
+        # 马上加上 / 撤掉浏览器、聊天软件数据上的标记（第一次加要几秒），不用等下次启动
+        on = RUNNER.s.get("protect_app_data", True)
+        bad = await asyncio.to_thread(sandbox.protect_app_data, common.SANDBOX_APP_DATA, log, on)
+        notes.append(_t("浏览器和聊天软件的数据已经加上保护。") if on else _t("浏览器和聊天软件的数据上的保护已经撤掉。"))
+        if bad:
+            notes.append(_t('有 {0} 处没弄成：{1}', len(bad), '；'.join(bad)[:200]))
     if changed and RUNNER.busy:
         notes.append(_t("Agent 正在干活，当前对话先不换模型；新对话会用新的默认设置。"))
     elif changed:
