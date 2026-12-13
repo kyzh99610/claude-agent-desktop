@@ -15,7 +15,6 @@ import os
 import threading
 import time
 
-import common
 from common import LOGS
 from common import _t  # noqa: E402
 
@@ -533,7 +532,7 @@ def cycle_summary() -> str:
     pct = spent / credit * 100 if credit else 0
     start = cycle_start()
     line = _t("本周期（{0}起）本机估算已用 ${1:.2f} / ${2:.0f}（{3:.0f}%）",
-              f"{start:%b} {start.day}" if common.UI_LANG == "en" else f"{start:%m月%d日}", spent, credit, pct)
+              _t("{0}月{1}日", f"{start:%m}", f"{start:%d}"), spent, credit, pct)
     if pct >= 80:
         line += _t("\n  [提醒] 额度快用完了：可以在图形界面的 设置 里把默认模型换成 Sonnet，花费大约减半。")
     return line

@@ -203,9 +203,9 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 }
 .side-btn .ic { width: 15px; height: 15px; flex: none; }
 .side-btn:hover { border-color: var(--accent); color: var(--accent); }
-/* 英文的按钮字比中文长（Requests、Settings）：排成两行两列，不挤在一起 */
-html[lang="en"] .side-actions { flex-wrap: wrap; }
-html[lang="en"] .side-btn { flex: 1 1 calc(50% - 3px); }
+/* 中文以外的按钮字比中文长（Requests、Einstellungen）：排成两行两列，不挤在一起；字太长时缩一点、不换行 */
+html:not([lang^="zh"]) .side-actions { flex-wrap: wrap; }
+html:not([lang^="zh"]) .side-btn { flex: 1 1 calc(50% - 3px); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #scrim { display: none; }
 
 /* ---------- 顶栏 ---------- */

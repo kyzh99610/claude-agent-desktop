@@ -24,71 +24,59 @@ CLAUDE_HOME = ROOT / ".claude-home"     # SDK 专用的配置目录（与你的 
 ENV_FILE = ROOT / ".env"
 
 
-# ---------------------------------------------------------------- 界面语言（2026-12-12 加英文界面）
-# 中文是原文；选了英文时按 app/i18n_en.json 查英文。没设过时跟 Windows 的显示语言走（中文 Windows → 中文，其他 → 英文）。
+# ---------------------------------------------------------------- 界面语言（2026-12-12，多语言）
+# 中文是原文；其他语言按 app/i18n/<语言>.json 查，没翻的退回英文。没设过（或设成“跟随系统”）时跟 Windows 的显示语言走。
+# 语言列表、跟系统、查表都在 i18n_lite.py（只用自带库，命令行脚本没装依赖时也要用）。
 # 换语言时后台会重启（模块里现成的文字表要按新语言重新生成）
-LANGS = ("zh", "en")
-
-
-def system_lang() -> str:
-    try:
-        import ctypes
-        return "zh" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04 else "en"   # 0x04：中文
-    except Exception:  # noqa: BLE001  （不是 Windows）
-        return "zh"
+import i18n_lite  # noqa: E402
+from i18n_lite import LANG_ENGLISH, LANG_NATIVE, LANG_ZH, LANGS, match_lang, normalize, system_lang  # noqa: E402,F401
 
 
 def env_lang() -> str:
-    forced = os.environ.get("CLAUDE_UI_LANG", "").strip().lower()      # 测试用：固定语言
-    if forced in LANGS:
-        return forced
-    try:
-        v = str(dotenv_values(ENV_FILE).get("LANGUAGE") or "").strip().lower()
-    except Exception:  # noqa: BLE001
-        v = ""
-    return v if v in LANGS else system_lang()
+    return i18n_lite.env_lang(ENV_FILE)
 
 
 UI_LANG = env_lang()
-_EN: dict | None = None
-# 英文的单复数：“1 files” → “1 file”（只认这些词，$1、11 不算）
-_ONE_RE = re.compile(r"(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b")
+_DICTS: dict = {}
 
 
 def _t(key: str, *args) -> str:
-    """界面上的一句话：key 是中文原文（原来的 f-string 改成 {0}、{1}…，args 依次填进去）。英文界面查 i18n_en.json，
-    查不到就用中文（不会报错）。"""
-    global _EN
-    if UI_LANG == "en":
-        if _EN is None:
-            try:
-                _EN = json.loads(Path(__file__).with_name("i18n_en.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                _EN = {}
-        tr = _EN.get(key)
-        if tr:
-            try:
-                return _ONE_RE.sub(r"\g<1>1 \g<2>", tr.format(*args)) if args else tr
-            except (IndexError, KeyError, ValueError):      # 英文写坏了占位符：退回中文，不让一句提示把程序弄崩
-                pass
-    return key.format(*args) if args else key
+    """界面上的一句话：key 是中文原文（原来的 f-string 改成 {0}、{1}…，args 依次填进去）。别的语言查对照表，
+    查不到就退回英文、再不行用中文（不会报错）。"""
+    return i18n_lite.translate(UI_LANG, key, args, _DICTS)
+
+
+def _tx(ident: str, zh: str) -> str:
+    """同一个中文在别的语言里要不同说法时：按编号查（@xxx），中文界面和查不到时用 zh。"""
+    hit = i18n_lite.lookup(UI_LANG, ident, _DICTS)
+    return hit[0] if hit else zh
+
+
+def lang_name() -> str:
+    return LANG_ENGLISH.get(UI_LANG, "English")
 
 
 def prompt_for_lang(text: str) -> str:
-    """系统提示按界面语言调整：中文原样；英文界面把“用中文回答”改成用英文，再加一段英文说明。"""
-    if UI_LANG != "en":
+    """系统提示按界面语言调整：中文原样；别的语言把“用简体中文回答”改成用那种语言，再加一段英文说明。"""
+    if UI_LANG == "zh":
         return text
-    return (text.replace("用简体中文回答", "用英文回答").replace("description 参数也必须用中文写", "description 参数用英文写")
+    zh_name = LANG_ZH.get(UI_LANG, "英文")
+    return (text.replace("用简体中文回答", f"用{zh_name}回答").replace("description 参数也必须用中文写", f"description 参数用{zh_name}写")
             + lang_note())
 
 
 def lang_note() -> str:
-    """英文界面时加进系统提示：上面的说明是中文写的，但要用英文回答、写报告。"""
-    if UI_LANG != "en":
+    """不是中文界面时加进系统提示：上面的说明是中文写的，但要用用户的语言回答、写报告。"""
+    if UI_LANG == "zh":
         return ""
-    return ("\n\nLANGUAGE: The user reads English. The instructions above are written in Chinese, but always talk to the "
-            "user in English: replies, questions, plans, progress notes, reports, summaries and file contents meant for "
-            "the user. Keep code identifiers, commands and file paths as they are.")
+    name = lang_name()
+    return (f"\n\nLANGUAGE: The user reads {name}. The instructions above are written in Chinese, but always talk to the "
+            f"user in {name}: replies, questions, plans, progress notes, reports, summaries and file contents meant for "
+            f"the user. This includes labels the instructions ask for in Chinese, such as 属实 / 部分属实 / 不属实 / 存疑 "
+            f"(true / partly true / false / doubtful), 已作废 (void), 未核实 (unverified) and the 核对结果 (check results) "
+            f"section: write them in {name}. Keep code identifiers, commands and file paths as they are.")
+
+
 # 默认工作文件夹：放“我的偏好”（CLAUDE.md）和技能。选了别的文件夹时，它也会一起加载，偏好和技能到哪都能用
 HOME_WS = ROOT / "workspace"
 WORKSPACES_FILE = CLAUDE_HOME / "workspaces.json"   # 最近用过的文件夹、各自能不能自动存档
@@ -315,7 +303,8 @@ def load_settings() -> dict:
         # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
         "sandbox": g("SANDBOX", "1").strip() != "0",
         # 界面语言：zh / en；没设过跟 Windows 的显示语言走
-        "language": (g("LANGUAGE") or "").strip().lower() if (g("LANGUAGE") or "").strip().lower() in LANGS else system_lang(),
+        # 界面语言：语言代码；空的 = 跟随系统
+        "language": normalize(g("LANGUAGE")),
         # 闲置压缩：对话放着快 1 小时（缓存快过期）就趁缓存还在先压缩，回来时不用按 2 倍价把整段内容重写进缓存。
         # 对话内容（不算系统提示和工具说明）少于这么多 token 时不压缩：重写也不贵，压缩反而亏
         "idle_compact": g("IDLE_COMPACT", "1").strip() != "0",
@@ -397,7 +386,7 @@ def _local_time(utc_text: str) -> str:
         return utc_text
     try:
         t = dt.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}+00:00").astimezone()
-        return f"{t:%b} {t.day} {t:%H:%M}" if UI_LANG == "en" else f"{t.month}月{t.day}日 {t:%H:%M}"
+        return _t("{0}月{1}日 {2}", t.month, t.day, f"{t:%H:%M}")      # 各语言的日期写法在对照表里（en：12/1 08:00）
     except ValueError:
         return utc_text
 
@@ -558,44 +547,44 @@ DELETE_VERBS = {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri"}
 FORBIDDEN = [
     # format 只拦“格式化磁盘”（format C:），不拦 PowerShell 的 Format-Table / Format-List 和 git log --format
     (r"(?<![-\w])format(\.com)?\s+[a-z]:|\b(format-volume|clear-disk|initialize-disk|diskpart|bcdedit|vssadmin"
-     r"|cipher\s+/w|shutdown|takeown)\b", "磁盘、系统或开关机相关的危险操作"),
-    (r"\breg(\.exe)?\s+(add|delete|import)\b|\bset-itemproperty\b[^\n]*hk(lm|cu):", "修改注册表"),
-    (r"\bschtasks\b[^\n]*/create|\bregister-scheduledtask\b", "创建开机或定时任务"),
-    (r"\bset-executionpolicy\b|\bsetx\b", "修改系统设置或永久环境变量"),
+     r"|cipher\s+/w|shutdown|takeown)\b", _t("磁盘、系统或开关机相关的危险操作")),
+    (r"\breg(\.exe)?\s+(add|delete|import)\b|\bset-itemproperty\b[^\n]*hk(lm|cu):", _t("修改注册表")),
+    (r"\bschtasks\b[^\n]*/create|\bregister-scheduledtask\b", _t("创建开机或定时任务")),
+    (r"\bset-executionpolicy\b|\bsetx\b", _t("修改系统设置或永久环境变量")),
     (r"(curl|wget|iwr|invoke-webrequest|irm|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|iex|invoke-expression|"
-     r"powershell|pwsh|python|cmd)\b", "下载网上的脚本并直接运行"),
+     r"powershell|pwsh|python|cmd)\b", _t("下载网上的脚本并直接运行")),
     # .env.local、.env.bak 这些副本也算（以前只认 .env 本身，cat .env.local 直接放行，2026-12-03 /audit 实测）；
     # 示例配置 .env.example 这类不放密钥，照样能看
-    (r"(^|[\s\\/'\"=(,:])\.env(?![\w])(?!\.(example|sample|template|dist)\b)", "读取或修改 .env（里面存着你的 API key）"),
-    (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", "读取 API key 或 Agent 自己的配置和对话记录"),
+    (r"(^|[\s\\/'\"=(,:])\.env(?![\w])(?!\.(example|sample|template|dist)\b)", _t("读取或修改 .env（里面存着你的 API key）")),
+    (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", _t("读取 API key 或 Agent 自己的配置和对话记录")),
     # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子（cd .claude && cat > settings.json 这种分开写的也算）
     (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json|\.claude\b[^\n]*\bsettings[\w.-]*\.json"
-     r"|\bsettings[\w.-]*\.json[^\n]*\.claude\b|\.claude[\\/]+agents\b", "修改 Agent 自己的权限设置"),
+     r"|\bsettings[\w.-]*\.json[^\n]*\.claude\b|\.claude[\\/]+agents\b", _t("修改 Agent 自己的权限设置")),
     # 自动存档用的 .git：删了就没法撤销；钩子、fsmonitor 会被程序自己存档时的 git 命令执行
     (r"\b(rm|rmdir|rd|del|erase|remove-item|ri|mv|move|move-item)\b[^\n]*(^|[\s'\"\\/])\.git([\\/\s'\"]|$)"
-     r"|\.git[\\/]+(hooks|config)\b|\bgit\s+config\b[^\n]*core\.(hookspath|fsmonitor)", "改动自动存档用的 .git"),
+     r"|\.git[\\/]+(hooks|config)\b|\bgit\s+config\b[^\n]*core\.(hookspath|fsmonitor)", _t("改动自动存档用的 .git")),
     # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西
     (r"\.\.[\\/]+(app|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
-     "修改或读取程序自己的文件"),
-    (r"(^|[\s'\"=(,])\.\.[\\/]*\*|\.\.[\\/]+\.[^\\/\s]*[*?]", "用通配符在程序自己的文件夹里找东西"),
+     _t("修改或读取程序自己的文件")),
+    (r"(^|[\s'\"=(,])\.\.[\\/]*\*|\.\.[\\/]+\.[^\\/\s]*[*?]", _t("用通配符在程序自己的文件夹里找东西")),
     # Agent 的命令行里有 CLAUDE_CONFIG_DIR（指向程序的配置文件夹），顺着它就能找到 .env
-    (r"claude_config_dir", "读取 Agent 自己的配置"),
+    (r"claude_config_dir", _t("读取 Agent 自己的配置")),
     # 图形界面的本机端口：拿到页面口令就能自己批准自己的操作、改花费上限
     # （端口号单独出现也算，curl 的 127.0.0.1:[18765-18765] 这种网址通配写法以前能绕过；本机地址后面跟通配符的也拦）
     (rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b|(?<!\d){GUI_PORT}(?!\d)"
-     r"|(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[\[{]", "访问助手自己的控制台"),
+     r"|(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[\[{]", _t("访问助手自己的控制台")),
     # 存密码、密钥的地方；以及你电脑上 Claude Code 自己的登录信息（~/.claude）
     (r"[\\/]\.(ssh|aws|gnupg|azure|kube|docker|cargo)([\\/]|\b)|\.git-credentials|(^|[\s\\/'\"])[._]netrc\b"
      r"|\.npmrc\b|\.pypirc\b|\.credentials\.json|[\\/]gcloud([\\/]|\b)|[\\/]\.config[\\/]gh\b"
      r"|(users[\\/][^\\/\s'\"]+|~|\$home|\$env:userprofile|%userprofile%)[\\/]\.claude([\\/]|\.json|\b)",
-     "读取存密码、密钥的地方"),
+     _t("读取存密码、密钥的地方")),
     # 另起一个 Claude 程序（比如 skill-creator 技能里的评测脚本会调用 claude -p）：它不受本程序的花费上限和安全规则管
     (r"(^|[\s;&|(])claude(\.exe)?\s+(-p|--print|-c|--continue|-r|--resume)\b"
      r"|skill-creator[\\/]+scripts[\\/]+(run_eval|run_loop|improve_description)\.py",
-     "另起一个 Claude 程序（不受本程序的花费上限和安全规则保护）"),
+     _t("另起一个 Claude 程序（不受本程序的花费上限和安全规则保护）")),
     # 先 cd .. 再删，或者删的路径里带 ..：删的是工作文件夹外面的东西
     (r"\b(rm|rmdir|rd|del|erase|remove-item|ri)\b[^\n]*\.\.[\\/]|\bcd\s+\.\.[^\n]*\b(rm|rmdir|rd|del|erase|remove-item|ri)\b",
-     "删除工作文件夹外面的东西"),
+     _t("删除工作文件夹外面的东西")),
     # 技能、自定义命令文件：技能文件头里的 hooks、正文里的 ! 命令在加载时直接运行，不经过本程序的安全检查（官方文档写明），
     # 调用技能又免审批。以前 Agent 能用命令往 .claude/skills 里写一个，再调用它绕开全部检查（2026-12-02 审查发现）。
     # 只拦“往里写、删、搬进去”；读技能、运行技能自带的脚本照常。新建或改技能用写文件工具（内容会先检查）
@@ -605,7 +594,7 @@ FORBIDDEN = [
      r"[^|;&\n]*\.claude[\\/]+(skills|commands)\b|\bgit\s+clone\b[^|;&\n]*\.claude[\\/]+(skills|commands)\b"
      r"|\b(sed|perl)\s+(-\w+\s+)*-i[^|;&\n]*\.claude[\\/]+(skills|commands)\b"
      r"|open\(\s*['\"][^'\"]*\.claude[\\/]+(skills|commands)[^'\"]*['\"]\s*,\s*['\"][wax]",
-     "用命令改技能或自定义命令文件（技能里的命令和钩子不经过安全检查）；要新建或改技能，请用写文件工具"),
+     _t("用命令改技能或自定义命令文件（技能里的命令和钩子不经过安全检查）；要新建或改技能，请用写文件工具")),
 ]
 
 
@@ -725,24 +714,24 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
         if any(re.search(pattern, t, re.IGNORECASE) for t in texts):
             return "forbid", reason
     if any(_port_hit(t) for t in (cmd, *forms)):
-        return "forbid", "访问助手自己的控制台"
+        return "forbid", _t("访问助手自己的控制台")
     walks = [_cd_walk(t) for t in (cmd, *forms)]
     where = "forbid" if "forbid" in walks else "outside" if "outside" in walks else ""
     if where == "forbid":
-        return "forbid", "进到程序自己的文件夹或存密码、密钥的文件夹里去读写"
+        return "forbid", _t("进到程序自己的文件夹或存密码、密钥的文件夹里去读写")
     # 程序文件夹换个写法（绝对路径、/c/…、短文件名、通配符代替几个字）、密钥文件名用通配符拼：以前只认 ../ 开头的写法
     for text in (cmd, re.sub(r"['\"`^]", "", cmd), *forms):
         for tok in _path_tokens(text):
             if _points_into_root(tok):
-                return "forbid", "读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）"
+                return "forbid", _t("读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）")
             if _wildcard_secret(tok):
-                return "forbid", "用通配符去找 API key、口令这类文件"
+                return "forbid", _t("用通配符去找 API key、口令这类文件")
             if re.search(r"(^|[\\/])\.\.([\\/]|$)", tok) and not Path(_expand(tok)).is_absolute():
                 # 带 .. 的相对路径也算出真实位置：默认工作文件夹的上一层就是程序文件夹，grep -r KEY .. 以前只“先问”，
                 # 全部放行档下会直接在程序文件夹里搜到 key（2026-12-02 审查发现）
                 try:
                     if protected_reason((WORKSPACE / _expand(tok)).resolve()):
-                        return "forbid", "读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）"
+                        return "forbid", _t("读写程序自己的文件夹（里面有你的 API key、对话记录和程序代码）")
                 except OSError:
                     pass
     parts = [p for p in re.split(r"&&|\|\||;|\||&|\n", cmd) if p.strip()]
@@ -753,7 +742,7 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
             words = part.strip().split()
             verb = words[0].lower().strip("'\"").removesuffix(".exe")
             if verb in DELETE_VERBS and any(_dangerous_delete_target(w) for w in words[1:]):
-                return "forbid", "删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西"
+                return "forbid", _t("删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西")
     if escaped:
         return "ask", ""        # 引号外面用了转义（bash 会把它还原成别的字）：不自动放行
     # 下面这些写法可能藏着别的命令、变量或工作文件夹外的路径：不自动放行
@@ -776,7 +765,7 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
         if len(words) == 2 and head in VERSION_PROGRAMS and words[1] in VERSION_FLAGS:
             continue
         return "ask", ""
-    return "allow", "只读命令"
+    return "allow", _t("只读命令")
 
 
 def _resolve(raw: str) -> Path:
@@ -932,9 +921,9 @@ SECRET_REF = re.compile(
 def protected_reason(p: Path) -> str | None:
     """这个路径能不能给 Agent 读写。返回不能的原因，能则返回 None。"""
     if odd_path(str(p)):
-        return "不支持 \\\\?\\ 和网络共享这类特殊路径写法（安全检查认不清它指向哪里），请用普通路径。"
+        return _t("不支持 \\\\?\\ 和网络共享这类特殊路径写法（安全检查认不清它指向哪里），请用普通路径。")
     if any(p == d or d in p.parents for d in USER_SECRET_DIRS) or (p.parent == Path.home() and p.name.lower() == ".claude.json"):
-        return "这里是你电脑上其他程序（Claude Code、GitHub、Google Cloud）的登录信息，Agent 不能读写。"
+        return _t("这里是你电脑上其他程序（Claude Code、GitHub、Google Cloud）的登录信息，Agent 不能读写。")
     root, ws, home = ROOT.resolve(), WORKSPACE.resolve(), HOME_WS.resolve()
     in_ws = p == ws or ws in p.parents
     in_home = p == home or home in p.parents    # 默认文件夹（偏好、技能）不管选了哪个文件夹都能用
@@ -942,11 +931,11 @@ def protected_reason(p: Path) -> str | None:
     if p == plans or plans in p.parents:
         return None    # /plan 方案模式把方案草稿写在这里（只有方案文字，没有密钥）
     if (p == root or root in p.parents) and not (in_ws or in_home):
-        return "这是程序自己的文件夹（里面有用户的 API key、对话记录和程序代码），Agent 不能读写。"
+        return _t("这是程序自己的文件夹（里面有用户的 API key、对话记录和程序代码），Agent 不能读写。")
     if p.name.lower().startswith(".env"):
-        return ".env 文件可能存着密钥，Agent 不能读写。"
+        return _t(".env 文件可能存着密钥，Agent 不能读写。")
     if any(part.lower() in SENSITIVE_PARTS for part in p.parts):
-        return "这里存着密码或密钥，Agent 不能读写。"
+        return _t("这里存着密码或密钥，Agent 不能读写。")
     return None
 
 
@@ -965,20 +954,20 @@ async def guard_paths(input_data, tool_use_id, context):
     if name in ("Bash", "PowerShell"):
         verdict, reason = command_policy(ti.get("command", ""), shell="powershell" if name == "PowerShell" else "bash")
         if verdict == "forbid":
-            return _deny(f"这条命令被安全规则拦下（{reason}）。请换一种更安全的做法；确实需要的话，先向用户解释并请用户自己操作。")
+            return _deny(_t('这条命令被安全规则拦下（{0}）。请换一种更安全的做法；确实需要的话，先向用户解释并请用户自己操作。', reason))
         return {}
     if name in ("WebFetch", "mcp__browser__browser_navigate", "mcp__browser__browser_tabs"):
         url = str(ti.get("url") or "")
         if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE) or _port_hit(url):
-            return _deny("不能打开助手自己的控制页面。")
+            return _deny(_t("不能打开助手自己的控制页面。"))
         if re.match(r"\s*(view-source:)?file:", url, re.IGNORECASE):
             # 本机文件网址不经过路径检查（file:///…/程序文件夹/.env 以前钩子直接放行，只是浏览器工具自己默认不开）
-            return _deny("不能用网址打开本机文件，请用读文件工具（会先检查路径）。")
+            return _deny(_t("不能用网址打开本机文件，请用读文件工具（会先检查路径）。"))
         return {}
     if name in ("Grep", "Glob"):
         raw_scope = str(ti.get("path") or "")
         if raw_scope and (odd_path(raw_scope) or odd_path(_expand(raw_scope))):
-            return _deny("不支持这种路径写法，请用普通路径。")
+            return _deny(_t("不支持这种路径写法，请用普通路径。"))
         scopes = _candidates(raw_scope) if raw_scope else [WORKSPACE.resolve()]
         if name == "Glob":
             # 文件名规则本身写成绝对路径（或带 ..）时，Claude 程序按它定搜索范围，path 不起作用：把规则里通配符前面那段也当搜索范围查
@@ -990,7 +979,7 @@ async def guard_paths(input_data, tool_use_id, context):
                     scopes.append(_resolve(str(sc / base) if not Path(base).is_absolute() else base))
         pattern = f"{ti.get('pattern') or ''} {ti.get('glob') or ''}"     # 搜索内容和文件名过滤都要看
         if re.search(r"\.e\*|\.env|claude-home|sk-ant|anthropic_api_key", pattern, re.IGNORECASE):
-            return _deny("不能搜索密钥相关的内容。")
+            return _deny(_t("不能搜索密钥相关的内容。"))
         for scope in scopes:
             why = _scope_problem(scope)
             if why:
@@ -999,12 +988,12 @@ async def guard_paths(input_data, tool_use_id, context):
     raw = ti.get("file_path") or ti.get("notebook_path") or ""
     if raw and ":" in re.sub(r"^\s*([a-zA-Z]:|[\\/][a-zA-Z](?=[\\/]))", "", str(raw)):
         # 盘符之外的冒号是 Windows 的“备用数据流”：settings.json::$DATA 实际写的就是 settings.json，以前能绕过权限设置的检查
-        return _deny("文件名里不能有冒号（Windows 会把它当成同一个文件的另一个数据流）。")
+        return _deny(_t("文件名里不能有冒号（Windows 会把它当成同一个文件的另一个数据流）。"))
     if not raw and name.startswith("mcp__browser__"):
         raw = ti.get("filename") or ""      # 截图、网页快照能存成文件：也不能写到程序文件夹、权限设置里
     if raw:
         if odd_path(raw) or odd_path(_expand(raw)):
-            return _deny("不支持 \\\\?\\ 和网络共享这类特殊路径写法，请用普通路径。")
+            return _deny(_t("不支持 \\\\?\\ 和网络共享这类特殊路径写法，请用普通路径。"))
         cands = _candidates(raw)
         for p in cands:
             why = protected_reason(p)
@@ -1014,24 +1003,24 @@ async def guard_paths(input_data, tool_use_id, context):
         # 路径里夹 ./ 的（.././.env）先收拢再查：以前写进 CLAUDE.md 的 @.././.env 导入能过（只是辅助检查，挡不住自己拼路径的程序）
         if name != "Read" and content and (SECRET_REF.search(content)
                                            or SECRET_REF.search(re.sub(r"(?<=[\\/])\.[\\/]+", "", content))):
-            return _deny("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。")
+            return _deny(_t("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。"))
         if name != "Read" and content and any(
                 a.lower() == ".claude" and b.lower() in ("skills", "commands") for p in cands for a, b in zip(p.parts, p.parts[1:])) \
                 and re.search(r"(?m)^\s*(hooks|allowed[-_]tools)\s*:|!`", content):
             # 技能文件头里的 hooks（调用后整段对话都生效）、allowed-tools（给工具开免审批）、正文里的 !`命令`：
             # 都不经过本程序的安全检查（2026-12-02 审查发现）。普通技能（说明 + 脚本）照常能写
-            return _deny("技能和自定义命令文件里不能带 hooks、allowed-tools 或 !`命令`（它们不经过安全检查）。")
+            return _deny(_t("技能和自定义命令文件里不能带 hooks、allowed-tools 或 !`命令`（它们不经过安全检查）。"))
         for p in cands:
             if name != "Read" and any(part.lower() == ".git" for part in p.parts):
-                return _deny(".git 是自动存档用的，不允许修改。")
+                return _deny(_t(".git 是自动存档用的，不允许修改。"))
             # Windows 写文件时会去掉每段结尾的点和空格：settings.json. 实际写成 settings.json（以前这样能绕过）
             if name != "Read" and any(part != part.rstrip(". ") for part in p.parts[1:]):
-                return _deny("文件名、文件夹名结尾不能是点或空格（Windows 会悄悄去掉，实际写到的不是这个名字）。")
+                return _deny(_t("文件名、文件夹名结尾不能是点或空格（Windows 会悄悄去掉，实际写到的不是这个名字）。"))
             parent = p.parent.name.lower()
             if name != "Read" and (re.fullmatch(r"settings[\w.-]*\.json", p.name.lower()) and parent == ".claude"
                                    or p.name.lower() == ".mcp.json"
                                    or parent == "agents" and p.parent.parent.name.lower() == ".claude"):
-                return _deny("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。")
+                return _deny(_t("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。"))
     return {}
 
 
@@ -1045,7 +1034,7 @@ def _scope_problem(scope: Path) -> str | None:
     guarded = [ROOT.resolve(), home, *[d.resolve() for d in USER_SECRET_DIRS]]
     if any(scope == g or scope in g.parents for g in guarded) \
             or scope in {home / "AppData", home / "AppData" / "Roaming", home / "AppData" / "Local", home / "AppData" / "LocalLow"}:
-        return "搜索范围太大，包含了程序自己的文件夹或存密钥、登录信息的地方，请缩小到工作文件夹或具体的文件夹。"
+        return _t("搜索范围太大，包含了程序自己的文件夹或存密钥、登录信息的地方，请缩小到工作文件夹或具体的文件夹。")
     return None
 
 
@@ -1322,8 +1311,8 @@ def tool_env() -> dict:
 COMPACT_INSTRUCTIONS = ("用中文按这几部分总结：用户的目标；用户的要求和偏好；已经做出的决定；相关文件路径；"
                         "已完成 / 还没完成的事。有矛盾时以最新的为准，被推翻的旧结论标“已作废”，"
                         "没核实过的标“未核实”。")
-if UI_LANG == "en":     # 英文界面：总结会显示给用户看（“压缩时写的总结”），用英文写
-    COMPACT_INSTRUCTIONS = ("Summarize in English, in these parts: the user's goal; the user's requirements and preferences; "
+if UI_LANG != "zh":     # 别的语言：总结会显示给用户看（“压缩时写的总结”），用用户的语言写
+    COMPACT_INSTRUCTIONS = (f"Summarize in {lang_name()}, in these parts: the user's goal; the user's requirements and preferences; "
                             "decisions already made; relevant file paths; what is done / not done yet. When things conflict, "
                             "the latest wins; mark overturned conclusions \"void\" and anything not verified \"unverified\".")
 

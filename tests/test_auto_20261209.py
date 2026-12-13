@@ -262,7 +262,7 @@ class Turns(RunnerBase):
         async def noop(*a, **k):
             pass
         r.update, r.next_in_queue, r.emit_meta = noop, noop, noop
-        with mock.patch.object(gui.snapshots, "undo_last_agent_turn", lambda c: "已撤销：x"):
+        with mock.patch.object(gui.snapshots, "undo_last_agent_turn", lambda c: gui.snapshots.Undone("已撤销：x")):
             await r.undo(0, object())
         self.assertEqual(self.toasts, [("已撤销这一轮的文件改动", True)])
         self.assertFalse(r.busy)

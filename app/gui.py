@@ -101,8 +101,9 @@ ARCHIVED_TAG = "archived"      # 整理对话时“归档”的：不在侧边�
 RESTART = threading.Event()            # 换了工作文件夹：当前进程退出，新进程用新文件夹接着服务
 WS_NAME = WORKSPACE.name if CUSTOM_WS else _t("workspace（默认）")
 TITLE_PROMPT = "给下面这条请求起一个简短的中文标题（不超过 12 个字），只输出标题本身，不要引号和句号：\n\n"
-if common.UI_LANG == "en":      # 英文界面：自动起的对话标题也用英文
-    TITLE_PROMPT = "Give the request below a short English title (at most 6 words). Output only the title, no quotes or period:\n\n"
+if common.UI_LANG != "zh":      # 别的语言：自动起的对话标题也用用户的语言
+    TITLE_PROMPT = (f"Give the request below a short {common.lang_name()} title (at most 6 words; for Chinese, Japanese or "
+                    "Korean at most 12 characters). Output only the title, no quotes or period:\n\n")
 
 MODELS = [
     {"id": "claude-fable-5-2", "name": "Fable 5.2", "note": _t("最强，Opus 的两倍价，留给最难的活"), "price": "$8 / $40"},
@@ -304,8 +305,8 @@ def visible(text: str) -> str:
 # 长任务里连着调了这么多次工具还没跟用户说话，就提醒它说说进展（每轮最多几次）
 PROGRESS_NUDGE_AFTER, PROGRESS_NUDGE_MAX = 5, 3
 PROGRESS_NUDGE = "用户有一阵子没看到你的进展了。用一两句简体中文告诉用户你正在做什么、做到哪一步了，然后接着做。"
-if common.UI_LANG == "en":
-    PROGRESS_NUDGE = PROGRESS_NUDGE.replace("简体中文", "英文")
+if common.UI_LANG != "zh":
+    PROGRESS_NUDGE = PROGRESS_NUDGE.replace("简体中文", common.LANG_ZH.get(common.UI_LANG, "英文"))
 # 回答不是正常说完的（ResultMessage.stop_reason）：告诉用户发生了什么、怎么办
 STOP_NOTICES = {
     "refusal": _t("这次回答被 Claude 的安全机制中途停下了（refusal）。如果你的请求本身是正常的，多半是误判："
@@ -338,8 +339,9 @@ GOAL_JUDGE_SYSTEM = """你是严格但务实的验收员。你会拿到：用户
 next 是没完成时下一步具体该做什么（一句话；完成了就留空），
 say 是给用户看的一句大白话（30 字以内）：做完了就说交付了什么，没做完就说还差什么，需要用户回答就说要问什么；
 不要提“验收员”“文件清单”“汇报”“证据”这些词，用户不懂。例如“报告已经写好，在 output 里”“还没看到报告文件，让它再确认一下”。"""
-if common.UI_LANG == "en":      # 英文界面：给用户看的 say、reason 用英文写
-    GOAL_JUDGE_SYSTEM += "\nThe user reads English: write reason, next and say in English (same rules as above)."
+if common.UI_LANG != "zh":      # 别的语言：给用户看的 say、reason 用用户的语言写
+    GOAL_JUDGE_SYSTEM += (f"\nThe user reads {common.lang_name()}: write reason, next and say in {common.lang_name()} "
+                          "(same rules as above).")
 REWRITE_SYSTEM = """你是提示词优化助手。用户要把一段请求发给一个 AI 助手，这个助手能读写电脑上 workspace 文件夹里的文件、
 运行命令、上网查资料、写代码。请把请求改写得更清楚、更容易一次做对。
 规则：
@@ -349,8 +351,8 @@ REWRITE_SYSTEM = """你是提示词优化助手。用户要把一段请求发给
 - 简单的请求改完仍然只有一两句，不要硬套模板。
 - 只有复杂的请求才分成几行：目标 / 已知信息 / 具体要求 / 交付形式（文件放 output 文件夹）/ 怎样算完成。
 - 只输出改写后的请求本身，不要任何解释或前后缀。"""
-if common.UI_LANG == "en":
-    REWRITE_SYSTEM = REWRITE_SYSTEM.replace("【待确认：……】", "[to confirm: …]")
+if common.UI_LANG != "zh":      # 拿不准的地方用用户语言的标记（对照表里有各语言的写法）
+    REWRITE_SYSTEM = REWRITE_SYSTEM.replace("【待确认：……】", _t("【待确认：……】"))
 DEFAULT_SHORTCUTS = [
     {"name": _t("总结"), "text": _t("用 5 条要点总结下面的内容，最后一句话给出结论：\n")},
     {"name": _t("翻译成中文"), "text": _t("把下面的内容翻译成自然流畅的简体中文，保留原有格式：\n")},
@@ -645,11 +647,12 @@ def usd(v: float) -> str:
 
 def goal_outcome(r: dict) -> str:
     """一个目标的结果：完成（已核对）/ 花到上限停下（已写出 output/a.md 等 2 个文件）……"""
-    if "没有开始" in str(r.get("reason") or ""):
+    # not_started：一步也没做就停了（2026-12-12 起按标记认；以前的记录里只有中文原因，照旧认“没有开始”）
+    if r.get("not_started") or "没有开始" in str(r.get("reason") or ""):
         return _t("没开始")          # 一开始就被花费上限拦下、或准备时被停止：以前写成“停下了（约 $0.00）”
     text = GOAL_STATUS_CN.get(r.get("status"), _t("没开始"))
     if r.get("status") == "done" and r.get("verify") in VERIFY_CN and r.get("verify") != "running":
-        text += f"，{VERIFY_CN[r['verify']]}"
+        text += _t("，") + VERIFY_CN[r['verify']]
     elif r.get("status") != "done" and r.get("files"):
         n = r.get("files_n") or len(r["files"])
         text += _t('，已写出 {0}', r['files'][0]) + (_t(' 等 {0} 个文件', n) if n > 1 else "")
@@ -669,7 +672,7 @@ def queue_summary(recs: list[dict]) -> str:
     """一串排队的目标都处理完了：每个的结果和花费，写成一条提示。"""
     done = sum(r.get("status") == "done" for r in recs)
     total = sum(r.get("cost") or 0 for r in recs)
-    items = "；".join(_t('{0}. {1}：{2}（约 {3}）', i, short_mid(shown_goal(r.get('text') or ''), 36), goal_outcome(r), usd(r.get('cost') or 0)) for i, r in enumerate(recs, 1))
+    items = _t("；").join(_t('{0}. {1}：{2}（约 {3}）', i, short_mid(shown_goal(r.get('text') or ''), 36), goal_outcome(r), usd(r.get('cost') or 0)) for i, r in enumerate(recs, 1))
     return (_t('排队的 {0} 个目标处理完了：{1} 个完成，一共约 {2}。{3}。每个目标都在左边历史列表里各自的对话中。', len(recs), done, usd(total), items))
 
 
@@ -743,7 +746,8 @@ class Runner:
         g = self.goal or {}
         cost = g.get("spent") if g.get("spent") is not None else self.cost_offset + self.cost_seen
         return {"text": g.get("text", ""), "status": g.get("status", ""), "cost": round(cost, 5),
-                "verify": g.get("verify"), "files": g.get("files"), "files_n": g.get("files_n"), "reason": g.get("reason", "")}
+                "verify": g.get("verify"), "files": g.get("files"), "files_n": g.get("files_n"), "reason": g.get("reason", ""),
+                "not_started": bool(g.get("not_started"))}
 
     def reset_state(self, session_id: str | None = None, keep_queue: bool = False) -> None:
         """keep_queue：排队的目标接着在新对话里做时，队列和做完的记录留着；你自己换对话时都清掉。"""
@@ -1401,7 +1405,8 @@ class Runner:
         if not (self.user_stopped or self.interrupted):
             return False
         if self.goal and self.goal.get("status") == "active":
-            self.goal["status"], self.goal["reason"] = "stopped", "被停止了，没有开始"
+            self.goal["status"], self.goal["reason"] = "stopped", _t("被停止了，没有开始")
+            self.goal["not_started"] = True
         if self.planning:
             await self.exit_plan()
         await self.notice("info", _t('已停止，{0}没有开始。', what))
@@ -1475,7 +1480,7 @@ class Runner:
                 await self.close_client()      # 切不过去就重新连接：下一句话会以方案模式启动
         await self.emit_meta()
         prompt = (f"{text}\n\n（先不要动手改任何东西：只读需要的文件、想清楚，然后给我一份简洁的"
-                  + ("英文" if common.UI_LANG == "en" else "中文") + "方案："
+                  + common.LANG_ZH.get(common.UI_LANG, "中文").replace("简体中文", "中文") + "方案："
                   "要做哪几步、会产生或修改哪些文件、大概要多久、有什么风险。方案写好后提交给我批准。）")
         if await self.cancelled_before_start(_t("方案")):
             return
@@ -1779,7 +1784,8 @@ class Runner:
             if self.goal_in_turn:       # 目标这一轮到了上限，没发出去：别一直显示“进行中”
                 fresh = self.goal.get("rounds", 0) == 0 and not self.goal.get("spent")
                 # 一步也没做的才算“没有开始”、不记账；做过几轮的（你回答问题后、点了继续目标）照实记成花到上限
-                self.goal["status"], self.goal["reason"] = ("stopped", "到了花费上限，没有开始") if fresh else ("budget", blocked[0])
+                self.goal["status"], self.goal["reason"] = ("stopped", _t("到了花费上限，没有开始")) if fresh else ("budget", blocked[0])
+                self.goal["not_started"] = bool(fresh)
                 self.goal["not_run"] = fresh
             await self.notice("error", blocked[0] + dropped_note(dropped), blocked[1])
             await self.emit_meta()
@@ -2577,7 +2583,7 @@ class Runner:
             result = _t('撤销没做成：{0}', short(e, 120))
         # 推送完界面再放开“忙”：以前先放开，等推送的那一下另一个窗口发的话会和排队的那句同时跑两轮（2026-12-09 定时审查发现）
         try:
-            if result.startswith("已撤销"):
+            if getattr(result, "ok", False):            # 撤销成功（按标记认，不按中文字认：别的语言也对）
                 await self.update(idx, can_undo=False, undone=True)
                 await self.toast(ws, _t("已撤销这一轮的文件改动"), "ok")
             else:
@@ -2845,7 +2851,10 @@ def settings_json(s: dict) -> dict:
         "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
         "memory": MEMORY_FILE.read_text(encoding="utf-8") if MEMORY_FILE.exists() else "",
         "sandbox_status": sandbox_status(s),
-        "language": common.UI_LANG,
+        "language": common.UI_LANG,                     # 现在用的语言
+        "language_setting": s.get("language", ""),      # 设置里选的（空 = 跟随系统）
+        "system_language": common.system_lang(),
+        "languages": [{"code": k, "name": v} for k, v in common.LANG_NATIVE.items()],
         # “更多设置”：以前只能在 .env 里改的（你说“怎么天天让我在代码里改，不能做成界面吗”）
         "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
@@ -3080,6 +3089,9 @@ async def index(request: web.Request) -> web.Response:
                             headers={"Cache-Control": "no-store"})
     html = (GUI_DIR / "index.html").read_text(encoding="utf-8")
     html = html.replace("__TOKEN__", TOKEN).replace("__V__", STARTED).replace("__LANG__", common.UI_LANG)
+    # 对照表：中文不用；别的语言先载英文（没翻的句子退回英文），再载这种语言
+    langs = [] if common.UI_LANG == "zh" else ["en"] if common.UI_LANG == "en" else ["en", common.UI_LANG]
+    html = html.replace("<!--I18N-->", "".join(f'<script src="/static/i18n/{c}.js?v={STARTED}"></script>' for c in langs))
     # 页面只加载自己的东西：模型回答里就算混进了网络图片或外部脚本，浏览器也不会去请求
     csp = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
            "script-src 'self'; "    # 不允许任何内联脚本、onclick= 和 javascript: 链接：混进页面的东西也执行不了
@@ -3369,8 +3381,10 @@ async def api_save_settings(request):
     # 按旧上限 200 查过了，存下“每日 20 > 每月 10”，以后保存任何设置都报每日上限不对
     if daily_cap and not 0.5 <= daily_cap <= monthly_cap:
         return fail(_t('每日花费上限要在 $0.5 到每月上限 ${0:g} 之间（填 0 表示不限）', monthly_cap))
+    # 语言：语言代码，或 "auto"（跟随系统）。实际用的语言变了才重启
     lang = d.get("language")
-    lang_changed = lang in common.LANGS and lang != common.UI_LANG
+    lang_set = None if lang is None else ("" if lang == "auto" else common.normalize(lang) or None)
+    lang_changed = lang_set is not None and (lang_set or common.system_lang()) != common.UI_LANG
     if lang_changed and (RUNNER.busy or RUNNER.queue or RESTART.is_set()):
         return fail(_t("Agent 正在干活，等它做完再换语言（换语言要重启后台）"))
     old_model, old_effort = RUNNER.s["main_model"], RUNNER.s["main_effort"]
@@ -3383,7 +3397,7 @@ async def api_save_settings(request):
                 "MONTHLY_CAP_USD": f"{monthly_cap:g}", "DAILY_CAP_USD": f"{daily_cap:g}", "GOAL_MODEL": goal_model,
                 **({"VERIFY_GOALS": "1" if flag(d["verify_goals"]) else "0"} if "verify_goals" in d else {}),
                 **({"VERIFY_MODE": d["verify_mode"]} if d.get("verify_mode") in ("standard", "deep") else {}),
-                **({"LANGUAGE": lang} if lang in common.LANGS else {}), **more})
+                **({"LANGUAGE": lang_set} if lang_set is not None else {}), **more})
     RUNNER.s = load_settings()
     _cycle_cache["v"] = None            # 每月额度、到账日可能改了
     # 只有“默认模型/思考强度”真的改了才动当前对话。以前每次保存都换回默认：你在这个对话里换成 Sonnet、
@@ -3403,7 +3417,7 @@ async def api_save_settings(request):
     await RUNNER.emit_meta()
     if lang_changed:
         # 界面语言：后台重启后按新语言生成文字（模块里的文字表是启动时定的），页面断线重连后自己刷新
-        log(f"switch language -> {lang}")
+        log(f"switch language -> {lang_set or 'auto'}")
         RESTART.set()
         return ok(note="".join(notes), restart=True)
     return ok(note="".join(notes))

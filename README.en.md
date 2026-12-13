@@ -1,10 +1,18 @@
 [中文](README.md) | **English**
 
+[![tests](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml/badge.svg)](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml)
+
 # Claude 助手 (Claude Helper): a local AI agent desktop kit for beginners
 
 Run an AI assistant with the same abilities as Claude Code on the Claude API (for example, the monthly API credits that come with a subscription). It reads and writes files, runs commands, searches the web, and hands routine work to cheaper models. Everything runs on your own Windows PC. It is built for people who cannot program at all.
 
-> **Language:** the app has an English interface (2026-12-12): Settings → Appearance → 语言 / Language → English. When it is not set, the app follows the Windows display language. In English mode the agent answers in English too. The agent's built-in instructions stay in Chinese (the model reads them fine), and the Chinese README ([README.md](README.md)) keeps the full measurement notes. Chinese labels are given in brackets below, for example Settings (设置).
+> **Languages** (2026-12-12): 简体中文, 繁體中文, English, 日本語, 한국어, Español, Français, Deutsch, Русский and Português (Brasil). By default the app follows the Windows display language (Traditional Chinese for Taiwan, Hong Kong and Macau; English for languages it doesn't have). You can also pick one in Settings → Appearance → Language. The agent answers in the language you pick. Languages other than Chinese and English are AI-translated; if something reads oddly, please open an issue. The agent's built-in instructions stay in Chinese (the model reads them fine), and the Chinese README ([README.md](README.md)) keeps the full measurement notes. Chinese labels are given in brackets below, for example Settings (设置).
+
+<p align="center">
+  <img src="docs/screenshots/en-chat-light.png" width="49%" alt="Chat window (light)">
+  <img src="docs/screenshots/en-usage-dark.png" width="49%" alt="Usage dashboard (dark)">
+</p>
+<p align="center"><sub>Screenshots use made-up demo data</sub></p>
 
 - **Desktop app**: a chat window like DeepSeek / ChatGPT, with dark mode, chat history, drag-and-drop files, approval cards, diffs and one-click undo. Hover over any button or number to see a plain-language explanation.
 - **Usage dashboard**: modelled on OpenRouter. It shows tokens, cache hit rate and cost per model, "how many tokens one dollar buys", and daily trends. The "Requests" (明细) page breaks down every single request: cache, timing and cost.
@@ -338,6 +346,7 @@ tests/                  The self-tests
 .env                    Your settings and API key (never share it; not committed to git)
 app/                    Code: gui.py backend, gui/ frontend, common.py config, ledger.py accounting, snapshots.py snapshots
 app/install_extras.py   Installs the extra tools (called by setup.bat)
+app/i18n/ app/gui/i18n/  Dictionaries for each language (keys are the Chinese source text; untranslated lines show in English)
 .venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   Extra tools: Python and Node libraries for the agent, the sandbox browser, command-line tools (installed by setup.bat, not committed)
 workspace/              Where the agent works (created at first run, not committed)
   output/               Files the agent delivers

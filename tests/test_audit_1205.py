@@ -116,7 +116,7 @@ class GoalFlow(Base):
         r = self.r
         r.items = [{"kind": "turn", "can_undo": True, "commit": "c1"}]
         r.queue = [{"text": "撤销时发的", "files": [], "display": None}]
-        with mock.patch.object(gui.snapshots, "undo_last_agent_turn", lambda c: "已撤销这一轮"):
+        with mock.patch.object(gui.snapshots, "undo_last_agent_turn", lambda c: gui.snapshots.Undone("已撤销这一轮")):
             await r.undo(0, WS)
         self.assertEqual(len(self.jobs), 1)
         self.assertEqual(r.queue, [])

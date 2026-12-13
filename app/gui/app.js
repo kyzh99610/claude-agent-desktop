@@ -6,31 +6,51 @@
   const TOKEN = $('meta[name="token"]').content;
   const VERSION = $('meta[name="version"]').content;
 
-  // 界面语言（2026-12-12 加英文界面）：中文是原文，英文从 i18n-en.js 里查，查不到就显示中文。
+  // 界面语言（2026-12-12，多语言）：中文是原文；别的语言按 i18n/<语言>.js 查，这一句没翻的退回英文，再没有才显示中文。
   // T('中文')：普通文字；L`中文 ${x}`：带变量的文字，查表用的是把 ${…} 换成 {0}、{1}… 的那句
-  const LANG = ($('meta[name="lang"]') || {}).content === 'en' ? 'en' : 'zh';
-  const EN = LANG === 'en' ? (window.I18N_EN || {}) : null;
+  const LANG = ($('meta[name="lang"]') || {}).content || 'zh';
+  const I18N = window.I18N || {};
+  const DICTS = LANG === 'zh' ? [] : LANG === 'en' ? [I18N.en || {}] : [I18N[LANG] || {}, I18N.en || {}];
+  const EN_DICT = I18N.en || {};
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-  const T = (s) => (EN && hasOwn(EN, s) ? EN[s] : s);
-  // 代码里拼句子用的标点：中文用全角，英文用半角
-  const PUNCT = LANG === 'en' ? { colon: ': ', semi: '; ', list: ', ', comma: ', ' } : { colon: '：', semi: '；', list: '、', comma: '，' };
-  const Q = (s) => (LANG === 'en' ? `"${s}"` : `“${s}”`);
-  const COMPACT_EN = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });   // 12.3K、4.5M
+  const pick = (k) => { for (const d of DICTS) if (hasOwn(d, k) && d[k]) return d; return null; };
+  const T = (s) => { const d = pick(s); return d ? d[s] : s; };
+  // 同一个中文在别的语言里要不同说法时：按编号查（@xxx），中文界面和查不到时用 zh
+  const TX = (id, zh) => { const d = pick(id); return d ? d[id] : zh; };
+  // 日期、数字按各语言的习惯写（Intl）；中文界面还是原来的写法（万、亿、12月3日）
+  const LOCALE = { zh: 'zh-CN', 'zh-TW': 'zh-TW', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', ru: 'ru-RU', pt: 'pt-BR' }[LANG] || 'en-US';
+  const COMPACT = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumFractionDigits: 1 });   // 12.3K、1.2万、4.5M
+  // 代码里拼句子用的标点、引号：按语言查（中文是全角）
+  const PUNCT = { colon: T('：'), semi: T('；'), list: T('、'), comma: T('，') };
+  const Q = (s) => TX('@quote.open', '“') + s + TX('@quote.close', '”');
   // 英文的单复数：“1 steps” → “1 step”（只认这些词，$1、11 不算）
   const ONE_RE = /(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b/g;
   const one = (s) => s.replace(ONE_RE, '$11 $2');
+  // 别的有单复数的语言：对照表里的 "@one" 写着“复数=单数|……”（德语 Schritte=Schritt），数字是 1 时换成单数
+  const ONE_LOCAL = (() => {
+    const d = LANG !== 'en' && DICTS.length && hasOwn(DICTS[0], '@one') ? DICTS[0]['@one'] : '';
+    if (!d) return null;
+    const m = new Map(d.split('|').map((p) => p.split('=')).filter((p) => p.length === 2 && p[0] && p[1]));
+    const alt = [...m.keys()].sort((a, b) => b.length - a.length).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    return alt ? { m, re: new RegExp(`(^|[^\\d.,$])1 (${alt})(?![\\p{L}-])`, 'gu') } : null;
+  })();
+  const oneLocal = (s) => (ONE_LOCAL ? s.replace(ONE_LOCAL.re, (all, pre, w) => `${pre}1 ${ONE_LOCAL.m.get(w)}`) : s);
   function L(strs, ...vals) {
     let key = strs[0];
     for (let i = 0; i < vals.length; i++) key += '{' + i + '}' + strs[i + 1];
-    if (EN && hasOwn(EN, key)) return one(EN[key].replace(/\{(\d+)\}/g, (m, i) => (+i < vals.length ? String(vals[+i]) : m)));
+    const d = pick(key);
+    if (d) {
+      const out = d[key].replace(/\{(\d+)\}/g, (m, i) => (+i < vals.length ? String(vals[+i]) : m));
+      return d === EN_DICT ? one(out) : oneLocal(out);
+    }
     let s = strs[0];
     for (let i = 0; i < vals.length; i++) s += String(vals[i]) + strs[i + 1];
     return s;
   }
-  // index.html 里写死的中文（按钮、提示、占位文字）：英文界面时一次换掉
+  // index.html 里写死的中文（按钮、提示、占位文字）：别的语言时一次换掉
   function translateStatic(root) {
-    if (!EN) return;
-    document.documentElement.lang = 'en';
+    if (!DICTS.length) return;
+    document.documentElement.lang = LANG;
     document.title = T(document.title);
     const han = /[一-鿿]/;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -38,12 +58,13 @@
       const v = n.nodeValue;
       if (!han.test(v)) continue;
       const t = v.trim();
-      if (hasOwn(EN, t)) n.nodeValue = v.replace(t, EN[t]);
+      const tr = T(t);
+      if (tr !== t) n.nodeValue = v.replace(t, tr);
     }
     root.querySelectorAll('[title],[placeholder],[aria-label],[alt],[data-tip]').forEach((el) => {
       for (const a of ['title', 'placeholder', 'aria-label', 'alt', 'data-tip']) {
         const v = el.getAttribute(a);
-        if (v && han.test(v) && hasOwn(EN, v.trim())) el.setAttribute(a, EN[v.trim()]);
+        if (v && han.test(v)) el.setAttribute(a, T(v.trim()));
       }
     });
   }
@@ -117,7 +138,7 @@
     const sameDay = d.toDateString() === now.toDateString();
     const pad = (n) => String(n).padStart(2, '0');
     const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    if (LANG === 'en') return sameDay ? `Today ${hm}` : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${hm}`;
+    if (LANG !== 'zh') return sameDay ? `${T('今天')} ${hm}` : `${d.toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' })} ${hm}`;
     return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   // 只有 onclick 的元素（回答里的文件路径、文件行）：键盘也能 Tab 到，按 Enter / 空格触发
@@ -147,7 +168,7 @@
     // 后面只能接日期、[1m] 这类后缀（-、[、@ 开头）：claude-sonnet-5-50 这种别的型号不算成 Sonnet 5.5
     return known.find((k) => s === k || (s.startsWith(k) && '-[@'.includes(s[k.length]))) || s;
   }
-  const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || id || T('其他'); };
+  const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || (id === '其他' ? T('其他') : id) || T('其他'); };
   // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
   const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4 };
   const modelSlot = (id) => MODEL_SLOT[baseModel(id)];
@@ -155,7 +176,7 @@
   function fmtTok(n) {
     n = toNum(n);
     if (!Number.isFinite(n)) return '—';
-    if (LANG === 'en') return n < 10000 ? n.toLocaleString('en-US') : COMPACT_EN.format(n);
+    if (LANG !== 'zh') return n < 10000 ? n.toLocaleString(LOCALE) : COMPACT.format(n);
     if (n < 10000) return n.toLocaleString('zh-CN');
     // 按四舍五入后的大小选位数：99950 以前显示成“10.0 万”，9999.9 万显示成“10000 万”
     if (n < 99995000) { const w = (n / 1e4).toFixed(1); return (Number(w) >= 10 ? (n / 1e4).toFixed(0) : w) + ' 万'; }
@@ -169,6 +190,9 @@
     // 9.9996 以前显示成“$10.000”（三位小数）：按四舍五入后的大小选位数
     return '$' + (v === 0 ? '0' : v < 0.00995 ? v.toFixed(4) : v < 9.9995 ? v.toFixed(3) : v.toFixed(2));
   };
+
+  // 图表纵轴的刻度：去掉多余的 0（$4.000 → $4、$0.250 → $0.25；“$4.000”在德语、法语里像四千）
+  const axisMoney = (v) => (v > 0 && v < 0.0001 ? fmtMoney(v) : '$' + String(+toNum(v).toFixed(4)));
 
   // 主题：跟随系统 / 浅色 / 深色（黑底白字）
   function systemDark() { return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; }
@@ -554,7 +578,7 @@
     return h('<div hidden></div>');
   }
 
-  const STATUS_LABEL = LANG === 'en' ? { A: 'New', M: 'Modified', D: 'Deleted' } : { A: '新建', M: '修改', D: '删除' };
+  const STATUS_LABEL = { A: TX('@file.new', '新建'), M: TX('@file.modified', '修改'), D: TX('@file.deleted', '删除') };
   // 能直接打开的文件类型；.bat/.vbs/.py/.exe 这类双击会运行的，只在文件夹里显示（服务器那边也同样把关）
   // 和后台 gui.py 的 SAFE_OPEN 一样：旧版 Office（doc xls ppt）、rtf 后台只在文件夹里选中，这里以前写着“打开”（2026-12-03 /audit 提出）
   const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
@@ -940,8 +964,8 @@
       else if (days === 0) keyLine = T('<div class="key-bad">API key 今天到期，记得换新的</div>');
       else if (days <= 5) keyLine = L`<div class="key-bad">API key 还有 ${days} 天过期，记得换新的</div>`;
       else if (days <= 10) keyLine = L`<div class="key-warn">API key 还有 ${days} 天过期</div>`;
-      else keyLine = LANG === 'en'
-        ? `<div>API key expires ${new Date(c.key_expires.slice(0, 10) + 'T00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>`
+      else keyLine = LANG !== 'zh'
+        ? `<div>${L`API key ${new Date(c.key_expires.slice(0, 10) + 'T00:00').toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' })} 到期`}</div>`
         : `<div>API key ${c.key_expires.slice(5).replace('-', '月')}日到期</div>`;
     }
     // 每日上限：用到八成变黄、到了变红（到了就不再发新消息，明天自动恢复）
@@ -972,7 +996,8 @@
     if (!ws) return;
     $('#ws-name').textContent = ws.name;
     $('#ws-btn').title = ws.path;
-    $('#welcome-ws').textContent = ws.custom ? ws.name : 'workspace';
+    // 整句一起翻（以前粗体前后两半分开翻，日文、德文语序接不上）
+    $('#welcome-main').innerHTML = L`我能读写 ${`<b id="welcome-ws">${esc(ws.custom ? ws.name : 'workspace')}</b>`} 文件夹里的文件、上网查资料、写代码和运行程序。`;
     $('#welcome-safety').textContent = ws.snap ? T('危险操作一律拦下，每一轮都能撤销。')
       : T('危险操作一律拦下。这个文件夹比较大，没开自动存档，改动不能一键撤销。');
     $('#foot-hint').textContent = T('AI 也会出错，重要内容请自己核对。') + (ws.snap ? T('每轮自动存档，改坏了可以撤销。') : T('这个文件夹没开自动存档，改动不能一键撤销。'));
@@ -1140,7 +1165,7 @@
     if (!list.length) { nav.appendChild(h(`<div class="empty-side">${q ? T('没有找到') : showArchived ? T('没有归档的对话') : meta.workspace && meta.workspace.custom ? T('这个文件夹还没有对话记录') : T('还没有对话记录')}</div>`)); return; }
     let last = '';
     for (const s of list) {
-      const g = s.pinned ? (LANG === 'en' ? 'Pinned' : '置顶') : groupLabel(s.updated);
+      const g = s.pinned ? TX('@group.pinned', '置顶') : groupLabel(s.updated);
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
       // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
       const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
@@ -1215,8 +1240,9 @@
       L`${names}的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。`, T('永久删除'), true))) return;
     try {
       const r = await post('/api/sessions-bulk', { action: what, ids });
-      const word = { archive: T('归档'), restore: T('恢复'), delete: T('删除') }[what];
-      toast(L`已${word} ${r.done} 个对话` + (what === 'archive' ? T('，列表最下面的“已归档”里能找回') : '')
+      // 整句分开写（以前是“已”+动词拼起来，别的语言没法翻）
+      const done = { archive: L`已归档 ${r.done} 个对话`, restore: L`已恢复 ${r.done} 个对话`, delete: L`已删除 ${r.done} 个对话` }[what];
+      toast(done + (what === 'archive' ? T('，列表最下面的“已归档”里能找回') : '')
         + (r.skipped ? L`；${r.skipped} 个没动（正在进行的对话要先停下）` : ''), 'ok', 5000);
     } catch (e) { return toast(e.message, 'error'); }
     tidy = new Set();
@@ -1636,13 +1662,17 @@
       b.onclick = () => { m.querySelectorAll('#zoom-seg button').forEach((x) => x.classList.toggle('on', x === b)); applyZoom(Number(b.dataset.v)); };
     });
     $('#sc-open', m).onclick = () => { m.close(); openShortcutEditor(); };
+    // 语言：下拉框里每种语言用它自己的文字写（像 Steam 安装包选语言）；第一项“跟随系统”跟着 Windows 的显示语言走
+    const langs = s.languages || [{ code: 'zh', name: '简体中文' }, { code: 'en', name: 'English' }];
+    const sysName = (langs.find((x) => x.code === s.system_language) || {}).name || '';
+    const langLabel = LANG === 'zh' ? '语言 / Language' : LANG === 'en' ? 'Language' : `${T('语言')} / Language`;
     $('#zoom-seg', m).closest('.row').insertAdjacentHTML('afterend', `<div class="row" style="margin-top:10px">
-      <span style="font-size:13.5px">语言 / Language</span>
-      <div class="seg" id="lang-seg"><button data-v="zh">中文</button><button data-v="en">English</button></div></div>`);
-    m.querySelectorAll('#lang-seg button').forEach((b) => {
-      b.classList.toggle('on', b.dataset.v === (s.language || LANG));
-      b.onclick = () => m.querySelectorAll('#lang-seg button').forEach((x) => x.classList.toggle('on', x === b));
-    });
+      <span style="font-size:13.5px">${esc(langLabel)}</span>
+      <select id="lang-sel" class="input" style="width:auto;min-width:190px" aria-label="${esc(langLabel)}">
+        <option value="auto">${esc(T('跟随系统'))}${sysName ? ` (${esc(sysName)})` : ''}</option>
+        ${langs.map((x) => `<option value="${esc(x.code)}" lang="${esc(x.code)}">${esc(x.name)}</option>`).join('')}
+      </select></div>`);
+    $('#lang-sel', m).value = s.language_setting || 'auto';
     const themeNow = store.get('theme', 'system');
     m.querySelectorAll('#theme-seg button').forEach((b) => {
       b.classList.toggle('on', b.dataset.v === themeNow);
@@ -1674,7 +1704,7 @@
     const mainVals = () => ({
       main_model: (m.querySelector('input[name=model]:checked') || {}).value,
       main_effort: (m.querySelector('#effort .on') || { dataset: {} }).dataset.v,
-      language: (m.querySelector('#lang-seg .on') || { dataset: {} }).dataset.v,
+      language: ($('#lang-sel', m) || {}).value,
       approval_mode: (m.querySelector('input[name=approval]:checked') || {}).value,
       budget: Number($('#budget', m).value),
       goal_budget: Number($('#goal-budget', m).value),
@@ -1712,7 +1742,7 @@
         const r = await post('/api/settings', body);
         m.close();
         // 换了语言：后台会重启，重连后页面自动刷新成新语言
-        if (r.restart) return toast(body.language === 'en' ? 'Switching to English. The page reloads in a few seconds…' : '正在换成中文，几秒后页面自动刷新…', 'ok', 8000);
+        if (r.restart) return toast(T('正在切换语言，几秒后页面自动刷新…'), 'ok', 8000);
         toast(r.note, 'ok', 4500);
       } catch (e) { toast(e.message, 'error', 5000); }
     };
@@ -2008,7 +2038,7 @@
     let svg = L`<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="每天花费，按模型堆叠（左右方向键换一天）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
-      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
+      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : axisMoney(v)}</text>`;
     }
     const every = Math.max(1, Math.ceil(days.length / 10));
     days.forEach((d, i) => {
@@ -2103,7 +2133,7 @@
         <td>${m.per_mtok === null ? '—' : fmtMoney(m.per_mtok)}</td></tr>`).join('')}</tbody></table>`;
   }
   function priceCards(u) {
-    const per = (n) => (LANG === 'en' ? COMPACT_EN.format(n)
+    const per = (n) => (LANG !== 'zh' ? COMPACT.format(n)
       : n >= 1e8 ? +(n / 1e8).toFixed(1) + ' 亿' : +(n / 1e4).toFixed(0) + ' 万');
     return u.prices.map((p) => L`<div class="price"><h3><i style="background:${modelColor(p.model)}"></i>${esc(modelName(p.model))}</h3>
       <div class="pl"><span>输入 $${p.input}</span><span>$1 ≈ ${per(p.per_dollar.input)} token</span></div>
@@ -2149,7 +2179,7 @@
   function actTime(t, full) {
     const d = new Date(t * 1000), pad = (n) => String(n).padStart(2, '0');
     const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}${full ? ':' + pad(d.getSeconds()) : ''}`;
-    if (full && LANG === 'en') return `${d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })} ${hms}`;
+    if (full && LANG !== 'zh') return `${d.toLocaleDateString(LOCALE, { year: 'numeric', month: 'short', day: 'numeric' })} ${hms}`;
     if (full) return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hms}`;
     return d.toDateString() === new Date().toDateString() ? hms : `${d.getMonth() + 1}/${d.getDate()} ${hms}`;
   }
@@ -2386,7 +2416,7 @@
     let svg = L`<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="这个对话每次请求的花费（左右方向键换一次，回车看详情）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
-      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
+      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : axisMoney(v)}</text>`;
     }
     const every = Math.max(1, Math.ceil(series.length / 8));
     series.forEach((d, i) => {
@@ -2466,7 +2496,7 @@
     { cmd: '/compact', desc: T('压缩上下文：把前面的内容总结成要点，后面每一轮更便宜') },
     { cmd: '/handoff', desc: T('把进度写进 PROGRESS.md，再开新对话接着干') },
     { cmd: '/model', args: 'opus / sonnet / haiku', desc: T('换模型') },
-    { cmd: '/effort', args: LANG === 'en' ? 'low / medium / high / xhigh / max' : '低 / 中 / 高 / 很高 / 最高', desc: T('换思考强度（从下一句开始）') },
+    { cmd: '/effort', args: LANG.startsWith('zh') ? '低 / 中 / 高 / 很高 / 最高' : 'low / medium / high / xhigh / max', desc: T('换思考强度（从下一句开始）') },
     { cmd: '/retry', desc: T('重新生成最近一轮') },
     { cmd: '/undo', desc: T('撤销最近一轮的文件改动') },
     { cmd: '/stop', desc: T('停止当前任务（同输入框右边的停止按钮）') },

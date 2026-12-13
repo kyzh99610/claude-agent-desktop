@@ -1,10 +1,18 @@
 **中文** | [English](README.en.md)
 
+[![tests](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml/badge.svg)](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml)
+
 # Claude 助手：给新手的本地 AI Agent 桌面套装
 
-用 Claude API（例如订阅附带的每月 API 额度）跑一个和 Claude Code 同款能力的 AI 助手。它能读写文件、运行命令、上网查资料，还会把杂活分给更便宜的模型。全部在你自己的 Windows 电脑上运行，界面全中文，面向完全不会编程的人。
+用 Claude API（例如订阅附带的每月 API 额度）跑一个和 Claude Code 同款能力的 AI 助手。它能读写文件、运行命令、上网查资料，还会把杂活分给更便宜的模型。全部在你自己的 Windows 电脑上运行，面向完全不会编程的人。
 
-> 界面有英文版（2026-12-12）：设置 → 外观 → 语言 / Language。没选过时跟 Windows 的显示语言走；选英文后 Agent 也用英文回答。
+> **界面语言**（2026-12-12）：简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Русский、Português (Brasil)。默认跟 Windows 的显示语言走（港澳台的 Windows 用繁体，不支持的语言用英文），也可以在 设置 → 外观 → 语言 / Language 里手动选。选了别的语言，Agent 也用那种语言回答。除了中文和英文，其他语言是 AI 翻译的，哪里翻得别扭欢迎提 issue。
+
+<p align="center">
+  <img src="docs/screenshots/zh-chat-light.png" width="49%" alt="聊天界面（浅色）">
+  <img src="docs/screenshots/zh-usage-dark.png" width="49%" alt="用量面板（深色）">
+</p>
+<p align="center"><sub>截图里是演示用的假数据</sub></p>
 
 - **图形界面**：类似 DeepSeek / ChatGPT 的聊天窗口，支持深色模式、历史对话、拖文件进来、审批卡片、改动对比、一键撤销。鼠标停在任何按钮或数字上，都会显示一段大白话说明。
 - **用量面板**：参考 OpenRouter，能看到每个模型的 token、缓存命中率、花费、"1 美元能买多少 token"和每天的趋势；"明细"页能查每一次请求的缓存、用时和花费构成。
@@ -327,6 +335,7 @@ tests/                  自检用的测试
 .env                    你的设置和 API key（不要发给别人，不会提交到 git）
 app/                    程序代码：gui.py 后台、gui/ 界面、common.py 配置、ledger.py 记账、snapshots.py 存档
 app/install_extras.py   安装附加工具（setup.bat 会调用）
+app/i18n/ app/gui/i18n/  各语言的对照表（键是中文原文，没翻的句子显示英文）
 .venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   附加工具：Agent 用的 Python 库、Node 库、沙盒里的浏览器、命令行小工具（setup.bat 装，不提交到 git）
 workspace/              Agent 干活的地方（运行后生成，不提交到 git）
   output/               Agent 交付的文件

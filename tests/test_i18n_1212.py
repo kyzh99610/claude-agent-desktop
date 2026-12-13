@@ -1,7 +1,7 @@
-"""英文界面（2026-12-12）：语言设置、翻译函数、两份英文对照表和源码里的中文原文对得上。
+"""多语言界面（2026-12-12）：语言设置、跟随系统、翻译函数，各语言对照表和源码里的中文原文对得上。
 
-对照表的键是中文原文：以后改了中文、忘了改英文，那句英文界面就会显示中文。这里把源码里所有 _t("…") / T('…') / L`…`
-找出来，查对照表里有没有、占位符对不对得上。"""
+对照表的键是中文原文：以后改了中文、忘了改对照表，那句就会退回英文或中文。这里把源码里所有 _t("…") / T('…') /
+TX('@…') / L`…` 找出来：英文必须全有（别的语言没翻的句子退回英文）；别的语言查占位符对不对、有没有残留简体中文。"""
 
 from __future__ import annotations
 
@@ -21,15 +21,23 @@ import _support
 
 import common
 import gui
+import i18n_lite
 
 APP = _support.ROOT / "app"
-PY_DICT = APP / "i18n_en.json"
-JS_DICT = APP / "gui" / "i18n-en.js"
+PY_DIR = APP / "i18n"
+JS_DIR = APP / "gui" / "i18n"
 HAN = re.compile(r"[一-鿿]")
+OTHER = [c for c in common.LANGS if c != "zh"]
+# 用户要照着输入的命令词（/review 深度 这类）和桌面快捷方式的名字，翻译里可以留着
+ALLOWED_ZH = re.compile(r"深度|标准|中文|目标：|快捷指令|语言|审代码|Claude 助手|简体中文|繁體中文")
+# 只有简体才这么写的字：繁体中文、日文的译文里出现它们，多半是没翻或翻成了简体
+SIMPLIFIED_ONLY = re.compile(r"[这们设个时对话实说动认读开关选项钮显页网记录换输发进过还让]")
+# HTML 标签（命令行帮助里的 <task> 这种不算）
+TAG = re.compile(r"</?(?:b|i|a|br|p|em|strong|small|code|kbd|pre|span|div|h\d|button|input|label|select|option|ul|ol|li|details|summary|svg|path|table|thead|tbody|tr|td|th|img|textarea|section)\b")
 
 
 def fields(s: str) -> list[tuple]:
-    """格式串里的占位符（编号、!r、:g），排好序：英文可以换顺序，但每个都要在、写法要一样。"""
+    """格式串里的占位符（编号、!r、:g），排好序：译文可以换顺序，但每个都要在、写法要一样。"""
     out = []
     for _lit, name, spec, conv in string.Formatter().parse(s):
         if name is not None:
@@ -43,157 +51,274 @@ def py_keys() -> list[tuple[str, str, int, int]]:
     for p in sorted(APP.glob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"))
         for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_t" and n.args:
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("_t", "_tx") and n.args:
                 a = n.args[0]
                 if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                    out.append((p.name, a.value, n.lineno, len(n.args) - 1))
+                    out.append((p.name, a.value, n.lineno, len(n.args) - 1 if n.func.id == "_t" else 0))
     return out
 
 
-def js_dict() -> dict:
-    text = JS_DICT.read_text(encoding="utf-8")
-    body = text[text.index("window.I18N_EN = ") + len("window.I18N_EN = "):].rstrip().rstrip(";")
-    return json.loads(body)
+def py_dict(lang: str) -> dict:
+    return json.loads((PY_DIR / f"{lang}.json").read_text(encoding="utf-8"))
 
 
-class Dictionaries(unittest.TestCase):
+def js_dict(lang: str) -> dict:
+    text = (JS_DIR / f"{lang}.js").read_text(encoding="utf-8")
+    m = re.search(r'\(window\.I18N = window\.I18N \|\| \{\}\)\["([\w-]+)"\] = ', text)
+    assert m and m.group(1) == lang, f"{lang}.js 开头的写法不对"
+    return json.loads(text[m.end():].rstrip().rstrip(";"))
+
+
+def sample_args(k: str, nargs: int) -> list:
+    """按占位符的格式给个样例值：%Y、%H 这种是日期，其余给数字（数字也能当 !r、!s 和普通字符串用）"""
+    specs = {int(name): spec for name, _c, spec in fields(k) if name.isdigit()}
+    return [dt.datetime(2026, 12, 12, 8, 5) if re.search(r"%[A-Za-z]", specs.get(i, "")) else 1.5 for i in range(nargs)]
+
+
+_PAGE_KEYS: list | None = None
+
+
+def page_keys(test: unittest.TestCase, skip: bool = True) -> list[str] | None:
+    """app.js 里每个 T('…') / TX('@…') / L`…`（用 acorn 解析；没装 node / acorn 时跳过，skip=False 时返回 None）"""
+    global _PAGE_KEYS
+    if _PAGE_KEYS is not None:
+        return _PAGE_KEYS
+    node = shutil.which("node")
+    acorn = _support.ROOT / ".tools-node" / "node_modules" / "acorn"
+    if not node or not acorn.is_dir():
+        if not skip:
+            return None
+        test.skipTest("没有 node / acorn")
+    script = (
+        "const fs=require('fs');const acorn=require(process.argv[1]);"
+        "const src=fs.readFileSync(process.argv[2],'utf8');const ast=acorn.parse(src,{ecmaVersion:'latest'});"
+        "const keys=[];(function w(n){if(!n||typeof n.type!=='string')return;"
+        "if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&(n.callee.name==='T'||n.callee.name==='TX')"
+        "&&n.arguments[0]&&n.arguments[0].type==='Literal')keys.push(n.arguments[0].value);"
+        "if(n.type==='TaggedTemplateExpression'&&n.tag.type==='Identifier'&&n.tag.name==='L')"
+        "keys.push(n.quasi.quasis.map((q,i)=>(i?'{'+(i-1)+'}':'')+q.value.cooked).join(''));"
+        "for(const k of Object.keys(n)){const v=n[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v);}})(ast);"
+        "process.stdout.write(JSON.stringify(keys));")
+    out = subprocess.run([node, "-e", script, str(acorn), str(APP / "gui" / "app.js")],
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    test.assertEqual(out.returncode, 0, out.stderr)
+    _PAGE_KEYS = [k for k in json.loads(out.stdout) if HAN.search(k) or k.startswith("@") or k in "：；、，"]
+    return _PAGE_KEYS
+
+
+def static_texts() -> list[str]:
+    """index.html 里写死的中文（按钮、提示）"""
+    from html.parser import HTMLParser
+    found = []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            found.extend(v.strip() for k, v in attrs
+                         if k in ("title", "placeholder", "aria-label", "alt", "data-tip") and v and HAN.search(v))
+
+        def handle_data(self, d):
+            if HAN.search(d):
+                found.append(d.strip())
+    P().feed((APP / "gui" / "index.html").read_text(encoding="utf-8"))
+    return found
+
+
+class English(unittest.TestCase):
+    """英文是别的语言的退路：必须全有"""
+
     def test_backend_keys_all_translated(self):
         """每个 _t("中文") 在英文对照表里都有，占位符一样，按实际的参数个数能填进去"""
-        en = json.loads(PY_DICT.read_text(encoding="utf-8"))
+        en = py_dict("en")
         keys = py_keys()
         self.assertGreater(len(keys), 300)
         missing = [f"{f}:{ln} {k[:40]}" for f, k, ln, _ in keys if k not in en]
-        self.assertEqual(missing, [], "英文对照表里缺这些（app/i18n_en.json）")
+        self.assertEqual(missing, [], "英文对照表里缺这些（app/i18n/en.json）")
         for f, k, ln, nargs in keys:
             with self.subTest(at=f"{f}:{ln}"):
                 self.assertEqual(fields(en[k]), fields(k), en[k])
                 if nargs:
-                    # 按占位符的格式给个样例值：%Y、%H 这种是日期，其余给数字（数字也能当 !r、!s 和普通字符串用）
-                    specs = {int(name): spec for name, _c, spec in fields(k) if name.isdigit()}
-                    args = [dt.datetime(2026, 12, 12, 8, 5) if re.search(r"%[A-Za-z]", specs.get(i, "")) else 1.5 for i in range(nargs)]
+                    args = sample_args(k, nargs)
                     en[k].format(*args)                   # 格式写坏了会报错
                     k.format(*args)
 
-    def test_backend_dict_has_no_chinese_leftovers(self):
-        """英文里不该残留中文（命令里的“深度”这类用户要照着输入的词除外）"""
-        en = json.loads(PY_DICT.read_text(encoding="utf-8"))
-        allowed = re.compile(r"深度|标准|中文|目标：|快捷指令|语言|Claude 助手")   # 桌面快捷方式就叫“Claude 助手”
-        bad = [k[:30] for k, v in en.items() if HAN.search(allowed.sub("", v))]
-        self.assertEqual(bad, [])
-
-    def test_page_dict_placeholders(self):
-        """页面对照表：占位符一样、英文不为空、不残留中文"""
-        en = js_dict()
-        self.assertGreater(len(en), 400)
-        allowed = re.compile(r"深度|标准|中文|目标：|语言|审代码")   # 用户照着输入的命令
-        for k, v in en.items():
-            with self.subTest(key=k[:40]):
-                self.assertTrue(v.strip())
-                self.assertEqual(sorted(re.findall(r"\{\d+\}", v)), sorted(re.findall(r"\{\d+\}", k)))
-                self.assertFalse(HAN.search(allowed.sub("", v)), v)
-
     def test_page_keys_all_translated(self):
-        """app.js 里每个 T('中文') / L`中文 ${x}` 在页面对照表里都有（用 acorn 解析；没装 node 就跳过）"""
-        node = shutil.which("node")
-        acorn = _support.ROOT / ".tools-node" / "node_modules" / "acorn"
-        if not node or not acorn.is_dir():
-            self.skipTest("没有 node / acorn")
-        script = (
-            "const fs=require('fs');const acorn=require(process.argv[1]);"
-            "const src=fs.readFileSync(process.argv[2],'utf8');const ast=acorn.parse(src,{ecmaVersion:'latest'});"
-            "const keys=[];(function w(n){if(!n||typeof n.type!=='string')return;"
-            "if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&n.callee.name==='T'&&n.arguments[0]"
-            "&&n.arguments[0].type==='Literal')keys.push(n.arguments[0].value);"
-            "if(n.type==='TaggedTemplateExpression'&&n.tag.type==='Identifier'&&n.tag.name==='L')"
-            "keys.push(n.quasi.quasis.map((q,i)=>(i?'{'+(i-1)+'}':'')+q.value.cooked).join(''));"
-            "for(const k of Object.keys(n)){const v=n[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v);}})(ast);"
-            "process.stdout.write(JSON.stringify(keys));")
-        out = subprocess.run([node, "-e", script, str(acorn), str(APP / "gui" / "app.js")],
-                             capture_output=True, text=True, encoding="utf-8", timeout=60)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        keys = json.loads(out.stdout)
-        self.assertGreater(len(keys), 300)
-        en = js_dict()
-        missing = sorted({k[:50] for k in keys if HAN.search(k) and k not in en})
-        self.assertEqual(missing, [], "页面对照表里缺这些（app/gui/i18n-en.js）")
+        en = js_dict("en")
+        missing = sorted({k[:50] for k in page_keys(self) if k not in en})
+        self.assertEqual(missing, [], "页面英文对照表里缺这些（app/gui/i18n/en.js）")
 
     def test_static_page_text_translated(self):
-        """index.html 里写死的中文（按钮、提示）在页面对照表里都有"""
-        from html.parser import HTMLParser
-        found = []
+        en = js_dict("en")
+        self.assertEqual([x for x in static_texts() if x not in en], [])
 
-        class P(HTMLParser):
-            def handle_starttag(self, tag, attrs):
-                found.extend(v.strip() for k, v in attrs
-                             if k in ("title", "placeholder", "aria-label", "alt", "data-tip") and v and HAN.search(v))
 
-            def handle_data(self, d):
-                if HAN.search(d):
-                    found.append(d.strip())
-        P().feed((APP / "gui" / "index.html").read_text(encoding="utf-8"))
-        en = js_dict()
-        self.assertEqual([x for x in found if x not in en], [])
+class EveryLanguage(unittest.TestCase):
+    """每种语言：两份对照表都在、大部分句子翻了、占位符对得上、没残留中文"""
+
+    def check_entries(self, lang: str, d: dict, brace: str):
+        cjk = lang in ("zh-TW", "ja")
+        for k, v in d.items():
+            with self.subTest(lang=lang, key=k[:40]):
+                self.assertIsInstance(v, str)
+                self.assertTrue(v.strip() or k in "：；、，", "译文是空的")
+                if brace == "py":
+                    self.assertEqual(fields(v), fields(k), v)
+                else:
+                    self.assertEqual(sorted(re.findall(r"\{\d+\}", v)), sorted(re.findall(r"\{\d+\}", k)), v)
+                # HTML 标签一个不少（页面上的句子有的带 <b>、<code>）
+                self.assertEqual(sorted(TAG.findall(v)), sorted(TAG.findall(k)), v)
+                rest = ALLOWED_ZH.sub("", v)
+                if cjk:
+                    self.assertFalse(SIMPLIFIED_ONLY.search(rest), f"像是简体中文：{v[:60]}")
+                elif not k.startswith("@"):
+                    self.assertFalse(HAN.search(rest), f"残留中文：{v[:60]}")
+
+    def test_dictionaries(self):
+        pkeys = {k for _f, k, _ln, _n in py_keys()}
+        for lang in OTHER:
+            with self.subTest(lang=lang):
+                self.assertTrue((PY_DIR / f"{lang}.json").is_file(), f"缺 app/i18n/{lang}.json")
+                self.assertTrue((JS_DIR / f"{lang}.js").is_file(), f"缺 app/gui/i18n/{lang}.js")
+                back, page = py_dict(lang), js_dict(lang)
+                self.check_entries(lang, back, "py")
+                self.check_entries(lang, page, "js")
+                # 大部分句子要翻（没翻的退回英文，所以不要求一句不差）
+                covered = len(pkeys & back.keys()) / len(pkeys)
+                self.assertGreater(covered, 0.9, f"{lang} 后台只翻了 {covered:.0%}")
+                # 页面：没有 node / acorn（比如 GitHub 上跑测试时）就和英文表比
+                pg = set(page_keys(self, skip=False) or js_dict("en"))
+                covered = len(pg & page.keys()) / len(pg)
+                self.assertGreater(covered, 0.9, f"{lang} 页面只翻了 {covered:.0%}")
+
+    def test_backend_translations_format(self):
+        """后台译文按实际的参数个数能填进去（格式写坏了程序会退回中文，但最好别坏）"""
+        keys = py_keys()
+        for lang in OTHER:
+            back = py_dict(lang)
+            for f, k, ln, nargs in keys:
+                if nargs and k in back:
+                    with self.subTest(lang=lang, at=f"{f}:{ln}"):
+                        back[k].format(*sample_args(k, nargs))
 
 
 class Translate(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.object(common, "UI_LANG", "en")
+        p = mock.patch.object(common, "UI_LANG", "fr")
         p.start()
         self.addCleanup(p.stop)
-        q = mock.patch.object(common, "_EN", {"已保存 {0} 项": "Saved {0} items", "坏的 {0}": "broken {1}"})
+        q = mock.patch.object(common, "_DICTS", {
+            "fr": {"已保存 {0} 项": "{0} éléments enregistrés", "坏的 {0}": "cassé {1}"},
+            "en": {"已保存 {0} 项": "Saved {0} items", "只有英文 {0}": "English only {0} files", "坏的 {0}": "broken {0}"}})
         q.start()
         self.addCleanup(q.stop)
 
     def test_lookup_and_fill(self):
-        self.assertEqual(common._t("已保存 {0} 项", 3), "Saved 3 items")
+        self.assertEqual(common._t("已保存 {0} 项", 3), "3 éléments enregistrés")
 
-    def test_unknown_key_falls_back_to_chinese(self):
+    def test_missing_falls_back_to_english_then_chinese(self):
+        self.assertEqual(common._t("只有英文 {0}", 1), "English only 1 file")    # 退回英文时英文的单复数照样处理
         self.assertEqual(common._t("没翻译的 {0}", 3), "没翻译的 3")
 
     def test_broken_translation_falls_back_to_chinese(self):
-        """英文写坏了占位符：退回中文，不让一句提示把程序弄崩"""
+        """译文写坏了占位符：退回中文，不让一句提示把程序弄崩"""
         self.assertEqual(common._t("坏的 {0}", 3), "坏的 3")
 
     def test_chinese_mode_ignores_dictionary(self):
         with mock.patch.object(common, "UI_LANG", "zh"):
             self.assertEqual(common._t("已保存 {0} 项", 3), "已保存 3 项")
 
-    def test_real_dictionary_loads(self):
-        with mock.patch.object(common, "_EN", None):
-            self.assertEqual(common._t("新对话"), "New chat")
+    def test_real_dictionaries_load(self):
+        with mock.patch.object(common, "_DICTS", {}):
+            with mock.patch.object(common, "UI_LANG", "en"):
+                self.assertEqual(common._t("新对话"), "New chat")
+            with mock.patch.object(common, "UI_LANG", "de"):
+                self.assertNotEqual(common._t("新对话"), "新对话")
+
+    def test_local_singular_rule(self):
+        """德语这类有单复数的语言：对照表里的 @one 把“1 Schritte”换成“1 Schritt”，别的数字不动"""
+        with mock.patch.object(common, "UI_LANG", "de"), \
+                mock.patch.object(common, "_DICTS", {"de": {"@one": "Schritte=Schritt|Tool-Aufrufe=Tool-Aufruf",
+                                                            "{0} 步（{1} 次工具调用）": "{0} Schritte ({1} Tool-Aufrufe)"}}):
+            self.assertEqual(common._t("{0} 步（{1} 次工具调用）", 1, 1), "1 Schritt (1 Tool-Aufruf)")
+            self.assertEqual(common._t("{0} 步（{1} 次工具调用）", 11, 2), "11 Schritte (2 Tool-Aufrufe)")
+
+    def test_lite_matches_common(self):
+        """命令行脚本用的 i18n_lite 和 common 查出来一样"""
+        self.assertEqual(i18n_lite.translate("en", "新对话", (), {}), "New chat")
+        self.assertEqual(i18n_lite.translate("zh", "新对话", (), {}), "新对话")
 
 
 class Language(unittest.IsolatedAsyncioTestCase):
+    def test_system_locale_names(self):
+        """系统语言 → 支持的语言（像 Samsung Magician 那样跟系统）：港澳台用繁体，不支持的用英文"""
+        cases = {"zh-CN": "zh", "zh-SG": "zh", "zh-TW": "zh-TW", "zh-HK": "zh-TW", "zh-MO": "zh-TW", "zh-Hant": "zh-TW",
+                 "en-GB": "en", "ja-JP": "ja", "ko-KR": "ko", "es-MX": "es", "fr-CA": "fr", "de-AT": "de", "ru-RU": "ru",
+                 "pt-BR": "pt", "pt-PT": "pt", "sv-SE": "en", "": "en"}
+        for name, want in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(i18n_lite.match_lang(name), want)
+        self.assertIn(i18n_lite.system_lang(), common.LANGS)
+
+    def test_normalize(self):
+        self.assertEqual(common.normalize("ZH-tw"), "zh-TW")
+        self.assertEqual(common.normalize("auto"), "")
+        self.assertEqual(common.normalize("klingon"), "")
+        self.assertEqual(common.normalize(None), "")
+
+    def test_every_language_has_native_name(self):
+        self.assertEqual(set(common.LANG_NATIVE), set(common.LANGS))
+        self.assertEqual(set(common.LANG_ENGLISH), set(common.LANGS))
+        self.assertEqual(set(common.LANG_ZH), set(common.LANGS))
+
     def test_env_and_system_default(self):
-        """.env 里写了就用写的；没写跟 Windows 的显示语言走；测试时用 CLAUDE_UI_LANG 固定"""
+        """.env 里写了就用写的；没写、写 auto 跟 Windows 的显示语言走；测试时用 CLAUDE_UI_LANG 固定"""
         tmp = _support.temp_dir()
         self.addCleanup(_support.rmtree, tmp)
         env = tmp / ".env"
-        with mock.patch.object(common, "ENV_FILE", env), mock.patch.dict("os.environ", {"CLAUDE_UI_LANG": ""}):
+        with mock.patch.object(common, "ENV_FILE", env), mock.patch.dict("os.environ", {"CLAUDE_UI_LANG": ""}), \
+                mock.patch.object(i18n_lite, "system_lang", lambda: "ja"):
             env.write_text("LANGUAGE=en\n", encoding="utf-8")
             self.assertEqual(common.env_lang(), "en")
+            env.write_text("LANGUAGE=zh-tw\n", encoding="utf-8")
+            self.assertEqual(common.env_lang(), "zh-TW")
+            env.write_text("LANGUAGE=auto\n", encoding="utf-8")
+            self.assertEqual(common.env_lang(), "ja")
             env.write_text("LANGUAGE=klingon\n", encoding="utf-8")
-            with mock.patch.object(common, "system_lang", lambda: "zh"):
-                self.assertEqual(common.env_lang(), "zh")
-            with mock.patch.object(common, "system_lang", lambda: "en"):
-                self.assertEqual(common.env_lang(), "en")
+            self.assertEqual(common.env_lang(), "ja")
+            env.write_text("OTHER=1\n", encoding="utf-8")
+            self.assertEqual(common.env_lang(), "ja")
         self.assertEqual(common.UI_LANG, "zh")          # 测试本身固定中文
 
     def test_system_prompt_follows_language(self):
         p = "- 用户是编程新手。用简体中文回答：先给结论。运行命令时 description 参数也必须用中文写。"
         self.assertEqual(common.prompt_for_lang(p), p)
-        with mock.patch.object(common, "UI_LANG", "en"):
-            out = common.prompt_for_lang(p)
-        self.assertNotIn("用简体中文回答", out)
-        self.assertIn("always talk to the user in English", out)
+        for lang, name, zh in (("en", "English", "英文"), ("ja", "Japanese", "日语"), ("zh-TW", "Traditional Chinese", "繁体中文")):
+            with mock.patch.object(common, "UI_LANG", lang):
+                out = common.prompt_for_lang(p)
+            with self.subTest(lang=lang):
+                self.assertNotIn("用简体中文回答", out)
+                self.assertIn(f"用{zh}回答", out)
+                self.assertIn(f"always talk to the user in {name}", out)
 
-    async def test_page_gets_language(self):
+    async def test_page_gets_language_and_dictionaries(self):
+        """页面拿到语言和要载的对照表：中文不载；英文载英文；别的语言先载英文（退路）再载自己的"""
         req = SimpleNamespace(query={}, cookies={gui.PAGE_COOKIE: gui.TOKEN})
-        with mock.patch.object(common, "UI_LANG", "en"):
-            resp = await gui.index(req)
-        self.assertIn('<meta name="lang" content="en">', resp.text)
-        self.assertIn("/static/i18n-en.js", resp.text)
-        self.assertNotIn("__LANG__", resp.text)
+        for lang, want, unwanted in (("zh", [], ["/static/i18n/"]), ("en", ["/static/i18n/en.js"], ["/static/i18n/fr.js"]),
+                                     ("fr", ["/static/i18n/en.js", "/static/i18n/fr.js"], [])):
+            with mock.patch.object(common, "UI_LANG", lang):
+                resp = await gui.index(req)
+            with self.subTest(lang=lang):
+                self.assertIn(f'<meta name="lang" content="{lang}">', resp.text)
+                for w in want:
+                    self.assertIn(w, resp.text)
+                for u in unwanted:
+                    self.assertNotIn(u, resp.text)
+                self.assertNotIn("__LANG__", resp.text)
+                self.assertNotIn("<!--I18N-->", resp.text)
+        if lang == "fr":
+            self.assertLess(resp.text.index("/static/i18n/en.js"), resp.text.index("/static/i18n/fr.js"))
+
+    async def save(self, r, body):
+        return json.loads((await gui.api_save_settings(SimpleNamespace(json=mock.AsyncMock(return_value=body)))).text)
 
     async def test_switching_language_restarts_backend(self):
         """换语言：写进 .env、后台重启（页面重连后自动刷新）；正在干活时不让换"""
@@ -201,25 +326,52 @@ class Language(unittest.IsolatedAsyncioTestCase):
         saved = {}
         with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "RESTART", mock.Mock(is_set=lambda: False)) as rs, \
                 mock.patch.object(gui, "update_env", lambda d: saved.update(d)), \
-                mock.patch.object(gui, "load_settings", lambda: r.s), mock.patch.object(r, "emit_meta", mock.AsyncMock()):
+                mock.patch.object(gui, "load_settings", lambda: r.s), mock.patch.object(r, "emit_meta", mock.AsyncMock()), \
+                mock.patch.object(common, "system_lang", lambda: "zh"):
             r.busy = True
-            body = json.loads((await gui.api_save_settings(SimpleNamespace(json=mock.AsyncMock(return_value={"language": "en"})))).text)
+            body = await self.save(r, {"language": "en"})
             self.assertFalse(body["ok"])
             self.assertNotIn("LANGUAGE", saved)
             r.busy = False
-            body = json.loads((await gui.api_save_settings(SimpleNamespace(json=mock.AsyncMock(return_value={"language": "en"})))).text)
+            body = await self.save(r, {"language": "ko"})
             self.assertTrue(body["ok"], body)
             self.assertTrue(body.get("restart"))
-            self.assertEqual(saved.get("LANGUAGE"), "en")
+            self.assertEqual(saved.get("LANGUAGE"), "ko")
             rs.set.assert_called_once()
             # 选的就是现在的语言：不重启
             rs.set.reset_mock()
-            body = json.loads((await gui.api_save_settings(SimpleNamespace(json=mock.AsyncMock(return_value={"language": "zh"})))).text)
+            body = await self.save(r, {"language": "zh"})
             self.assertFalse(body.get("restart"))
+            self.assertEqual(saved.get("LANGUAGE"), "zh")
             rs.set.assert_not_called()
+            # 跟随系统：写空，系统也是中文就不用重启
+            body = await self.save(r, {"language": "auto"})
+            self.assertEqual(saved.get("LANGUAGE"), "")
+            self.assertFalse(body.get("restart"))
+            # 不认识的值：不改
+            saved.clear()
+            await self.save(r, {"language": "klingon"})
+            self.assertNotIn("LANGUAGE", saved)
 
     def test_settings_report_language(self):
-        self.assertEqual(gui.settings_json(gui.Runner().s)["language"], "zh")
+        s = gui.settings_json(gui.Runner().s)
+        self.assertEqual(s["language"], "zh")
+        self.assertEqual([x["code"] for x in s["languages"]], list(common.LANGS))
+        self.assertEqual(s["languages"][2], {"code": "en", "name": "English"})
+        self.assertIn(s["system_language"], common.LANGS)
+
+
+class NoChineseMarkers(unittest.TestCase):
+    """以前靠中文字判断的地方改成了标记：别的语言也认得出"""
+
+    def test_goal_not_started_flag(self):
+        self.assertEqual(gui.goal_outcome({"status": "stopped", "not_started": True, "reason": "Stopped"}), common._t("没开始"))
+        self.assertEqual(gui.goal_outcome({"status": "stopped", "reason": "被停止了，没有开始"}), common._t("没开始"))   # 旧记录
+
+    def test_undo_result_has_ok_flag(self):
+        import snapshots
+        self.assertTrue(snapshots.Undone("Undone: x").ok)
+        self.assertFalse(getattr("已撤销：x", "ok", False))
 
 
 if __name__ == "__main__":

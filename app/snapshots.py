@@ -223,6 +223,11 @@ def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]
     return out
 
 
+class Undone(str):
+    """撤销成功时的提示文字，带个 ok 标记：界面按标记判断成没成功（以前看开头是不是“已撤销”，换了语言就认不出）。"""
+    ok = True
+
+
 def undo_last_agent_turn(expect: str = "") -> str:
     """expect：要撤销的那一轮的存档编号（卡片上记着）。最新存档不是它就不撤：两个窗口各点一次“撤销”时，
     以前第二次会把再上一轮的改动也撤掉，还提示“已撤销这一轮”（2026-12-02 审查实测）"""
@@ -244,7 +249,7 @@ def undo_last_agent_turn(expect: str = "") -> str:
         # 现在把文件放回 Agent 改完的样子（撤了一半最乱），告诉你关掉再试，撤销按钮留着
         _git("reset", "-q", "--hard", cur)
         return _t("有文件正被别的程序占用（比如 Excel、Word），这次没有撤销，文件还是 Agent 改完的样子。关掉那些文件后再点一次撤销。")
-    return f"已撤销：{head[len(AGENT_TAG):].strip()}"
+    return Undone(_t("已撤销：{0}", head[len(AGENT_TAG):].strip()))
 
 
 def history(n: int = 10) -> str:
