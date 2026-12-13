@@ -748,7 +748,7 @@ def _candidates(raw: str) -> list[Path]:
 
 
 def _short_path(p: Path) -> str:
-    """Windows 的 8.3 短文件名写法（C:\\Users\\13900K~1\\…），命令里用它也能指到程序文件夹"""
+    """Windows 的 8.3 短文件名写法（C:\\Users\\ABCDEF~1\\…），命令里用它也能指到程序文件夹"""
     if os.name != "nt":
         return str(p)
     try:
