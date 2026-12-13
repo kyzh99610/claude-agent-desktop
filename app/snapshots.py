@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from common import CLAUDE_HOME, CUSTOM_WS, SNAPSHOT_SKIP_DIRS, SNAPSHOTS_ON, WORKSPACE
+from common import _t  # noqa: E402
 
 AGENT_TAG = "[agent]"
 _available: bool | None = None
@@ -226,31 +227,31 @@ def undo_last_agent_turn(expect: str = "") -> str:
     """expect：要撤销的那一轮的存档编号（卡片上记着）。最新存档不是它就不撤：两个窗口各点一次“撤销”时，
     以前第二次会把再上一轮的改动也撤掉，还提示“已撤销这一轮”（2026-12-02 审查实测）"""
     if not available():
-        return "没装 git，无法撤销。"
+        return _t("没装 git，无法撤销。")
     _hide_links()      # 以前记进存档的联接、上传文件先拿掉（拿掉时会多一次存档，这次就不撤了，免得删到外面的文件）
     head = _git("log", "-1", "--format=%s").stdout.strip()
     if not head.startswith(AGENT_TAG):
-        return "最近一次存档不是 agent 的改动，没有可撤销的内容。"
+        return _t("最近一次存档不是 agent 的改动，没有可撤销的内容。")
     if expect and _git("rev-parse", "--short", "HEAD").stdout.strip() != expect:
-        return "这一轮已经撤销过了，或者之后又有了新的存档，为了不撤错，这次不自动撤销。"
+        return _t("这一轮已经撤销过了，或者之后又有了新的存档，为了不撤错，这次不自动撤销。")
     snapshot_user_changes_after_agent = _dirty()
     if snapshot_user_changes_after_agent:
-        return "你在 agent 改完之后又手动改过文件，为了不丢你的改动，这次不自动撤销。"
+        return _t("你在 agent 改完之后又手动改过文件，为了不丢你的改动，这次不自动撤销。")
     cur = _git("rev-parse", "HEAD").stdout.strip()
     r = _git("reset", "-q", "--hard", "HEAD~1")
     if r.returncode != 0 or _git("rev-parse", "HEAD").stdout.strip() == cur:
         # 2026-12-09 定时审查发现：文件被 Excel、Word 占着时只撤回了一部分，以前照样说“已撤销”，按钮也没了。
         # 现在把文件放回 Agent 改完的样子（撤了一半最乱），告诉你关掉再试，撤销按钮留着
         _git("reset", "-q", "--hard", cur)
-        return "有文件正被别的程序占用（比如 Excel、Word），这次没有撤销，文件还是 Agent 改完的样子。关掉那些文件后再点一次撤销。"
+        return _t("有文件正被别的程序占用（比如 Excel、Word），这次没有撤销，文件还是 Agent 改完的样子。关掉那些文件后再点一次撤销。")
     return f"已撤销：{head[len(AGENT_TAG):].strip()}"
 
 
 def history(n: int = 10) -> str:
     if not available():
-        return "没装 git。"
+        return _t("没装 git。")
     out = _git("log", f"-{n}", "--format=%h  %ad  %s", "--date=format:%m-%d %H:%M").stdout.strip()
-    return out or "还没有存档。"
+    return out or _t("还没有存档。")
 
 
 def head() -> str:

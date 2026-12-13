@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
+# 界面语言固定中文：测试比对的是中文提示。你在设置里换成英文也不影响测试（模块里的文字表导入时就按语言生成了）
+os.environ["CLAUDE_UI_LANG"] = "zh"
 
 import common  # noqa: E402  （导入时会读你的 .env，只读不改）
 
@@ -71,7 +73,9 @@ for _k in (dotenv_values(common.ENV_FILE, interpolate=False) if common.ENV_FILE.
     if _k != "ANTHROPIC_BASE_URL":
         os.environ.pop(_k, None)
 _ENV = _LOGS / ".env"
-_ENV.write_text("ANTHROPIC_API_KEY=sk-ant-test-not-a-real-key\n", encoding="utf-8")   # 假 key：真用到的测试只连本机的假服务
+_ENV.write_text("ANTHROPIC_API_KEY=sk-ant-test-not-a-real-key\nLANGUAGE=zh\n", encoding="utf-8")   # 假 key：真用到的测试只连本机的假服务
+# 界面语言固定中文：测试里比对的是中文提示（英文 Windows 上没设语言时会默认英文）
+common.UI_LANG = "zh"
 common.ENV_FILE = gui.ENV_FILE = _ENV
 os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
 # 自动存档默认关掉、指向临时文件夹：以前目标相关的测试会对你真实的工作文件夹跑 git（有没存档的改动时还会提交一份）

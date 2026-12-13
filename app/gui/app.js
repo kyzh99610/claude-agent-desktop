@@ -6,6 +6,49 @@
   const TOKEN = $('meta[name="token"]').content;
   const VERSION = $('meta[name="version"]').content;
 
+  // 界面语言（2026-12-12 加英文界面）：中文是原文，英文从 i18n-en.js 里查，查不到就显示中文。
+  // T('中文')：普通文字；L`中文 ${x}`：带变量的文字，查表用的是把 ${…} 换成 {0}、{1}… 的那句
+  const LANG = ($('meta[name="lang"]') || {}).content === 'en' ? 'en' : 'zh';
+  const EN = LANG === 'en' ? (window.I18N_EN || {}) : null;
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const T = (s) => (EN && hasOwn(EN, s) ? EN[s] : s);
+  // 代码里拼句子用的标点：中文用全角，英文用半角
+  const PUNCT = LANG === 'en' ? { colon: ': ', semi: '; ', list: ', ', comma: ', ' } : { colon: '：', semi: '；', list: '、', comma: '，' };
+  const Q = (s) => (LANG === 'en' ? `"${s}"` : `“${s}”`);
+  const COMPACT_EN = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });   // 12.3K、4.5M
+  // 英文的单复数：“1 steps” → “1 step”（只认这些词，$1、11 不算）
+  const ONE_RE = /(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b/g;
+  const one = (s) => s.replace(ONE_RE, '$11 $2');
+  function L(strs, ...vals) {
+    let key = strs[0];
+    for (let i = 0; i < vals.length; i++) key += '{' + i + '}' + strs[i + 1];
+    if (EN && hasOwn(EN, key)) return one(EN[key].replace(/\{(\d+)\}/g, (m, i) => (+i < vals.length ? String(vals[+i]) : m)));
+    let s = strs[0];
+    for (let i = 0; i < vals.length; i++) s += String(vals[i]) + strs[i + 1];
+    return s;
+  }
+  // index.html 里写死的中文（按钮、提示、占位文字）：英文界面时一次换掉
+  function translateStatic(root) {
+    if (!EN) return;
+    document.documentElement.lang = 'en';
+    document.title = T(document.title);
+    const han = /[一-鿿]/;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const v = n.nodeValue;
+      if (!han.test(v)) continue;
+      const t = v.trim();
+      if (hasOwn(EN, t)) n.nodeValue = v.replace(t, EN[t]);
+    }
+    root.querySelectorAll('[title],[placeholder],[aria-label],[alt],[data-tip]').forEach((el) => {
+      for (const a of ['title', 'placeholder', 'aria-label', 'alt', 'data-tip']) {
+        const v = el.getAttribute(a);
+        if (v && han.test(v) && hasOwn(EN, v.trim())) el.setAttribute(a, EN[v.trim()]);
+      }
+    });
+  }
+  translateStatic(document.body);
+
   const ICONS = {
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     panel: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
@@ -73,7 +116,9 @@
     const d = new Date(ms), now = new Date();
     const sameDay = d.toDateString() === now.toDateString();
     const pad = (n) => String(n).padStart(2, '0');
-    return sameDay ? `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (LANG === 'en') return sameDay ? `Today ${hm}` : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${hm}`;
+    return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   // 只有 onclick 的元素（回答里的文件路径、文件行）：键盘也能 Tab 到，按 Enter / 空格触发
   function keyable(el, role = 'button') {
@@ -102,7 +147,7 @@
     // 后面只能接日期、[1m] 这类后缀（-、[、@ 开头）：claude-sonnet-5-50 这种别的型号不算成 Sonnet 5.5
     return known.find((k) => s === k || (s.startsWith(k) && '-[@'.includes(s[k.length]))) || s;
   }
-  const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || id || '其他'; };
+  const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || id || T('其他'); };
   // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
   const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4 };
   const modelSlot = (id) => MODEL_SLOT[baseModel(id)];
@@ -110,6 +155,7 @@
   function fmtTok(n) {
     n = toNum(n);
     if (!Number.isFinite(n)) return '—';
+    if (LANG === 'en') return n < 10000 ? n.toLocaleString('en-US') : COMPACT_EN.format(n);
     if (n < 10000) return n.toLocaleString('zh-CN');
     // 按四舍五入后的大小选位数：99950 以前显示成“10.0 万”，9999.9 万显示成“10000 万”
     if (n < 99995000) { const w = (n / 1e4).toFixed(1); return (Number(w) >= 10 ? (n / 1e4).toFixed(0) : w) + ' 万'; }
@@ -131,16 +177,16 @@
     store.set('theme', t);
     const dark = t === 'dark' || (t !== 'light' && systemDark());
     const b = document.getElementById('theme-btn');
-    if (b) { b.innerHTML = icon(dark ? 'sun' : 'moon'); b.title = dark ? '切换到浅色' : '切换到深色（黑底白字）'; b.setAttribute('aria-label', b.title); }
+    if (b) { b.innerHTML = icon(dark ? 'sun' : 'moon'); b.title = dark ? T('切换到浅色') : T('切换到深色（黑底白字）'); b.setAttribute('aria-label', b.title); }
   }
 
   async function api(path, opts = {}) {
     const headers = { 'X-Token': TOKEN };
     if (opts.body && !(opts.body instanceof FormData)) headers['Content-Type'] = 'application/json';
     let r;
-    try { r = await fetch(path, { ...opts, headers }); } catch { throw new Error('连不上后台服务，可能已经关闭了。重新双击 gui.bat 打开。'); }
+    try { r = await fetch(path, { ...opts, headers }); } catch { throw Object.assign(new Error(T('连不上后台服务，可能已经关闭了。重新双击 gui.bat 打开。')), { offline: true }); }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok || data.ok === false) throw new Error(data.error || `请求失败（${r.status}）`);
+    if (!r.ok || data.ok === false) throw new Error(data.error || L`请求失败（${r.status}）`);
     return data;
   }
   const post = (path, body) => api(path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
@@ -161,44 +207,44 @@
     box.style.bottom = Math.max(16, window.innerHeight - wrap.getBoundingClientRect().top + 8) / zoomLevel() + 'px';
   }
   async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); toast('已复制', 'ok', 1400); } catch { toast('复制失败', 'error'); }
+    try { await navigator.clipboard.writeText(text); toast(T('已复制'), 'ok', 1400); } catch { toast(T('复制失败'), 'error'); }
   }
 
 
   // ------------------------------------------------------------------ 悬停说明
   // 鼠标停在带 data-tip 的东西上，就显示一段大白话解释。data-tip 可以是下面的键名，也可以直接写文字。
   const TIPS = {
-    goal_check: '目标验收：Agent 每次想停下来时，会让最便宜的 Haiku 当验收员，检查目标是不是真的完成了（每次约 0.05 美分）。\n只认证据：没有验证结果的“做完了”不算。没完成就告诉它还差什么、让它继续；最多继续 10 次，也受单个对话花费上限保护。',
-    shot: '截图提问：点一下会打开 Windows 截图，框选要问的地方（比如报错窗口），截好的图会自动加到消息里。\n也可以自己按 Win+Shift+S 截图，再在输入框里 Ctrl+V 粘贴。',
-    live: '实时花费：边干边按官方价格估算（包括帮手模型），每秒更新；这一轮结束后以实际结算为准。',
-    plan: 'Agent 的计划清单：干长任务时，它会先把要做的事列成几步，做到哪一步就打勾。\n✓ 已完成　● 正在做　○ 还没开始。点这一行可以收起或展开。',
-    goal_bar: '目标模式（/goal）：Agent 会一直干到验收通过。随时可以点“停止目标”，或者按输入框右边的停止按钮立刻打断。',
-    optimize: '优化提示词：用最便宜的 Haiku 把你写的话改得更清楚、去掉废话（每次不到 0.01 美分）。\n改好后放回输入框给你看，不会自动发送；不满意可以点“还原”。\n主要好处是让 Agent 一次做对、少走弯路；对简单的话没必要用。',
-    effort: '思考强度：越高越聪明，也越慢、越贵。\n换档后，下一句话会带着新强度接着这个对话，之前的记忆都在。\n要注意缓存：Opus、Sonnet、Fable 换档后，对话内容的缓存要重写一次（实测），对话越长这一次越贵；开头或者刚压缩完换档最便宜。Haiku 不受影响。\n默认值在“设置”里改。',
-    model: '换模型马上生效，只影响这次打开期间的对话；新对话的默认模型在“设置”里改。\nFable：最强，价格是 Opus 的两倍，留给 Opus 搞不定的难题\nOpus：日常最聪明（推荐）\nSonnet：均衡，价格约一半\nHaiku：最便宜最快，适合简单的活\n读文件、查资料这些杂活本来就交给便宜的帮手，所以主模型用 Opus 也不会贵太多。',
-    approval: '点这里切换命令审批的两档，马上生效，也会记成以后的默认：\n· 智能判断（推荐）：安全的直接做，有风险的弹卡片问你\n· 全部放行：命令和文件操作都不再问你，适合你在旁边看着、想让它一口气干完的时候\n\n两档都保留的底线：\n· 危险命令一律拦下：删整个磁盘或用户目录、格式化、改注册表、读 .env、碰 API key 等\n· 不能改这套程序自己的文件，也读不到 .ssh 这类存密码的地方\n· 它向你提问、提交 /plan 方案时，照样等你回答\n· 每一轮都自动存档，做错了可以撤销',
-    workspace: 'Agent 干活的文件夹：它在这里读写文件，做好的东西放在里面的 output 子文件夹。\n点这里可以换成你自己的文件夹（比如一个项目文件夹）。\n每个文件夹有自己的历史对话；“我的偏好”和技能在哪个文件夹都能用。\n自动存档放在程序自己的地方，不往你的文件夹里放东西，也不碰它原来的 git。',
-    think: '点开看它这一步在想什么。\n这是 Anthropic 自动生成的思考摘要，不是完整的思考过程；模型常用英文思考，所以摘要可能是英文。\n按实际思考的量计费，看摘要不额外收钱。',
-    bypass_btn:'允许这一条，并把命令审批改成“全部放行”：之后不再弹卡片问你。\n危险命令照样会被拦下；随时可以在输入框下方的“命令”改回“智能判断”。',
-    session_cost: '这个对话到目前为止一共花了多少钱（主模型、帮手、自动起标题、目标验收都算在内，本机估算）。',
-    attach: '添加文件：文件会复制到 workspace/uploads，Agent 就能读到。\n也可以直接把文件拖进窗口，或者在输入框里粘贴截图。单个文件最大 50MB。',
-    newchat: '开一个新对话（Ctrl+N）。\n最省钱的习惯：同一件事接着做，留在原对话（缓存热着，重复内容只收约 5%）；换一件事，开新对话。\n因为每次请求都要把这个对话前面的全部内容再发一遍：缓存只是打折，内容越长，折后也越贵；离开超过 1 小时缓存过期，还要按 2 倍价重写一遍。',
-    credit: '本月额度用了多少（本机按官方价格估算，只统计这套程序的用量；实际扣费以 Console 账单为准）。\n和网页对不上时，在用量页面点“按网页余额校准”。额度每月到账一次，到期清零不累积。',
-    status: '工作中：Agent 正在思考或运行工具。\n等你确认：它在等你批准一个操作，往下看审批卡片。',
-    cache: '缓存命中率：发给模型的内容里，有多少是之前发过、直接从缓存读的。\n缓存读取只收约 5% 的价格，所以越高越省钱。同一件事在一个对话里连续做完，命中率就高；每个对话的第一轮通常比较低。\n注意：命中率高 ≠ 便宜。缓存读也按长度收钱，对话很长时，命中率 95% 每次请求照样不便宜。',
-    undo: '把这一轮 Agent 在 workspace 里新建、修改、删除的文件全部恢复原样（用本地 git 存档，不花钱）。\n对话内容不受影响。只能撤销最近一轮；如果之后你自己又改过文件，为了不丢你的改动，会拒绝撤销。',
-    changes: '这一轮 Agent 动过的文件。点“查看改动”能看到具体改了哪几行：绿色是新增，红色是删除。',
-    tokens: 'token 是模型计费的单位：大约 1 个汉字 ≈ 1~2 个 token，1 个英文单词 ≈ 1.3 个 token。\n输入 = 你的话 + 文件内容 + 历史对话 + 系统说明；输出 = 模型写出来的内容，单价是输入的 5 倍。',
-    hit: '缓存命中率 = 缓存读 ÷（输入 + 缓存读 + 缓存写）。\n“缓存帮你省了”是：这些缓存读的 token 如果按正常输入价格算，要多花的钱。',
-    cache_read: '缓存读：之前已经发过、这次直接从缓存取的内容，只收输入价格的约 5%。',
-    cache_write: '缓存写：第一次把内容放进缓存时多收一点：保留 1 小时（本程序默认，适合你隔一会儿再回复）是输入价的 2 倍，保留 5 分钟是 1.25 倍。之后再用就按缓存读的便宜价格算。',
-    per_mtok: '实际均价 = 这个模型的总花费 ÷ 总 token 数（包括缓存）。缓存命中越高，实际均价越低于官方价格。',
-    what_if: '假设所选时间里的全部 token 都用这个模型，大概要花多少。用来比较换模型能省多少（实际效果还要看任务难度）。',
-    projected: '按本周期到今天为止的平均每天花费，估算到下次额度到账时总共会花多少。',
-    limits: '四道闸，哪道先到就先停：\n· 每月：整个程序这个账单周期最多花多少（本机按官方价格估算）。到了就不再发新消息，免得额度用完以后刷到 Console 里绑定的银行卡\n· 每天：本机时间零点起算。到了就不再发新消息，正在做的目标也停下，排队的目标不再开始；第二天自动恢复\n· 一个对话：一个对话花到这个数就停，防止 Agent 陷入循环把额度烧光；开新对话重新算\n· 一个目标（/goal）：花到 90% 不再继续，到 100% 立刻停下；觉得值得可以点“继续目标”再给一份。不能超过“一个对话”',
-    verify: '目标验收通过后，主模型另派核对员（全新的上下文，不知道原来是怎么想的）对照原始代码、数据和网页逐条核对。核对员标出来的条目，主模型先自己打开原文看一眼再改（核对员也会说错）：错的改正，只对一半的改准，拿不准的标“存疑”，成品开头写明各几条。\n· 深度核对（默认）：Sonnet 高思考档逐条细查，一份约 $0.7–1.3\n· 标准核对：三个 Haiku 各自核对全部条目，一份约 $0.3\n实测（核对完再请别的模型盲审复查）：深度核对后约 15% 的条目还要部分更正，标准核对约 30%。核对能减少错误，但不保证全对，重要的结论还是要自己看一眼。\n做表格、改代码这类不需要核对的会自己跳过；剩的钱不够深度核对时自动改用标准核对；核对的钱算在目标预算里。也可以随时发 /review 手动核对，/review 深度 用深度核对。核对员、深度核对员用哪个模型，在“更多设置”里改。',
-    budget: '单个对话最多花多少钱，到了自动停下，防止 Agent 陷入循环把额度烧光。开新对话就重新计算。',
-    mcp: 'MCP 是给 Agent 外接的工具。这里的工具都是“按需加载”：平时只占几百 token 的简短说明，Agent 真要用时才把完整说明调出来（像 Claude Desktop 一样）。',
+    goal_check: T('目标验收：Agent 每次想停下来时，会让最便宜的 Haiku 当验收员，检查目标是不是真的完成了（每次约 0.05 美分）。\n只认证据：没有验证结果的“做完了”不算。没完成就告诉它还差什么、让它继续；最多继续 10 次，也受单个对话花费上限保护。'),
+    shot: T('截图提问：点一下会打开 Windows 截图，框选要问的地方（比如报错窗口），截好的图会自动加到消息里。\n也可以自己按 Win+Shift+S 截图，再在输入框里 Ctrl+V 粘贴。'),
+    live: T('实时花费：边干边按官方价格估算（包括帮手模型），每秒更新；这一轮结束后以实际结算为准。'),
+    plan: T('Agent 的计划清单：干长任务时，它会先把要做的事列成几步，做到哪一步就打勾。\n✓ 已完成　● 正在做　○ 还没开始。点这一行可以收起或展开。'),
+    goal_bar: T('目标模式（/goal）：Agent 会一直干到验收通过。随时可以点“停止目标”，或者按输入框右边的停止按钮立刻打断。'),
+    optimize: T('优化提示词：用最便宜的 Haiku 把你写的话改得更清楚、去掉废话（每次不到 0.01 美分）。\n改好后放回输入框给你看，不会自动发送；不满意可以点“还原”。\n主要好处是让 Agent 一次做对、少走弯路；对简单的话没必要用。'),
+    effort: T('思考强度：越高越聪明，也越慢、越贵。\n换档后，下一句话会带着新强度接着这个对话，之前的记忆都在。\n要注意缓存：Opus、Sonnet、Fable 换档后，对话内容的缓存要重写一次（实测），对话越长这一次越贵；开头或者刚压缩完换档最便宜。Haiku 不受影响。\n默认值在“设置”里改。'),
+    model: T('换模型马上生效，只影响这次打开期间的对话；新对话的默认模型在“设置”里改。\nFable：最强，价格是 Opus 的两倍，留给 Opus 搞不定的难题\nOpus：日常最聪明（推荐）\nSonnet：均衡，价格约一半\nHaiku：最便宜最快，适合简单的活\n读文件、查资料这些杂活本来就交给便宜的帮手，所以主模型用 Opus 也不会贵太多。'),
+    approval: T('点这里切换命令审批的两档，马上生效，也会记成以后的默认：\n· 智能判断（推荐）：安全的直接做，有风险的弹卡片问你\n· 全部放行：命令和文件操作都不再问你，适合你在旁边看着、想让它一口气干完的时候\n\n两档都保留的底线：\n· 危险命令一律拦下：删整个磁盘或用户目录、格式化、改注册表、读 .env、碰 API key 等\n· 不能改这套程序自己的文件，也读不到 .ssh 这类存密码的地方\n· 它向你提问、提交 /plan 方案时，照样等你回答\n· 每一轮都自动存档，做错了可以撤销'),
+    workspace: T('Agent 干活的文件夹：它在这里读写文件，做好的东西放在里面的 output 子文件夹。\n点这里可以换成你自己的文件夹（比如一个项目文件夹）。\n每个文件夹有自己的历史对话；“我的偏好”和技能在哪个文件夹都能用。\n自动存档放在程序自己的地方，不往你的文件夹里放东西，也不碰它原来的 git。'),
+    think: T('点开看它这一步在想什么。\n这是 Anthropic 自动生成的思考摘要，不是完整的思考过程；模型常用英文思考，所以摘要可能是英文。\n按实际思考的量计费，看摘要不额外收钱。'),
+    bypass_btn:T('允许这一条，并把命令审批改成“全部放行”：之后不再弹卡片问你。\n危险命令照样会被拦下；随时可以在输入框下方的“命令”改回“智能判断”。'),
+    session_cost: T('这个对话到目前为止一共花了多少钱（主模型、帮手、自动起标题、目标验收都算在内，本机估算）。'),
+    attach: T('添加文件：文件会复制到 workspace/uploads，Agent 就能读到。\n也可以直接把文件拖进窗口，或者在输入框里粘贴截图。单个文件最大 50MB。'),
+    newchat: T('开一个新对话（Ctrl+N）。\n最省钱的习惯：同一件事接着做，留在原对话（缓存热着，重复内容只收约 5%）；换一件事，开新对话。\n因为每次请求都要把这个对话前面的全部内容再发一遍：缓存只是打折，内容越长，折后也越贵；离开超过 1 小时缓存过期，还要按 2 倍价重写一遍。'),
+    credit: T('本月额度用了多少（本机按官方价格估算，只统计这套程序的用量；实际扣费以 Console 账单为准）。\n和网页对不上时，在用量页面点“按网页余额校准”。额度每月到账一次，到期清零不累积。'),
+    status: T('工作中：Agent 正在思考或运行工具。\n等你确认：它在等你批准一个操作，往下看审批卡片。'),
+    cache: T('缓存命中率：发给模型的内容里，有多少是之前发过、直接从缓存读的。\n缓存读取只收约 5% 的价格，所以越高越省钱。同一件事在一个对话里连续做完，命中率就高；每个对话的第一轮通常比较低。\n注意：命中率高 ≠ 便宜。缓存读也按长度收钱，对话很长时，命中率 95% 每次请求照样不便宜。'),
+    undo: T('把这一轮 Agent 在 workspace 里新建、修改、删除的文件全部恢复原样（用本地 git 存档，不花钱）。\n对话内容不受影响。只能撤销最近一轮；如果之后你自己又改过文件，为了不丢你的改动，会拒绝撤销。'),
+    changes: T('这一轮 Agent 动过的文件。点“查看改动”能看到具体改了哪几行：绿色是新增，红色是删除。'),
+    tokens: T('token 是模型计费的单位：大约 1 个汉字 ≈ 1~2 个 token，1 个英文单词 ≈ 1.3 个 token。\n输入 = 你的话 + 文件内容 + 历史对话 + 系统说明；输出 = 模型写出来的内容，单价是输入的 5 倍。'),
+    hit: T('缓存命中率 = 缓存读 ÷（输入 + 缓存读 + 缓存写）。\n“缓存帮你省了”是：这些缓存读的 token 如果按正常输入价格算，要多花的钱。'),
+    cache_read: T('缓存读：之前已经发过、这次直接从缓存取的内容，只收输入价格的约 5%。'),
+    cache_write: T('缓存写：第一次把内容放进缓存时多收一点：保留 1 小时（本程序默认，适合你隔一会儿再回复）是输入价的 2 倍，保留 5 分钟是 1.25 倍。之后再用就按缓存读的便宜价格算。'),
+    per_mtok: T('实际均价 = 这个模型的总花费 ÷ 总 token 数（包括缓存）。缓存命中越高，实际均价越低于官方价格。'),
+    what_if: T('假设所选时间里的全部 token 都用这个模型，大概要花多少。用来比较换模型能省多少（实际效果还要看任务难度）。'),
+    projected: T('按本周期到今天为止的平均每天花费，估算到下次额度到账时总共会花多少。'),
+    limits: T('四道闸，哪道先到就先停：\n· 每月：整个程序这个账单周期最多花多少（本机按官方价格估算）。到了就不再发新消息，免得额度用完以后刷到 Console 里绑定的银行卡\n· 每天：本机时间零点起算。到了就不再发新消息，正在做的目标也停下，排队的目标不再开始；第二天自动恢复\n· 一个对话：一个对话花到这个数就停，防止 Agent 陷入循环把额度烧光；开新对话重新算\n· 一个目标（/goal）：花到 90% 不再继续，到 100% 立刻停下；觉得值得可以点“继续目标”再给一份。不能超过“一个对话”'),
+    verify: T('目标验收通过后，主模型另派核对员（全新的上下文，不知道原来是怎么想的）对照原始代码、数据和网页逐条核对。核对员标出来的条目，主模型先自己打开原文看一眼再改（核对员也会说错）：错的改正，只对一半的改准，拿不准的标“存疑”，成品开头写明各几条。\n· 深度核对（默认）：Sonnet 高思考档逐条细查，一份约 $0.7–1.3\n· 标准核对：三个 Haiku 各自核对全部条目，一份约 $0.3\n实测（核对完再请别的模型盲审复查）：深度核对后约 15% 的条目还要部分更正，标准核对约 30%。核对能减少错误，但不保证全对，重要的结论还是要自己看一眼。\n做表格、改代码这类不需要核对的会自己跳过；剩的钱不够深度核对时自动改用标准核对；核对的钱算在目标预算里。也可以随时发 /review 手动核对，/review 深度 用深度核对。核对员、深度核对员用哪个模型，在“更多设置”里改。'),
+    budget: T('单个对话最多花多少钱，到了自动停下，防止 Agent 陷入循环把额度烧光。开新对话就重新计算。'),
+    mcp: T('MCP 是给 Agent 外接的工具。这里的工具都是“按需加载”：平时只占几百 token 的简短说明，Agent 真要用时才把完整说明调出来（像 Claude Desktop 一样）。'),
   };
   const helpIcon = (key) => `<i class="help" data-tip="${key}">?</i>`;
   const tipEl = document.createElement('div');
@@ -248,20 +294,20 @@
   let sessSeq = 0;           // 只认最后一次读列表的结果（快速点“已归档 · 查看”再点“返回”时，先发的请求可能后回来）
   let attachments = [];
   let models = [   // 启动后会换成后端 gui.py MODELS 里的那份
-    { id: 'claude-fable-5-2', name: 'Fable 5.2', note: '最强，Opus 的两倍价，留给最难的活', price: '$8 / $40' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5', note: '日常最聪明（推荐）', price: '$4 / $20' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: '均衡，约一半价格', price: '$2 / $10' },
-    { id: 'claude-haiku-5-5', name: 'Haiku 5.5', note: '最快最省', price: '$0.10 / $0.50' },
+    { id: 'claude-fable-5-2', name: 'Fable 5.2', note: T('最强，Opus 的两倍价，留给最难的活'), price: '$8 / $40' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', note: T('日常最聪明（推荐）'), price: '$4 / $20' },
+    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: T('均衡，约一半价格'), price: '$2 / $10' },
+    { id: 'claude-haiku-5-5', name: 'Haiku 5.5', note: T('最快最省'), price: '$0.10 / $0.50' },
   ];
   const EXAMPLES = [
-    { icon: 'check', title: '交给它一个目标', power: true, note: '输入 /goal 加目标：它会一直做到验收通过，花到预算就停',
-      text: '/goal 把 uploads 里的销售表汇总成一份带柱状图的 Excel 报告，按月份统计，存到 output' },
-    { icon: 'layout', title: '先看方案再动手', power: true, note: '输入 /plan：它先只读、出方案，你批准后才动手，做完自动验收',
-      text: '/plan 把 uploads 里的几份合同整理成一张对比表（甲乙方、金额、期限、违约条款）' },
-    { icon: 'table', title: '整理表格', text: '帮我把 uploads 里的 Excel 表格汇总一下，按月份统计，做一张图表，结果存到 output。' },
-    { icon: 'globe', title: '查资料做对比', text: '上网查一下最近评价最好的 3 款降噪耳机，整理成对比表（价格、续航、优缺点），存成 markdown。' },
-    { icon: 'file', title: '读文档写总结', text: '读一下我上传的 PDF，用 5 条要点总结，再列出里面提到的所有日期和金额。' },
-    { icon: 'code', title: '做个小工具', text: '帮我做一个简单好看的记账网页：能添加收支、自动算余额、数据保存在浏览器里。做好后告诉我怎么打开。' },
+    { icon: 'check', title: T('交给它一个目标'), power: true, note: T('输入 /goal 加目标：它会一直做到验收通过，花到预算就停'),
+      text: T('/goal 把 uploads 里的销售表汇总成一份带柱状图的 Excel 报告，按月份统计，存到 output') },
+    { icon: 'layout', title: T('先看方案再动手'), power: true, note: T('输入 /plan：它先只读、出方案，你批准后才动手，做完自动验收'),
+      text: T('/plan 把 uploads 里的几份合同整理成一张对比表（甲乙方、金额、期限、违约条款）') },
+    { icon: 'table', title: T('整理表格'), text: T('帮我把 uploads 里的 Excel 表格汇总一下，按月份统计，做一张图表，结果存到 output。') },
+    { icon: 'globe', title: T('查资料做对比'), text: T('上网查一下最近评价最好的 3 款降噪耳机，整理成对比表（价格、续航、优缺点），存成 markdown。') },
+    { icon: 'file', title: T('读文档写总结'), text: T('读一下我上传的 PDF，用 5 条要点总结，再列出里面提到的所有日期和金额。') },
+    { icon: 'code', title: T('做个小工具'), text: T('帮我做一个简单好看的记账网页：能添加收支、自动算余额、数据保存在浏览器里。做好后告诉我怎么打开。') },
   ];
 
   const messagesEl = $('#messages');
@@ -284,7 +330,7 @@
   }
   function send(obj) {
     if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
-    toast('还没连上后台，稍等一下再试', 'error');
+    toast(T('还没连上后台，稍等一下再试'), 'error');
     return false;
   }
   setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }, 20000);
@@ -305,8 +351,8 @@
         break;
       case 'add':
         items[m.idx] = m.item; appendNode(m.idx); afterChange();
-        if ((m.item.kind === 'approval' || m.item.kind === 'question') && m.item.status === 'pending') notify('Agent 在等你确认一个操作');
-        if (m.item.kind === 'plan_review' && m.item.status === 'pending') notify('方案写好了，等你批准');
+        if ((m.item.kind === 'approval' || m.item.kind === 'question') && m.item.status === 'pending') notify(T('Agent 在等你确认一个操作'));
+        if (m.item.kind === 'plan_review' && m.item.status === 'pending') notify(T('方案写好了，等你批准'));
         break;
       case 'update':
         if (items[m.idx]) { Object.assign(items[m.idx], m.patch); replaceNode(m.idx); afterChange(); }
@@ -324,7 +370,7 @@
       case 'live': meta.live_cost = m.cost; updateLive(); renderCredit(meta.cycle || {}); if (meta.goal) renderGoal(); break;
       case 'unsent': {
         // 后台没收下这句话（正在切换对话、换文件夹、停止还没做完）：说明原因；输入框空着就把原话和附件放回去，不用重打
-        toast(m.why || '这句话没有发出去', 'error', 8000);
+        toast(m.why || T('这句话没有发出去'), 'error', 8000);
         if (input.value.trim()) break;
         if (m.text) setInput(String(m.text));     // 后台退回的是你打的样子（/goal、/plan、/review 带着命令）
         const files = (Array.isArray(m.files) ? m.files : []).filter((p) => typeof p === 'string' && p);
@@ -337,7 +383,7 @@
       case 'sessions_changed': loadSessions(); break;
       case 'toast': toast(m.text, m.level); break;
       case 'goal_confirm':     // 剩的钱估计不够做完这个目标：问一句再开始
-        confirmBox('钱可能不够做完这个目标', m.warn + '。也可以明天再做。', '仍然开始')
+        confirmBox(T('钱可能不够做完这个目标'), m.warn + T('。也可以明天再做。'), T('仍然开始'))
           .then((yes) => { if (yes) send({ type: 'goal', text: m.text, force: true }); });
         break;
     }
@@ -365,7 +411,7 @@
     const body = g.querySelector('.steps-body');
     const running = !!body.querySelector('.tool.running, .think.streaming');
     const tools = body.querySelectorAll('.tool:not(.think-line)').length;
-    g.querySelector('summary').innerHTML = `${running ? '<span class="spin"></span>' : icon('check', 'ok')}工作过程 · ${stepCount(g)} 步${tools ? `（${tools} 次工具调用）` : ''}${running ? '，进行中' : ''}${icon('down', 'chev')}`;
+    g.querySelector('summary').innerHTML = L`${running ? '<span class="spin"></span>' : icon('check', 'ok')}工作过程 · ${stepCount(g)} 步${tools ? L`（${tools} 次工具调用）` : ''}${running ? T('，进行中') : ''}${icon('down', 'chev')}`;
   }
   function appendNode(i) {
     const it = items[i];
@@ -401,14 +447,14 @@
     switch (it.kind) {
       case 'user': {
         const files = (it.files || []).map((f) => `<span class="file-chip">${icon('clip')}${esc(f)}</span>`).join('');
-        const el = h(`<div class="msg user">${files ? `<div class="file-chips">${files}</div>` : ''}<div class="bubble">${esc(it.text)}</div>
+        const el = h(L`<div class="msg user">${files ? `<div class="file-chips">${files}</div>` : ''}<div class="bubble">${esc(it.text)}</div>
           <div class="msg-actions"><button class="mini" data-a="copy">${icon('copy')}复制</button><button class="mini" data-a="edit" data-tip="把这段话放回输入框，改一改再发">${icon('pencil')}编辑</button></div></div>`);
         $('[data-a=copy]', el).onclick = () => copyText(it.text);
-        $('[data-a=edit]', el).onclick = () => { setInput(it.text); input.focus(); toast('改好后按 Enter 重新发送', 'info', 2500); };
+        $('[data-a=edit]', el).onclick = () => { setInput(it.text); input.focus(); toast(T('改好后按 Enter 重新发送'), 'info', 2500); };
         return el;
       }
       case 'assistant': {
-        const el = h(`<div class="msg assistant"><div class="avatar">${icon('spark')}</div><div class="body"><div class="md" data-stream></div>
+        const el = h(L`<div class="msg assistant"><div class="avatar">${icon('spark')}</div><div class="body"><div class="md" data-stream></div>
           <div class="msg-actions"><button class="mini" data-a="copy">${icon('copy')}复制</button></div></div></div>`);
         const md = $('.md', el);
         if (it.streaming) { md.classList.add('streaming'); md.textContent = it.text; $('.msg-actions', el).remove(); }
@@ -418,10 +464,10 @@
       case 'plan_review': return renderPlanReview(it);
       case 'goal': {
         const ic = { checking: '<span class="spin"></span>', continue: icon('swap'), done: icon('check', 'ok'), needs_user: icon('help'), stopped: icon('alert') }[it.status] || icon('info');
-        return h(`<div class="goal-line ${esc(it.status)}" data-tip="goal_check">${ic}<b>目标验收</b><span>${esc(it.text)}</span></div>`);
+        return h(L`<div class="goal-line ${esc(it.status)}" data-tip="goal_check">${ic}<b>目标验收</b><span>${esc(it.text)}</span></div>`);
       }
       case 'thinking': {
-        const label = it.streaming ? '思考中…' : it.seconds ? `思考了 ${it.seconds} 秒` : '思考过程';
+        const label = it.streaming ? T('思考中…') : it.seconds ? L`思考了 ${it.seconds} 秒` : T('思考过程');
         if (!it.streaming && !(it.text || '').trim()) return h(`<div class="tool think-line">${icon('spark')}<span class="tool-text">${label}</span></div>`);
         return h(`<details class="think ${it.streaming ? 'streaming' : ''}"><summary data-tip="think">${it.streaming ? '<span class="spin"></span>' : icon('spark')}${label}</summary><div class="think-text" data-stream>${esc(it.text)}</div></details>`);
       }
@@ -431,28 +477,28 @@
       }
       case 'compacted': {
         // “这里压缩过一次”：之前的内容照样留在页面上给你看，但模型之后只记得总结里的要点和最近用过的文件
-        const how = { manual: '手动压缩', idle: '闲置压缩' }[it.trigger] || '自动压缩';
+        const how = { manual: T('手动压缩'), idle: T('闲置压缩') }[it.trigger] || T('自动压缩');
         const sizes = it.pre && it.post ? ` · ${fmtTok(it.pre)} → ${fmtTok(it.post)} token` : '';
-        const el = h(`<div class="compact-line"><div class="compact-rule" data-tip="上面的内容还在页面上，但从这里开始，模型只记得压缩时写的总结和最近用过的文件。"><span>${icon('compress')}${how}${sizes}</span></div>
-          ${it.summary ? '<details class="compact-sum"><summary>压缩时写的总结（之后模型记得的就是这些）</summary><div class="md"></div></details>' : ''}</div>`);
+        const el = h(L`<div class="compact-line"><div class="compact-rule" data-tip="上面的内容还在页面上，但从这里开始，模型只记得压缩时写的总结和最近用过的文件。"><span>${icon('compress')}${how}${sizes}</span></div>
+          ${it.summary ? T('<details class="compact-sum"><summary>压缩时写的总结（之后模型记得的就是这些）</summary><div class="md"></div></details>') : ''}</div>`);
         if (it.summary) { const md = $('.md', el); md.innerHTML = it.html; enhanceMarkdown(md); }
         return el;
       }
       case 'approval': return renderApproval(it);
       case 'question': return renderQuestion(it);
       case 'turn': {
-        const parts = [`本轮 ${money(it.cost, 4)}`, `本次对话 ${money(it.total, 3)}（上限 $${it.budget}）`];
-        if (it.cache_hit !== null && it.cache_hit !== undefined) parts.push(`缓存命中 ${Math.round(it.cache_hit * 100)}%`);
-        parts.push(`${it.seconds} 秒`);
+        const parts = [L`本轮 ${money(it.cost, 4)}`, L`本次对话 ${money(it.total, 3)}（上限 $${it.budget}）`];
+        if (it.cache_hit !== null && it.cache_hit !== undefined) parts.push(L`缓存命中 ${Math.round(it.cache_hit * 100)}%`);
+        parts.push(L`${it.seconds} 秒`);
         const byModel = Object.entries(it.models || {}).map(([m, c]) => `${modelName(m)} ${money(c, 4)}`).join('\n');
-        const tok = it.tokens ? `\n输入 ${fmtTok(it.tokens.input)} · 输出 ${fmtTok(it.tokens.output)} · 缓存读 ${fmtTok(it.tokens.cache_read)} · 缓存写 ${fmtTok(it.tokens.cache_write)}` : '';
-        const costTip = `这一轮各模型的花费：\n${byModel || '（没有记录）'}${tok}`;
-        const partHtml = parts.map((p) => p.startsWith('缓存命中') ? `<span data-tip="cache">${p}</span>`
-          : p.startsWith('本轮') ? `<span data-tip="${esc(costTip)}">${p}</span>` : `<span>${p}</span>`).join(' · ');
-        const wrap = h(`<div><div class="turn-foot"><span>${partHtml}</span>
-          ${it.can_undo ? `<button class="link" data-a="undo" data-tip="undo">${icon('undo')}撤销本轮的文件改动</button>` : ''}
-          ${it.undone ? '<span class="undone">已撤销本轮的文件改动</span>' : ''}
-          ${it.reqs && it.reqs.count ? `<button class="link" data-a="reqs" data-tip="这一轮每一次模型请求的明细：哪个模型、读写了多少缓存、多久出第一个字、速度、花了多少（像 OpenRouter 的 Activity）">请求明细（${it.reqs.count}）</button>` : ''}
+        const tok = it.tokens ? L`\n输入 ${fmtTok(it.tokens.input)} · 输出 ${fmtTok(it.tokens.output)} · 缓存读 ${fmtTok(it.tokens.cache_read)} · 缓存写 ${fmtTok(it.tokens.cache_write)}` : '';
+        const costTip = L`这一轮各模型的花费：\n${byModel || T('（没有记录）')}${tok}`;
+        const partHtml = parts.map((p) => p.startsWith(T('缓存命中')) ? `<span data-tip="cache">${p}</span>`
+          : p.startsWith(T('本轮')) ? `<span data-tip="${esc(costTip)}">${p}</span>` : `<span>${p}</span>`).join(' · ');
+        const wrap = h(L`<div><div class="turn-foot"><span>${partHtml}</span>
+          ${it.can_undo ? L`<button class="link" data-a="undo" data-tip="undo">${icon('undo')}撤销本轮的文件改动</button>` : ''}
+          ${it.undone ? T('<span class="undone">已撤销本轮的文件改动</span>') : ''}
+          ${it.reqs && it.reqs.count ? L`<button class="link" data-a="reqs" data-tip="这一轮每一次模型请求的明细：哪个模型、读写了多少缓存、多久出第一个字、速度、花了多少（像 OpenRouter 的 Activity）">请求明细（${it.reqs.count}）</button>` : ''}
           <button class="link" data-a="retry" data-tip="把最近一句话重新发一次，让它再做一遍（会再花一次钱）">${icon('swap')}重新生成</button></div></div>`);
         const rb = $('[data-a=reqs]', wrap);
         if (rb) rb.onclick = () => {
@@ -462,30 +508,30 @@
         };
         $('[data-a=retry]', wrap).onclick = () => {
           const lastTurn = items.map((x, k) => (x && x.kind === 'turn' ? k : -1)).filter((k) => k >= 0).pop();
-          if (lastTurn !== i) return toast('只能重新生成最近一轮', 'error');
-          if (meta.busy) return toast('等它做完再重新生成', 'error');
+          if (lastTurn !== i) return toast(T('只能重新生成最近一轮'), 'error');
+          if (meta.busy) return toast(T('等它做完再重新生成'), 'error');
           send({ type: 'retry' });
         };
         const b = $('[data-a=undo]', wrap);
         if (b) b.onclick = async () => {
-          if (await confirmBox('撤销这一轮的文件改动？', 'Agent 这一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。', '撤销')) send({ type: 'undo', idx: i });
+          if (await confirmBox(T('撤销这一轮的文件改动？'), T('Agent 这一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。'), T('撤销'))) send({ type: 'undo', idx: i });
         };
         if (it.files && it.files.length) wrap.appendChild(renderChanges(it));
         return wrap;
       }
       case 'notice': {
         const ic = it.level === 'error' || it.level === 'warn' ? 'alert' : it.level === 'tip' ? 'help' : 'info';
-        const actions = { handoff: '交接并开新对话', settings: '打开设置', new: '开始新对话', allow_blocked: '允许这一步，让它重试',
-          fix_again: '接着改', review: '补上核对' };
-        const retryBtn = it.level === 'error' ? '<button class="btn small" data-a="retry">重试</button>' : '';
+        const actions = { handoff: T('交接并开新对话'), settings: T('打开设置'), new: T('开始新对话'), allow_blocked: T('允许这一步，让它重试'),
+          fix_again: T('接着改'), review: T('补上核对') };
+        const retryBtn = it.level === 'error' ? T('<button class="btn small" data-a="retry">重试</button>') : '';
         // 被拦下的命令原样完整显示：点“允许”时你同意的就是你看到的全部内容
         const cmdBox = it.block_cmd ? `<pre class="cmd notice-cmd">${esc(it.block_cmd)}</pre>` : '';
-        const actLabel = it.used ? (it.action === 'allow_blocked' ? '已让它重试' : '已发出') : actions[it.action];
+        const actLabel = it.used ? (it.action === 'allow_blocked' ? T('已让它重试') : T('已发出')) : actions[it.action];
         const el = h(`<div class="notice ${esc(it.level)}">${icon(ic)}<div>${esc(it.text)}${cmdBox}${(it.action && actions[it.action]) || retryBtn ? `<div class="row" style="margin-top:8px">${it.action && actions[it.action] ? `<button class="btn small" data-a="act" ${it.used ? 'disabled' : ''}>${actLabel}</button>` : ''}${retryBtn}</div>` : ''}</div></div>`);
         const rb = $('[data-a=retry]', el);
         // 带上这条提示的位置：后台只重试出这个错的那一轮（以前点旧提示条上的“重试”，重发的是最近一轮）
-        if (rb) rb.onclick = () => meta.busy ? toast('等它做完再重试', 'error')
-          : !meta.can_retry ? toast('没有可以重试的内容（这是之前的对话，直接再说一遍就好）', 'error') : send({ type: 'retry', idx: i });
+        if (rb) rb.onclick = () => meta.busy ? toast(T('等它做完再重试'), 'error')
+          : !meta.can_retry ? toast(T('没有可以重试的内容（这是之前的对话，直接再说一遍就好）'), 'error') : send({ type: 'retry', idx: i });
         const b = $('[data-a=act]', el);
         if (b) b.onclick = () => {
           if (it.action === 'handoff') send({ type: 'handoff' });
@@ -493,13 +539,13 @@
           else if (it.action === 'new') newChat();
           else if ((it.action === 'fix_again' && it.send_text) || (it.action === 'review' && it.send_cmd)) {
             // 替你发那句话 / 执行那条命令：不用自己打字。正在干活时先等它做完
-            if (meta.busy) return toast('等它做完这一轮再点', 'error');
+            if (meta.busy) return toast(T('等它做完这一轮再点'), 'error');
             const ok = it.send_text ? send({ type: 'send', text: it.send_text, files: [] }) : runCommand(it.send_cmd);
-            if (ok) { b.disabled = true; b.textContent = '已发出'; stick = true; }
+            if (ok) { b.disabled = true; b.textContent = T('已发出'); stick = true; }
           }
           else if (it.action === 'allow_blocked' && it.retry_text) {
             // 用户亲口点名这一步，算明确同意（官方推荐的重试方式）；Agent 正忙时会排队，做完自动发
-            if (send({ type: 'send', text: it.retry_text, files: [] })) { b.disabled = true; b.textContent = meta.busy ? '已排队，做完这一轮就重试' : '已让它重试'; }
+            if (send({ type: 'send', text: it.retry_text, files: [] })) { b.disabled = true; b.textContent = meta.busy ? T('已排队，做完这一轮就重试') : T('已让它重试'); }
           }
         };
         return el;
@@ -508,18 +554,18 @@
     return h('<div hidden></div>');
   }
 
-  const STATUS_LABEL = { A: '新建', M: '修改', D: '删除' };
+  const STATUS_LABEL = LANG === 'en' ? { A: 'New', M: 'Modified', D: 'Deleted' } : { A: '新建', M: '修改', D: '删除' };
   // 能直接打开的文件类型；.bat/.vbs/.py/.exe 这类双击会运行的，只在文件夹里显示（服务器那边也同样把关）
   // 和后台 gui.py 的 SAFE_OPEN 一样：旧版 Office（doc xls ppt）、rtf 后台只在文件夹里选中，这里以前写着“打开”（2026-12-03 /audit 提出）
   const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
   const safeToOpen = (p) => SAFE_OPEN_EXT.has((String(p).split('.').pop() || '').toLowerCase());
   // 这一轮做好的文件（output 里新建或修改的）：直接展开，打开 / 在文件夹中显示（借鉴 WorkBuddy、DeepSeek Harness）
   function renderOutputs(files) {
-    const el = h(`<div class="outputs"><div class="outputs-head">${icon('folder')}这一轮做好的文件</div></div>`);
+    const el = h(L`<div class="outputs"><div class="outputs-head">${icon('folder')}这一轮做好的文件</div></div>`);
     for (const f of files) {
-      const row = h(`<div class="out-row">${icon('file')}<span class="out-name" title="${esc(f.path)}">${esc(f.path.replace(/^output\//, ''))}</span>
-        <span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || '修改'}</span>
-        ${safeToOpen(f.path) ? '<button class="btn small primary" data-a="open">打开</button>' : ''}<button class="btn small" data-a="reveal">在文件夹中显示</button></div>`);
+      const row = h(L`<div class="out-row">${icon('file')}<span class="out-name" title="${esc(f.path)}">${esc(f.path.replace(/^output\//, ''))}</span>
+        <span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || T('修改')}</span>
+        ${safeToOpen(f.path) ? T('<button class="btn small primary" data-a="open">打开</button>') : ''}<button class="btn small" data-a="reveal">在文件夹中显示</button></div>`);
       const ob = $('[data-a=open]', row);
       if (ob) ob.onclick = () => openPath(f.path);
       $('[data-a=reveal]', row).onclick = () => openPath(f.path, true);
@@ -536,18 +582,18 @@
     const ttft = R.ttft_avg !== undefined ? R.ttft_avg : avg(R.rows.map((r) => r.ttft).filter((v) => v !== null));
     const tps = R.tps_avg !== undefined ? R.tps_avg : avg(R.rows.map((r) => r.tps).filter((v) => v !== null));
     const nHelp = R.helpers !== undefined ? R.helpers : R.rows.filter((r) => r.who === 'helper').length;
-    const sec = (v) => (v === null || v === undefined ? '—' : `${v.toFixed(1)} 秒`);
-    const rows = R.rows.map((r, k) => `<tr><td>${R.count - R.rows.length + k + 1}</td><td>${r.who === 'helper' ? '帮手' : '主模型'}</td>
+    const sec = (v) => (v === null || v === undefined ? '—' : L`${v.toFixed(1)} 秒`);
+    const rows = R.rows.map((r, k) => `<tr><td>${R.count - R.rows.length + k + 1}</td><td>${r.who === 'helper' ? T('帮手') : T('主模型')}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
-      <td>${fmtTok(r.in)}</td><td>${fmtTok(r.cr)}</td><td title="${r.w1h !== null && r.w1h !== undefined ? `其中保留 1 小时的 ${fmtTok(r.w1h)}` : ''}">${fmtTok(r.cw)}</td>
+      <td>${fmtTok(r.in)}</td><td>${fmtTok(r.cr)}</td><td title="${r.w1h !== null && r.w1h !== undefined ? L`其中保留 1 小时的 ${fmtTok(r.w1h)}` : ''}">${fmtTok(r.cw)}</td>
       <td>${fmtTok(r.out)}</td><td>${r.hit === null ? '—' : Math.round(r.hit * 100) + '%'}</td><td>${sec(r.ttft)}</td>
       <td>${r.tps === null ? '—' : Math.round(r.tps)}</td><td><b>${money(r.cost, 4)}</b></td></tr>`).join('');
-    const el = h(`<div class="req-panel">
-      <div>共 ${R.count} 次请求（主模型 ${R.count - nHelp}，帮手 ${nHelp}${R.count > R.rows.length ? `；下表只列最后 ${R.rows.length} 次` : ''}）· 平均首字 ${sec(ttft)} · 平均速度 ${tps === null ? '—' : Math.round(tps) + ' token/秒'} · 缓存帮你省了约 ${money(R.saved, 4)}</div>
+    const el = h(L`<div class="req-panel">
+      <div>共 ${R.count} 次请求（主模型 ${R.count - nHelp}，帮手 ${nHelp}${R.count > R.rows.length ? L`；下表只列最后 ${R.rows.length} 次` : ''}）· 平均首字 ${sec(ttft)} · 平均速度 ${tps === null ? '—' : Math.round(tps) + T(' token/秒')} · 缓存帮你省了约 ${money(R.saved, 4)}</div>
       <div>钱花在哪（按价格表估算）：输入 ${money(pc.in, 4)}${pct(pc.in)} · 缓存写 ${money(pc.cw, 4)}${pct(pc.cw)} · 缓存读 ${money(pc.cr, 4)}${pct(pc.cr)} · 输出 ${money(pc.out, 4)}${pct(pc.out)}</div>
-      ${R.count > R.rows.length ? `<div>只列出最近 ${R.rows.length} 次</div>` : ''}
+      ${R.count > R.rows.length ? L`<div>只列出最近 ${R.rows.length} 次</div>` : ''}
       <div class="table-scroll"><table class="u-table"><thead><tr><th>#</th><th>谁</th><th>模型</th><th>输入</th><th>缓存读</th><th>缓存写</th><th>输出</th><th>命中</th><th>首字</th><th>token/秒</th><th>花费</th></tr></thead><tbody>${rows}</tbody></table></div>
-      ${meta.session_id ? '<div><button class="link" data-a="act">在“请求明细”里看这个对话的全部请求 →</button></div>' : ''}
+      ${meta.session_id ? T('<div><button class="link" data-a="act">在“请求明细”里看这个对话的全部请求 →</button></div>') : ''}
     </div>`);
     const b = $('[data-a=act]', el);
     if (b) b.onclick = () => openActivity({ range: 'all', sid: meta.session_id });
@@ -565,15 +611,15 @@
   function renderChangeList(it) {
     const add = it.files.reduce((s, f) => s + (f.add || 0), 0);
     const del = it.files.reduce((s, f) => s + (f.del || 0), 0);
-    const el = h(`<details class="changes"><summary data-tip="changes">${icon('file')}这一轮改了 ${it.files_total || it.files.length} 个文件
+    const el = h(L`<details class="changes"><summary data-tip="changes">${icon('file')}这一轮改了 ${it.files_total || it.files.length} 个文件
       <span class="plus">+${add}</span> <span class="minus">−${del}</span>${icon('down')}</summary><div class="ch-list"></div></details>`);
     const list = $('.ch-list', el);
     for (const f of it.files) {
-      const row = h(`<div class="ch-row"><span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || '修改'}</span>
+      const row = h(`<div class="ch-row"><span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || T('修改')}</span>
         <span class="ch-path" title="${esc(f.path)}">${esc(f.path)}</span>
-        ${f.add === null ? '<span class="f-meta">二进制</span>' : `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>`}
-        ${f.add === null ? '' : '<button class="btn small" data-a="diff">查看改动</button>'}
-        ${f.status === 'D' ? '' : '<button class="btn small" data-a="open">打开</button>'}</div>`);
+        ${f.add === null ? T('<span class="f-meta">二进制</span>') : `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>`}
+        ${f.add === null ? '' : T('<button class="btn small" data-a="diff">查看改动</button>')}
+        ${f.status === 'D' ? '' : T('<button class="btn small" data-a="open">打开</button>')}</div>`);
       const d = $('[data-a=diff]', row);
       if (d) d.onclick = () => showDiff(it.commit, f.path);
       const o = $('[data-a=open]', row);
@@ -590,8 +636,8 @@
         : l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
       return `<span class="${cls}">${esc(l) || ' '}</span>`;
     }).join('');
-    modal(`<div class="modal-head"><h2>${esc(path)}</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
-      <div class="modal-body"><p class="u-sub">绿色是新增的内容，红色是删掉的内容。${res.truncated ? '（太长了，只显示前面一部分）' : ''}</p><pre class="diff">${lines}</pre></div>
+    modal(L`<div class="modal-head"><h2>${esc(path)}</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
+      <div class="modal-body"><p class="u-sub">绿色是新增的内容，红色是删掉的内容。${res.truncated ? T('（太长了，只显示前面一部分）') : ''}</p><pre class="diff">${lines}</pre></div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button></div>`, 'wide');
   }
 
@@ -612,13 +658,13 @@
       const src = img.getAttribute('src') || '';
       if (/^(data:|blob:)/i.test(src)) return;
       const a = document.createElement('a');
-      a.href = src; a.textContent = `🖼 图片：${img.getAttribute('alt') || src}`;
+      a.href = src; a.textContent = L`🖼 图片：${img.getAttribute('alt') || src}`;
       img.replaceWith(a);
     });
     md.querySelectorAll('code').forEach((c) => {
       if (c.closest('pre') || !looksLikePath(c.textContent.trim())) return;
       c.classList.add('path-link');
-      c.dataset.tip = '点击打开（在 workspace 里找这个文件或文件夹）';
+      c.dataset.tip = T('点击打开（在 workspace 里找这个文件或文件夹）');
       c.onclick = () => openPath(normPath(c.textContent));
       keyable(c, 'link');
     });
@@ -633,24 +679,25 @@
       } catch (e) { /* 不是完整网址：下面按相对链接处理 */ }
       if (local) {
         // 本机网址（Agent 起的预览服务）：用系统浏览器打开。助手窗口里的口令 cookie 不分端口，在这里打开会被带过去
-        a.title = '用系统浏览器打开（本机网址）';
+        a.title = T('用系统浏览器打开（本机网址）');
         a.onclick = (e) => { e.preventDefault(); post('/api/open-url', { url: local }).catch((err) => toast(err.message, 'error')); };
         return;
       }
       if (/^(https?:|mailto:)/i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; return; }
       if (!href || href.startsWith('#')) return;
       // //主机/共享、\\主机\共享：网络共享，不当成文件打开（点了会去连那台机器，可能带上 Windows 登录凭据）
-      if (/^[\\/]{2}/.test(href)) { a.removeAttribute('href'); a.title = '网络共享链接，不能直接打开'; return; }
+      if (/^[\\/]{2}/.test(href)) { a.removeAttribute('href'); a.title = T('网络共享链接，不能直接打开'); return; }
       // 回答里的相对链接（比如 output/报告.xlsx）：在电脑上打开这个文件，而不是打开一个空白的 404 网页
       a.removeAttribute('href');
       a.classList.add('file-link');
-      a.title = '在电脑上打开这个文件';
+      a.title = T('在电脑上打开这个文件');
       a.onclick = (e) => { e.preventDefault(); let p = href; try { p = decodeURIComponent(href); } catch (_) {} openPath(p.replace(/^\.\//, '')); };
       keyable(a, 'link');     // 去掉 href 后 Tab 走不到了：补上
     });
     md.querySelectorAll('pre').forEach((pre) => {
-      const b = h('<button class="copy-code">复制</button>');
-      b.onclick = () => copyText(pre.innerText.replace(/复制$/, '').trimEnd());
+      const b = h(`<button class="copy-code">${T('复制')}</button>`);
+      // 复制时先去掉按钮自己的字（按钮是加在代码后面的，按实际显示的字去掉，中英文都对）
+      b.onclick = () => { const t = pre.innerText, w = b.textContent; copyText((t.endsWith(w) ? t.slice(0, -w.length) : t).trimEnd()); };
       pre.appendChild(b);
     });
   }
@@ -658,12 +705,12 @@
   function renderApproval(it) {
     if (it.status !== 'pending') {
       const no = it.status === 'denied';
-      const txt = no ? `已拒绝${it.reason ? '：' + esc(it.reason) : ''}` : it.status === 'allowed_bypass' ? '已允许，命令审批改成了“全部放行”' : it.status === 'allowed_all' ? '已允许（这次对话后面的命令不再询问）' : '已允许';
-      return h(`<div class="decided ${no ? 'no' : 'yes'}">${icon(no ? 'x' : 'check')}<span>${it.is_cmd ? '命令' : esc(it.tool)}</span><code>${esc(short(it.command || it.target, 100))}</code><span>${txt}</span></div>`);
+      const txt = no ? L`已拒绝${it.reason ? PUNCT.colon + esc(it.reason) : ''}` : it.status === 'allowed_bypass' ? T('已允许，命令审批改成了“全部放行”') : it.status === 'allowed_all' ? T('已允许（这次对话后面的命令不再询问）') : T('已允许');
+      return h(`<div class="decided ${no ? 'no' : 'yes'}">${icon(no ? 'x' : 'check')}<span>${it.is_cmd ? T('命令') : esc(it.tool)}</span><code>${esc(short(it.command || it.target, 100))}</code><span>${txt}</span></div>`);
     }
-    const el = h(`<div class="card approval">
-      <div class="card-head">${icon('shield')}${it.is_cmd ? 'Agent 想运行一条命令，需要你同意' : `Agent 想使用 ${esc(it.tool)}，需要你同意`}</div>
-      ${it.purpose ? `<div class="purpose">用途：${esc(it.purpose)}</div>` : ''}
+    const el = h(L`<div class="card approval">
+      <div class="card-head">${icon('shield')}${it.is_cmd ? T('Agent 想运行一条命令，需要你同意') : L`Agent 想使用 ${esc(it.tool)}，需要你同意`}</div>
+      ${it.purpose ? L`<div class="purpose">用途：${esc(it.purpose)}</div>` : ''}
       <pre class="cmd">${esc(it.is_cmd ? it.command : it.target)}</pre>
       <div class="card-actions">
         <button class="btn primary" data-c="yes">${icon('check')}允许</button>
@@ -685,12 +732,12 @@
   // /plan 的方案卡片：批准后才开始改文件、运行命令
   function renderPlanReview(it) {
     if (it.status !== 'pending') {
-      const t = { approved: '已批准方案，开始动手', revise: `已要求修改方案：${it.reason || ''}`, cancelled: '已取消这个方案' }[it.status] || it.status;
-      const el = h(`<details class="plan-done ${esc(it.status)}"><summary>${icon(it.status === 'approved' ? 'check' : it.status === 'revise' ? 'pencil' : 'x')}${esc(t)}<span class="f-meta">（点开看方案）</span></summary><div class="md"></div></details>`);
+      const t = { approved: T('已批准方案，开始动手'), revise: L`已要求修改方案：${it.reason || ''}`, cancelled: T('已取消这个方案') }[it.status] || it.status;
+      const el = h(L`<details class="plan-done ${esc(it.status)}"><summary>${icon(it.status === 'approved' ? 'check' : it.status === 'revise' ? 'pencil' : 'x')}${esc(t)}<span class="f-meta">（点开看方案）</span></summary><div class="md"></div></details>`);
       $('.md', el).innerHTML = it.html; enhanceMarkdown($('.md', el));
       return el;
     }
-    const el = h(`<div class="card plan-card">
+    const el = h(L`<div class="card plan-card">
       <div class="card-head">${icon('layout')}Agent 的方案：看看行不行，批准后才开始动手</div>
       <div class="md plan-md"></div>
       ${(Array.isArray(it.notes) ? it.notes : []).map((n) => `<div class="plan-warn">${icon('alert')}<span>${esc(n)}</span></div>`).join('')}
@@ -708,7 +755,7 @@
     $('[data-c=approve]', el).onclick = () => decide('approve');
     $('[data-c=cancel]', el).onclick = () => decide('cancel');
     $('[data-c=revise]', el).onclick = () => { $('.deny-row', el).hidden = false; $('.deny-row input', el).focus(); };
-    const sendRevise = () => { const v = $('.deny-row input', el).value.trim(); if (!v) return toast('写一下想怎么改', 'error'); decide('revise', v); };
+    const sendRevise = () => { const v = $('.deny-row input', el).value.trim(); if (!v) return toast(T('写一下想怎么改'), 'error'); decide('revise', v); };
     $('[data-c=revise2]', el).onclick = sendRevise;
     $('.deny-row input', el).onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) sendRevise(); };
     return el;
@@ -716,15 +763,15 @@
 
   function renderQuestion(it) {
     if (it.status !== 'pending') {
-      const ans = it.status === 'skipped' ? '已跳过，让它自己决定' : '已回答：' + Object.values(it.answers || {}).join('；');
+      const ans = it.status === 'skipped' ? T('已跳过，让它自己决定') : T('已回答：') + Object.values(it.answers || {}).join(PUNCT.semi);
       return h(`<div class="decided yes">${icon('help')}<span>${esc(ans)}</span></div>`);
     }
     const qs = it.questions || [];
-    const el = h(`<div class="card question"><div class="card-head">${icon('help')}Agent 想先问你${qs.length > 1 ? ` ${qs.length} 个问题` : '一个问题'}</div><div class="qs"></div>
+    const el = h(L`<div class="card question"><div class="card-head">${icon('help')}Agent 想先问你${qs.length > 1 ? L` ${qs.length} 个问题` : T('一个问题')}</div><div class="qs"></div>
       <div class="card-actions"><button class="btn primary" data-a="submit">提交回答</button><button class="btn ghost" data-a="skip">跳过，让它自己决定</button></div></div>`);
     const picked = qs.map(() => new Set());
     qs.forEach((q, qi) => {
-      const block = h(`<div class="q-block"><div class="q-title">${esc(q.question)}${q.multiSelect ? '（可多选）' : ''}</div><div class="q-opts"></div>
+      const block = h(L`<div class="q-block"><div class="q-title">${esc(q.question)}${q.multiSelect ? T('（可多选）') : ''}</div><div class="q-opts"></div>
         <input class="input q-other" placeholder="其他想法？直接写在这里"></div>`);
       (q.options || []).forEach((o) => {
         const b = h(`<button class="q-opt"><b>${esc(o.label)}</b>${o.description ? `<span>${esc(o.description)}</span>` : ''}</button>`);
@@ -746,7 +793,7 @@
         if (!parts.length) missing = true;
         answers[q.question] = parts.join(', ');
       });
-      if (missing) { toast('还有问题没回答，或者点“跳过”', 'error'); return; }
+      if (missing) { toast(T('还有问题没回答，或者点“跳过”'), 'error'); return; }
       send({ type: 'answer', id: it.id, answers });
     };
     $('[data-a=skip]', el).onclick = () => send({ type: 'answer', id: it.id, answers: null });
@@ -773,7 +820,7 @@
     $('#typing').hidden = !show;
     if (show) {
       const running = last && last.kind === 'tool' && last.status === 'running';
-      $('#typing-text').textContent = running ? '正在干活' : '思考中';
+      $('#typing-text').textContent = running ? T('正在干活') : T('思考中');
     }
     const st = $('#status');
     st.hidden = !meta.busy;
@@ -789,7 +836,7 @@
     notifyAsked = true;
     Notification.requestPermission().catch(() => {});
   }
-  let baseTitle = 'Claude 助手';
+  let baseTitle = T('Claude 助手');
   // 运行中：状态条和窗口标题显示已用时间和实时花费（借鉴 Copilot / Grok / DeepSeek Harness）
   function elapsed() {
     if (!meta.turn_started) return '';
@@ -800,11 +847,11 @@
     const st = $('#status');
     if (!meta.busy) { if (document.title.startsWith('⏳')) document.title = baseTitle; return; }
     const state = st.dataset.state;
-    const label = state === 'wait' ? `${icon('shield')}等你确认` : `<span class="spin"></span>${state === 'plan' ? '出方案中（只读）' : '工作中'}`;
-    const cost = meta.live_cost ? ` · 约 ${fmtMoney(meta.live_cost)}` : '';
+    const label = state === 'wait' ? L`${icon('shield')}等你确认` : `<span class="spin"></span>${state === 'plan' ? T('出方案中（只读）') : T('工作中')}`;
+    const cost = meta.live_cost ? L` · 约 ${fmtMoney(meta.live_cost)}` : '';
     st.innerHTML = `${label} · ${elapsed()}${cost}`;
     st.dataset.tip = 'live';
-    if (!document.hasFocus()) document.title = `⏳ ${state === 'wait' ? '等你确认' : elapsed()}${cost} · ${baseTitle}`;
+    if (!document.hasFocus()) document.title = `⏳ ${state === 'wait' ? T('等你确认') : elapsed()}${cost} · ${baseTitle}`;
   }
   setInterval(() => { if (meta.busy) updateLive(); }, 1000);
   function lastSentence() {
@@ -818,7 +865,7 @@
     document.title = '● ' + baseTitle;
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
-        const n = new Notification('Claude 助手', { body, icon: '/static/icon.svg', tag: 'claude-assistant' });
+        const n = new Notification(T('Claude 助手'), { body, icon: '/static/icon.svg', tag: 'claude-assistant' });
         n.onclick = () => { window.focus(); n.close(); };
       } catch { /* 忽略 */ }
     }
@@ -829,16 +876,16 @@
   function setMeta(m) {
     const prev = meta;
     meta = m;
-    if (prev.busy && !m.busy) notify(`「${short(m.title || '对话', 20)}」做完了${lastSentence() ? '：' + lastSentence() : ''}`);
+    if (prev.busy && !m.busy) notify(L`「${short(m.title || T('对话'), 20)}」做完了${lastSentence() ? PUNCT.colon + lastSentence() : ''}`);
     if (prev.busy && !m.busy && !$('#usage-view').hidden) loadUsage();   // 开着用量页时一轮做完：这一轮刚记进账本，重新读一次
     // 验收通过、核对也做完了才算完成（核对还在做时先不提醒）
     const finished = (g) => g && g.status === 'done' && g.verify !== 'running';
     if (prev.goal && !finished(prev.goal) && finished(m.goal)) {
       const half = m.goal.verify === 'unfinished';
-      notify(half ? '目标完成了，但核对没做完' : '目标完成了！'); toast(half ? '🎯 目标达成（核对没做完）' : '🎯 目标达成', 'ok', 4000);
+      notify(half ? T('目标完成了，但核对没做完') : T('目标完成了！')); toast(half ? T('🎯 目标达成（核对没做完）') : T('🎯 目标达成'), 'ok', 4000);
     }
-    $('#title').textContent = m.title || '新对话';
-    baseTitle = (m.title ? m.title + ' - ' : '') + 'Claude 助手';
+    $('#title').textContent = m.title || T('新对话');
+    baseTitle = (m.title ? m.title + ' - ' : '') + T('Claude 助手');
     if (document.hasFocus() || !document.title.startsWith('●')) document.title = baseTitle;
     const mod = models.find((x) => x.id === m.model) || models.find((x) => x.id === baseModel(m.model)) || { name: m.model, note: '' };
     const btn = $('#model-btn');
@@ -849,21 +896,21 @@
     ctx.hidden = false;                 // 一直显示：没开始聊也能先选上下文大小
     const sc = $('#session-cost');
     sc.hidden = !(m.session_cost > 0);
-    sc.textContent = `已花 ${fmtMoney(m.session_cost)}`;
+    sc.textContent = L`已花 ${fmtMoney(m.session_cost)}`;
     const cap = ctxLabel(m.compact_at || 400000);
     // 真正开始压缩的位置：Claude 程序报的数（比上限少约 33K，留给写总结）；还没问到时按上限减 33K 估
     const point = ctxLabel(m.compact_point || Math.max(0, (m.compact_at || 400000) - 33000));
-    ctx.textContent = k ? `上下文 ${k}K / ${cap}` : `上下文 ${cap}`;
+    ctx.textContent = k ? L`上下文 ${k}K / ${cap}` : L`上下文 ${cap}`;
     ctx.classList.toggle('warn', (m.context_tokens || 0) > (m.nudge_at || 120000));
-    const idleTxt = m.idle_at ? `\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '';
-    ctx.dataset.tip = `上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? `；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
+    const idleTxt = m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '';
+    ctx.dataset.tip = L`上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? L`；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
     renderCredit(m.cycle || {});
     renderEffort();
     renderQueue();
     renderGoal();
     renderPlan();
     const chip = $('#approval-chip');
-    chip.textContent = m.approval_mode === 'bypass' ? '命令：全部放行' : '命令：智能判断';
+    chip.textContent = m.approval_mode === 'bypass' ? T('命令：全部放行') : T('命令：智能判断');
     chip.classList.toggle('on', m.approval_mode === 'bypass');
     renderWorkspace(m.workspace);
     setBusy(!!m.busy);
@@ -889,17 +936,19 @@
     if (c.key_expires) {
       const days = keyDaysLeft(c.key_expires);
       if (Number.isNaN(days)) keyLine = '';
-      else if (days < 0) keyLine = '<div class="key-bad">API key 已过期，去设置里换一个</div>';
-      else if (days === 0) keyLine = '<div class="key-bad">API key 今天到期，记得换新的</div>';
-      else if (days <= 5) keyLine = `<div class="key-bad">API key 还有 ${days} 天过期，记得换新的</div>`;
-      else if (days <= 10) keyLine = `<div class="key-warn">API key 还有 ${days} 天过期</div>`;
-      else keyLine = `<div>API key ${c.key_expires.slice(5).replace('-', '月')}日到期</div>`;
+      else if (days < 0) keyLine = T('<div class="key-bad">API key 已过期，去设置里换一个</div>');
+      else if (days === 0) keyLine = T('<div class="key-bad">API key 今天到期，记得换新的</div>');
+      else if (days <= 5) keyLine = L`<div class="key-bad">API key 还有 ${days} 天过期，记得换新的</div>`;
+      else if (days <= 10) keyLine = L`<div class="key-warn">API key 还有 ${days} 天过期</div>`;
+      else keyLine = LANG === 'en'
+        ? `<div>API key expires ${new Date(c.key_expires.slice(0, 10) + 'T00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>`
+        : `<div>API key ${c.key_expires.slice(5).replace('-', '月')}日到期</div>`;
     }
     // 每日上限：用到八成变黄、到了变红（到了就不再发新消息，明天自动恢复）
     const dayPct = c.daily_cap ? today / c.daily_cap * 100 : 0;
-    const dayLine = c.daily_cap ? `<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${fmtMoney(today)} / $${(+c.daily_cap).toFixed(2).replace(/\.00$/, '')}${dayPct >= 100 ? '（到上限了，明天恢复）' : ''}</div>` : '';
-    const liveLine = live ? `<div class="credit-live">含进行中约 ${fmtMoney(live)}</div>` : '';
-    $('#credit').innerHTML = `<div class="row"><span>本月额度已用</span><span>${money(spent)} / $${c.credit || 200}</span></div>
+    const dayLine = c.daily_cap ? L`<div class="${dayPct >= 100 ? 'key-bad' : dayPct >= 80 ? 'key-warn' : ''}">今天已用 ${fmtMoney(today)} / $${(+c.daily_cap).toFixed(2).replace(/\.00$/, '')}${dayPct >= 100 ? T('（到上限了，明天恢复）') : ''}</div>` : '';
+    const liveLine = live ? L`<div class="credit-live">含进行中约 ${fmtMoney(live)}</div>` : '';
+    $('#credit').innerHTML = L`<div class="row"><span>本月额度已用</span><span>${money(spent)} / $${c.credit || 200}</span></div>
       <div class="meter ${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i style="width:${Math.max(pct, 0.5)}%"></i></div>${dayLine}${liveLine}${keyLine}`;
   }
 
@@ -907,8 +956,8 @@
   function setBusy(busy) {
     if (busy && !sendBtn.classList.contains('stop')) busySince = Date.now();
     sendBtn.classList.toggle('stop', busy);
-    sendBtn.title = busy ? '停止（输入框里有字时是排队发送）' : '发送';
-    sendBtn.setAttribute('aria-label', busy ? '停止' : '发送');
+    sendBtn.title = busy ? T('停止（输入框里有字时是排队发送）') : T('发送');
+    sendBtn.setAttribute('aria-label', busy ? T('停止') : T('发送'));
     sendBtn.innerHTML = icon(busy ? 'stop' : 'up');
     updateSendEnabled();
   }
@@ -924,42 +973,42 @@
     $('#ws-name').textContent = ws.name;
     $('#ws-btn').title = ws.path;
     $('#welcome-ws').textContent = ws.custom ? ws.name : 'workspace';
-    $('#welcome-safety').textContent = ws.snap ? '危险操作一律拦下，每一轮都能撤销。'
-      : '危险操作一律拦下。这个文件夹比较大，没开自动存档，改动不能一键撤销。';
-    $('#foot-hint').textContent = 'AI 也会出错，重要内容请自己核对。' + (ws.snap ? '每轮自动存档，改坏了可以撤销。' : '这个文件夹没开自动存档，改动不能一键撤销。');
+    $('#welcome-safety').textContent = ws.snap ? T('危险操作一律拦下，每一轮都能撤销。')
+      : T('危险操作一律拦下。这个文件夹比较大，没开自动存档，改动不能一键撤销。');
+    $('#foot-hint').textContent = T('AI 也会出错，重要内容请自己核对。') + (ws.snap ? T('每轮自动存档，改坏了可以撤销。') : T('这个文件夹没开自动存档，改动不能一键撤销。'));
   }
   async function switchWorkspace(target) {
-    if (meta.busy) return toast('Agent 正在干活，等它做完再换文件夹', 'error');
-    const name = target.home ? 'workspace（默认）' : target.path.split(/[\\/]/).filter(Boolean).pop();
-    const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换到“${esc(name)}”？</h2></div>
+    if (meta.busy) return toast(T('Agent 正在干活，等它做完再换文件夹'), 'error');
+    const name = target.home ? T('workspace（默认）') : target.path.split(/[\\/]/).filter(Boolean).pop();
+    const back = h(L`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换到“${esc(name)}”？</h2></div>
       <div class="modal-body"><p>之后 Agent 就在这个文件夹里读写文件。${target.home ? '' : `<span class="ws-path">${esc(target.path)}</span>`}</p>
-      <p class="u-sub">每个文件夹有自己的历史对话，当前对话会留在原来的文件夹里，切回去就能看到。“我的偏好”和技能在哪个文件夹都能用。程序会自动重启，几秒钟。${target.home ? '' : '开着安全沙盒时，会给这个文件夹加一个“沙盒里的 Agent 可以写”的权限标记（只影响低级别的程序，你平时用不受影响）；第一次换过去要多等一会儿。'}</p></div>
+      <p class="u-sub">每个文件夹有自己的历史对话，当前对话会留在原来的文件夹里，切回去就能看到。“我的偏好”和技能在哪个文件夹都能用。程序会自动重启，几秒钟。${target.home ? '' : T('开着安全沙盒时，会给这个文件夹加一个“沙盒里的 Agent 可以写”的权限标记（只影响低级别的程序，你平时用不受影响）；第一次换过去要多等一会儿。')}</p></div>
       <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn primary" data-a="go">换过去</button></div></div></div>`);
     const choice = await askChoice(back);
     if (choice !== 'go') return;
     try {
       let r = await post('/api/workspace', target);
       if (r.needs_confirm) {
-        const yes = await confirmBox('这个文件夹自带 Claude 的设置',
-          `里面有 ${r.files.join('、')}。这些设置、技能会直接生效，其中的“钩子”和技能里写的命令能自己运行，不经过本程序的安全检查和审批。` +
-          '自己的项目可以放心；从网上下载的项目，先用记事本打开看看里面写了什么。', '我看过了，换过去');
+        const yes = await confirmBox(T('这个文件夹自带 Claude 的设置'),
+          L`里面有 ${r.files.join(PUNCT.list)}。这些设置、技能会直接生效，其中的“钩子”和技能里写的命令能自己运行，不经过本程序的安全检查和审批。` +
+          T('自己的项目可以放心；从网上下载的项目，先用记事本打开看看里面写了什么。'), T('我看过了，换过去'));
         if (!yes) return;
         r = await post('/api/workspace', { ...target, confirm_settings: true });
       }
       // 切换期间锁住输入框：这时发的消息会落在旧文件夹里、又被重启打断
       input.disabled = true; sendBtn.disabled = true;
-      input.placeholder = '正在切换工作文件夹，几秒后自动刷新…';
-      toast(r.snap ? `正在换到“${r.name}”，几秒后自动刷新…` : `正在换到“${r.name}”。这个文件夹比较大，没开自动存档（改动不能一键撤销）。`, 'ok', 6000);
+      input.placeholder = T('正在切换工作文件夹，几秒后自动刷新…');
+      toast(r.snap ? L`正在换到“${r.name}”，几秒后自动刷新…` : L`正在换到“${r.name}”。这个文件夹比较大，没开自动存档（改动不能一键撤销）。`, 'ok', 6000);
     } catch (e) { toast(e.message, 'error', 6000); }
   }
   async function pickWorkspace() {
-    toast('正在打开“选择文件夹”窗口…', 'info', 2000);
+    toast(T('正在打开“选择文件夹”窗口…'), 'info', 2000);
     let r;
     try { r = await post('/api/workspace/pick'); } catch (e) {
-      if (/^连不上后台/.test(e.message)) return toast(e.message, 'error', 6000);
+      if (e.offline) return toast(e.message, 'error', 6000);      // 后台关了（按标记认，不按中文字认：英文界面也对）
       // 弹不出选择文件夹的窗口：让你直接粘贴路径（以前提示“可以直接粘贴文件夹路径”，界面上却没有地方粘贴）
-      const path = await promptBox('粘贴文件夹路径', '', { ok: '下一步', maxlength: 1000, placeholder: '比如 D:\\我的项目',
-        note: `${e.message.replace(/[。.]$/, '')}。在资源管理器里打开要用的文件夹，点一下地址栏就能复制路径。` });
+      const path = await promptBox(T('粘贴文件夹路径'), '', { ok: T('下一步'), maxlength: 1000, placeholder: T('比如 D:\\我的项目'),
+        note: L`${e.message.replace(/[。.]$/, '')}。在资源管理器里打开要用的文件夹，点一下地址栏就能复制路径。` });
       if (path) switchWorkspace({ path: path.replace(/^"(.*)"$/, '$1') });   // 后面和选好文件夹以后一样：先确认，再换
       return;
     }
@@ -970,13 +1019,13 @@
   async function openWorkspaceMenu(anchor) {
     let ws;
     try { ws = await api('/api/workspaces'); } catch (e) { return toast(e.message, 'error'); }
-    const entries = [{ label: ws.name, note: ws.path + (ws.snap ? '' : '（没开自动存档）'), on: true, run: () => {} }];
-    if (ws.custom) entries.push({ label: 'workspace（默认）', note: '程序自带的文件夹', run: () => switchWorkspace({ home: true }) });
+    const entries = [{ label: ws.name, note: ws.path + (ws.snap ? '' : T('（没开自动存档）')), on: true, run: () => {} }];
+    if (ws.custom) entries.push({ label: T('workspace（默认）'), note: T('程序自带的文件夹'), run: () => switchWorkspace({ home: true }) });
     for (const r of ws.recent.filter((x) => !x.current).slice(0, 5)) {
-      entries.push({ label: r.name, note: r.ok ? r.path : `${r.path}（现在找不到了）`, run: () => r.ok ? switchWorkspace({ path: r.path }) : toast('这个文件夹现在找不到了', 'error') });
+      entries.push({ label: r.name, note: r.ok ? r.path : L`${r.path}（现在找不到了）`, run: () => r.ok ? switchWorkspace({ path: r.path }) : toast(T('这个文件夹现在找不到了'), 'error') });
     }
-    entries.push({ label: '选择其他文件夹…', note: '弹出 Windows 的选择文件夹窗口', run: pickWorkspace });
-    entries.push({ label: '在资源管理器里打开', note: '看看当前文件夹里有什么', run: () => post('/api/open', { path: '.' }).catch((e) => toast(e.message, 'error')) });
+    entries.push({ label: T('选择其他文件夹…'), note: T('弹出 Windows 的选择文件夹窗口'), run: pickWorkspace });
+    entries.push({ label: T('在资源管理器里打开'), note: T('看看当前文件夹里有什么'), run: () => post('/api/open', { path: '.' }).catch((e) => toast(e.message, 'error')) });
     popMenu(anchor, entries);
   }
   $('#ws-btn').onclick = (e) => { e.stopPropagation(); openWorkspaceMenu(e.currentTarget); };
@@ -988,14 +1037,14 @@
     const conv = Math.max(0, (meta.context_tokens || 0) - SYSTEM_PREFIX_TOKENS);
     const extra = p && baseModel(meta.model) !== 'claude-haiku-5-5' ?conv * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6 : 0;
     if (meta.session_id && extra >= 0.05) {
-      const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>思考强度换成“${esc(label)}”？</h2></div>
+      const back = h(L`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>思考强度换成“${esc(label)}”？</h2></div>
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(conv / 1000)}K token 的内容。换档后这部分缓存要重写一次，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
         <p class="u-sub">最省钱的换档时机：对话刚开始，或者刚用 /compact 压缩完。</p></div>
         <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn primary" data-a="go">直接换</button></div></div></div>`);
       const choice = await askChoice(back);
       if (choice !== 'go') return;
     }
-    if (send({ type: 'effort', effort: v })) toast(`思考强度：${label}（从下一句话开始）`, 'ok');
+    if (send({ type: 'effort', effort: v })) toast(L`思考强度：${label}（从下一句话开始）`, 'ok');
   }
   async function switchModel(id) {
     const ctx = meta.context_tokens || 0;
@@ -1004,15 +1053,15 @@
       // Haiku 一次输入超过 10 万 token 整次按高一档（和后台价格表一样；以前按低档，少估 5 倍）
       const p = bid === 'claude-haiku-5-5' && ctx > 100000 ? [0.50, 2.50, 0.05] : MODEL_PRICE[bid];
       const extra = ctx * (p[0] * (meta.cache_write_mult || 1.25) - p[2]) / 1e6;
-      const back = h(`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换成 ${esc(modelName(id))}？</h2></div>
+      const back = h(L`<div class="modal-back"><div class="modal small"><div class="modal-head"><h2>换成 ${esc(modelName(id))}？</h2></div>
         <div class="modal-body"><p>这个对话已经有约 ${Math.round(ctx / 1000)}K token 的上下文。换模型后缓存要重新建立，<b>下一轮大约多花 ${fmtMoney(extra)}</b>，之后恢复正常。</p>
         <p class="u-sub">如果接下来要做的是另一件事，开新对话再换更省钱。</p></div>
         <div class="modal-foot"><button class="btn" data-a="cancel">取消</button><button class="btn" data-a="new">开新对话再换</button><button class="btn primary" data-a="go">直接换</button></div></div></div>`);
       const choice = await askChoice(back);
       if (choice === 'cancel') return;
-      if (choice === 'new') { if (meta.busy) return toast('Agent 正在干活，等它做完', 'error'); if (!send({ type: 'new' })) return; }
+      if (choice === 'new') { if (meta.busy) return toast(T('Agent 正在干活，等它做完'), 'error'); if (!send({ type: 'new' })) return; }
     }
-    if (send({ type: 'model', model: id })) toast(`已换成 ${modelName(id)}`, 'ok');   // 没连上时别再弹“已换成”
+    if (send({ type: 'model', model: id })) toast(L`已换成 ${modelName(id)}`, 'ok');   // 没连上时别再弹“已换成”
   }
 
   // 菜单里上下方向键换项（模型菜单、“…”这类小菜单）
@@ -1036,11 +1085,11 @@
     const menu = $('#model-menu');
     if (!menu.hidden) { closeModelMenu(true); return; }
     menu.innerHTML = models.map((m) => `<button class="menu-item ${m.id === meta.model || m.id === baseModel(meta.model) ? 'on' : ''}" data-id="${esc(m.id)}">
-      <span class="mi-main"><b>${esc(m.name)}</b><span>${esc(m.note)}${m.price ? ' · 每百万 token ' + esc(m.price) : ''}</span></span>${icon('check')}</button>`).join('');
+      <span class="mi-main"><b>${esc(m.name)}</b><span>${esc(m.note)}${m.price ? T(' · 每百万 token ') + esc(m.price) : ''}</span></span>${icon('check')}</button>`).join('');
     menu.querySelectorAll('.menu-item').forEach((b) => b.onclick = () => {
       closeModelMenu(true);
       if (b.dataset.id === meta.model) return;
-      if (meta.busy) return toast('Agent 正在干活，等它做完再换模型', 'error');
+      if (meta.busy) return toast(T('Agent 正在干活，等它做完再换模型'), 'error');
       switchModel(b.dataset.id);
     });
     menu.hidden = false;
@@ -1071,10 +1120,10 @@
     const d = new Date(ms), now = new Date();
     const day = 86400000;
     const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    if (ms >= startToday) return '今天';
-    if (ms >= startToday - day) return '昨天';
-    if (ms >= startToday - 7 * day) return '7 天内';
-    if (ms >= startToday - 30 * day) return '30 天内';
+    if (ms >= startToday) return T('今天');
+    if (ms >= startToday - day) return T('昨天');
+    if (ms >= startToday - 7 * day) return T('7 天内');
+    if (ms >= startToday - 30 * day) return T('30 天内');
     return `${d.getFullYear()}年${d.getMonth() + 1}月`;
   }
   function renderSessions() {
@@ -1084,25 +1133,25 @@
     nav.innerHTML = '';
     renderBulkBar(list);
     if (showArchived) {
-      const head = h(`<div class="sess-group arch-head">已归档的对话${tidy ? '' : '（点一个就恢复并打开）'}<button class="link">返回</button></div>`);
+      const head = h(L`<div class="sess-group arch-head">已归档的对话${tidy ? '' : T('（点一个就恢复并打开）')}<button class="link">返回</button></div>`);
       $('button', head).onclick = () => { showArchived = false; tidy = null; loadSessions(); };
       nav.appendChild(head);
     }
-    if (!list.length) { nav.appendChild(h(`<div class="empty-side">${q ? '没有找到' : showArchived ? '没有归档的对话' : meta.workspace && meta.workspace.custom ? '这个文件夹还没有对话记录' : '还没有对话记录'}</div>`)); return; }
+    if (!list.length) { nav.appendChild(h(`<div class="empty-side">${q ? T('没有找到') : showArchived ? T('没有归档的对话') : meta.workspace && meta.workspace.custom ? T('这个文件夹还没有对话记录') : T('还没有对话记录')}</div>`)); return; }
     let last = '';
     for (const s of list) {
-      const g = s.pinned ? '置顶' : groupLabel(s.updated);
+      const g = s.pinned ? (LANG === 'en' ? 'Pinned' : '置顶') : groupLabel(s.updated);
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
       // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
       const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
-        ${tidy || showArchived ? '' : `<span class="sess-acts"><button data-a="pin" title="${s.pinned ? '取消置顶' : '置顶'}" aria-label="${s.pinned ? '取消置顶' : '置顶'}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
+        ${tidy || showArchived ? '' : L`<span class="sess-acts"><button data-a="pin" title="${s.pinned ? T('取消置顶') : T('置顶')}" aria-label="${s.pinned ? T('取消置顶') : T('置顶')}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
       el.onclick = async (e) => {
         if (tidy) {                       // 整理时点一行 = 选中 / 取消
           if (tidy.has(s.id)) tidy.delete(s.id); else tidy.add(s.id);
           return renderSessions();
         }
         if (showArchived) {               // 归档里点一个：恢复并打开
-          if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
+          if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
           try { await post('/api/sessions-bulk', { action: 'restore', ids: [s.id] }); } catch (err) { return toast(err.message, 'error'); }
           showArchived = false; loadSessions();
           showUsage(false);                         // 和打开普通对话一样：关掉用量页、窄窗口下收起侧栏
@@ -1116,7 +1165,7 @@
         if (a === 'delete') return deleteSession(s);
         showUsage(false);
         if (s.id === meta.session_id) return;
-        if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
+        if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
         send({ type: 'open', id: s.id });
         $('#app').classList.remove('side-open');
       };
@@ -1126,7 +1175,7 @@
       nav.appendChild(el);
     }
     if (!showArchived && archivedN && !q) {
-      const link = h(`<button class="link arch-link">已归档 ${archivedN} 个对话 · 查看</button>`);
+      const link = h(L`<button class="link arch-link">已归档 ${archivedN} 个对话 · 查看</button>`);
       link.onclick = () => { showArchived = true; tidy = null; loadSessions(); };
       nav.appendChild(link);
     }
@@ -1136,7 +1185,7 @@
   function renderBulkBar(list) {
     const bar = $('#sess-bulk');
     $('#sess-tidy').classList.toggle('on', !!tidy);
-    $('#sess-tidy').textContent = tidy ? '完成' : '整理';
+    $('#sess-tidy').textContent = tidy ? T('完成') : T('整理');
     bar.hidden = !tidy;
     if (!tidy) return;
     // 只算看得见的（搜索过滤后列表里的）：以前选了 A、B 再搜出 C、D，“全选”按总数比较，点了反而把看不见的 A、B 清掉；
@@ -1144,13 +1193,13 @@
     const n = list.filter((s) => tidy.has(s.id)).length;
     const weekAgo = new Date(new Date().setHours(0, 0, 0, 0)).getTime() - 7 * 86400000;
     const old = list.filter((s) => !s.pinned && s.updated < weekAgo);
-    bar.innerHTML = `<div class="bulk-n">${n ? `已选 ${n} 个` : '点对话来选'}</div>
+    bar.innerHTML = L`<div class="bulk-n">${n ? L`已选 ${n} 个` : T('点对话来选')}</div>
       <div class="bulk-row">
-        <button class="btn small" data-b="all">${n && n === list.length ? '全不选' : '全选'}</button>
-        ${showArchived ? '' : `<button class="btn small" data-b="old" ${old.length ? '' : 'disabled'} title="一周没动过、没置顶的">选 7 天前的（${old.length}）</button>`}
+        <button class="btn small" data-b="all">${n && n === list.length ? T('全不选') : T('全选')}</button>
+        ${showArchived ? '' : L`<button class="btn small" data-b="old" ${old.length ? '' : 'disabled'} title="一周没动过、没置顶的">选 7 天前的（${old.length}）</button>`}
       </div>
       <div class="bulk-row">
-        <button class="btn small primary" data-b="${showArchived ? 'restore' : 'archive'}" ${n ? '' : 'disabled'}>${showArchived ? '恢复' : '归档'}</button>
+        <button class="btn small primary" data-b="${showArchived ? 'restore' : 'archive'}" ${n ? '' : 'disabled'}>${showArchived ? T('恢复') : T('归档')}</button>
         <button class="btn small danger" data-b="delete" ${n ? '' : 'disabled'}>永久删除</button>
       </div>`;
     bar.querySelectorAll('button').forEach((b) => b.onclick = () => bulkAction(b.dataset.b, list, old));
@@ -1161,14 +1210,14 @@
     if (what === 'old') { tidy = new Set(old.map((s) => s.id)); return renderSessions(); }
     const ids = visible.map((s) => s.id);
     if (!ids.length) return;
-    const names = visible.slice(0, 5).map((s) => `“${s.title}”`).join('、') + (visible.length > 5 ? ` 等 ${visible.length} 个` : '');
-    if (what === 'delete' && !(await confirmBox(`永久删除 ${ids.length} 个对话？`,
-      `${names}的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。`, '永久删除', true))) return;
+    const names = visible.slice(0, 5).map((s) => Q(s.title)).join(PUNCT.list) + (visible.length > 5 ? L` 等 ${visible.length} 个` : '');
+    if (what === 'delete' && !(await confirmBox(L`永久删除 ${ids.length} 个对话？`,
+      L`${names}的聊天记录会被永久删除，无法恢复（它们做出来的文件不受影响）。想以后还能找回，用“归档”。`, T('永久删除'), true))) return;
     try {
       const r = await post('/api/sessions-bulk', { action: what, ids });
-      const word = { archive: '归档', restore: '恢复', delete: '删除' }[what];
-      toast(`已${word} ${r.done} 个对话` + (what === 'archive' ? '，列表最下面的“已归档”里能找回' : '')
-        + (r.skipped ? `；${r.skipped} 个没动（正在进行的对话要先停下）` : ''), 'ok', 5000);
+      const word = { archive: T('归档'), restore: T('恢复'), delete: T('删除') }[what];
+      toast(L`已${word} ${r.done} 个对话` + (what === 'archive' ? T('，列表最下面的“已归档”里能找回') : '')
+        + (r.skipped ? L`；${r.skipped} 个没动（正在进行的对话要先停下）` : ''), 'ok', 5000);
     } catch (e) { return toast(e.message, 'error'); }
     tidy = new Set();
     if (what === 'restore' && archivedN <= ids.length) showArchived = false;
@@ -1181,17 +1230,17 @@
   $('#session-search').oninput = renderSessions;
 
   async function renameSession(s) {
-    const title = await promptBox('重命名对话', s.title);
+    const title = await promptBox(T('重命名对话'), s.title);
     if (!title) return;
     try { await post(`/api/sessions/${s.id}/rename`, { title }); loadSessions(); } catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
   async function deleteSession(s) {
-    if (!(await confirmBox('删除这个对话？', `“${short(s.title, 40)}”的聊天记录会被永久删除，无法恢复。（它做出来的文件不受影响）`, '删除', true))) return;
-    try { await post(`/api/sessions/${s.id}/delete`); loadSessions(); toast('已删除', 'ok'); } catch (e) { toast(e.message, 'error'); loadSessions(); }
+    if (!(await confirmBox(T('删除这个对话？'), L`“${short(s.title, 40)}”的聊天记录会被永久删除，无法恢复。（它做出来的文件不受影响）`, T('删除'), true))) return;
+    try { await post(`/api/sessions/${s.id}/delete`); loadSessions(); toast(T('已删除'), 'ok'); } catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
 
   function newChat() {
-    if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
+    if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
     showUsage(false);
     send({ type: 'new' });
     input.focus();
@@ -1251,7 +1300,7 @@
       $('#slash').hidden = true;
       return;
     }
-    if (attachments.some((a) => a.loading)) return toast('文件还在上传，稍等一下', 'error');
+    if (attachments.some((a) => a.loading)) return toast(T('文件还在上传，稍等一下'), 'error');
     if (!text && !attachments.length) return;
     if (!send({ type: 'send', text, files: attachments.map((a) => a.path) })) return;
     askNotifyPermission();
@@ -1279,7 +1328,7 @@
   // ------------------------------------------------------------------ 附件
   function renderAttachments() {
     $('#attachments').innerHTML = attachments.map((a, i) =>
-      `<span class="att ${a.loading ? 'loading' : ''}">${a.preview ? `<img src="${a.preview}" alt="">` : icon('file')}<span title="${esc(a.name)}">${esc(a.name)}${a.loading ? '（上传中）' : ''}</span><button data-i="${i}" title="移除" aria-label="移除 ${esc(a.name)}">${icon('x')}</button></span>`).join('');
+      L`<span class="att ${a.loading ? 'loading' : ''}">${a.preview ? `<img src="${a.preview}" alt="">` : icon('file')}<span title="${esc(a.name)}">${esc(a.name)}${a.loading ? T('（上传中）') : ''}</span><button data-i="${i}" title="移除" aria-label="移除 ${esc(a.name)}">${icon('x')}</button></span>`).join('');
     updateSendEnabled();
     placeToasts();
   }
@@ -1290,11 +1339,11 @@
   async function uploadFiles(fileList) {
     const files = [...fileList];
     if (!files.length) return;
-    const placeholders = files.map((f) => ({ name: f.name || '粘贴的图片.png', loading: true }));
+    const placeholders = files.map((f) => ({ name: f.name || T('粘贴的图片.png'), loading: true }));
     attachments.push(...placeholders);
     renderAttachments();
     const fd = new FormData();
-    files.forEach((f, i) => fd.append('file', f, f.name || `粘贴的图片-${Date.now()}-${i}.png`));
+    files.forEach((f, i) => fd.append('file', f, f.name || L`粘贴的图片-${Date.now()}-${i}.png`));
     try {
       const res = await post('/api/upload', fd);
       const kept = placeholders.map((p) => attachments.includes(p));
@@ -1303,7 +1352,7 @@
         .filter(({ k }) => kept[k] !== false)
         .map(({ f, k }) => ({ name: f.name, path: f.path,
           preview: files[k] && (files[k].type || '').startsWith('image/') ? URL.createObjectURL(files[k]) : null })));
-      toast(`已添加 ${res.files.length} 个文件，存到了 workspace/uploads`, 'ok');
+      toast(L`已添加 ${res.files.length} 个文件，存到了 workspace/uploads`, 'ok');
     } catch (e) {
       attachments = attachments.filter((a) => !placeholders.includes(a));
       toast(e.message, 'error', 5000);
@@ -1334,25 +1383,25 @@
     $('#files-panel').hidden = false;
     $('#app').classList.remove('side-open');   // 窄窗口下在侧栏里点“文件”：以前面板被侧栏和遮罩盖住，看不见也点不到
     const body = $('#files-body');
-    body.innerHTML = '<div class="f-empty">读取中…</div>';
+    body.innerHTML = T('<div class="f-empty">读取中…</div>');
     try {
       const { groups } = await api('/api/files');
       body.innerHTML = '';
       for (const g of groups) {
-        const head = h(`<div class="f-group">${esc(g.label)}<button class="btn small" title="在资源管理器中打开">${icon('folder')}打开</button></div>`);
+        const head = h(L`<div class="f-group">${esc(g.label)}<button class="btn small" title="在资源管理器中打开">${icon('folder')}打开</button></div>`);
         $('button', head).onclick = () => openPath(g.dir);
         body.appendChild(head);
-        if (!g.files.length) body.appendChild(h(`<div class="f-empty">${g.dir === 'output' ? '还没有。让 Agent 做的东西会出现在这里。' : '还没有。可以点输入框左下角的回形针，或直接把文件拖进窗口。'}</div>`));
+        if (!g.files.length) body.appendChild(h(`<div class="f-empty">${g.dir === 'output' ? T('还没有。让 Agent 做的东西会出现在这里。') : T('还没有。可以点输入框左下角的回形针，或直接把文件拖进窗口。')}</div>`));
         for (const f of g.files) {
           // tabindex + 回车 / 空格：键盘也能打开文件（以前文件行 Tab 不进去）
-          const row = h(`<div class="f-row" title="点击打开" tabindex="0" role="button">${icon('file')}<div class="f-info"><div class="f-name">${esc(f.name)}</div><div class="f-meta">${fmtSize(f.size)} · ${fmtTime(f.mtime)}</div></div>
+          const row = h(L`<div class="f-row" title="点击打开" tabindex="0" role="button">${icon('file')}<div class="f-info"><div class="f-name">${esc(f.name)}</div><div class="f-meta">${fmtSize(f.size)} · ${fmtTime(f.mtime)}</div></div>
             <div class="f-acts"><button data-a="attach" title="在对话里引用这个文件" aria-label="在对话里引用这个文件">${icon('clip')}</button><button data-a="reveal" title="在文件夹中显示" aria-label="在文件夹中显示">${icon('folder')}</button></div></div>`);
           row.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openPath(f.path); } };
           row.onclick = (e) => {
             const a = e.target.closest('button') && e.target.closest('button').dataset.a;
             if (a === 'attach') {
               if (!attachments.some((x) => x.path === f.path)) attachments.push({ name: f.name, path: f.path });
-              renderAttachments(); toast('已加到输入框，发送时会告诉 Agent', 'ok'); return;
+              renderAttachments(); toast(T('已加到输入框，发送时会告诉 Agent'), 'ok'); return;
             }
             openPath(f.path, a === 'reveal');
           };
@@ -1429,9 +1478,9 @@
       ($('[data-a=cancel]', back) || $('[data-a]', back)).focus();
     });
   }
-  function confirmBox(title, text, okLabel = '确定', danger = false) {
+  function confirmBox(title, text, okLabel = T('确定'), danger = false) {
     return new Promise((resolve) => {
-      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body"><p>${esc(text)}</p></div>
+      const m = modal(L`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body"><p>${esc(text)}</p></div>
         <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(okLabel)}</button></div>`, 'small');
       m.addEventListener('closed', () => resolve(false));
       $('[data-ok]', m).onclick = () => { m.close(); resolve(true); };
@@ -1440,8 +1489,8 @@
   }
   function promptBox(title, value = '', opts = {}) {
     return new Promise((resolve) => {
-      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body">${opts.note ? `<p class="u-sub">${esc(opts.note)}</p>` : ''}<div class="row"><input class="input" maxlength="${opts.maxlength || 80}" placeholder="${esc(opts.placeholder || '')}" aria-label="${esc(title)}"></div></div>
-        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" data-ok>${esc(opts.ok || '保存')}</button></div>`, 'small');
+      const m = modal(L`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body">${opts.note ? `<p class="u-sub">${esc(opts.note)}</p>` : ''}<div class="row"><input class="input" maxlength="${opts.maxlength || 80}" placeholder="${esc(opts.placeholder || '')}" aria-label="${esc(title)}"></div></div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" data-ok>${esc(opts.ok || T('保存'))}</button></div>`, 'small');
       const inp = $('input', m);
       inp.value = value;
       m.addEventListener('closed', () => resolve(null));
@@ -1453,14 +1502,14 @@
   }
 
   // ------------------------------------------------------------------ 设置
-  const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
+  const EFFORT_LABELS = { low: T('低'), medium: T('中'), high: T('高'), xhigh: T('很高'), max: T('最高') };
   async function openSettings(keyFirst = false) {
     let s;
     try { s = (await api('/api/settings')).settings; } catch (e) { return toast(e.message, 'error'); }
     if (s.models) models = s.models;
     const keyInfo = s.key_masked
-      ? `当前 key：<code>${esc(s.key_masked)}</code>${s.key_expires ? `，${esc(s.key_expires)} 到期` : ''}`
-      : '<b>还没有设置 API key。</b>粘贴之后就能开始用了。';
+      ? L`当前 key：<code>${esc(s.key_masked)}</code>${s.key_expires ? L`，${esc(s.key_expires)} 到期` : ''}`
+      : T('<b>还没有设置 API key。</b>粘贴之后就能开始用了。');
     // “更多设置”里的模型下拉框：不给 opts 就列出全部模型；.env 里手填了列表外的值，也照样显示出来
     const moreSel = (key, opts) => {
       const cur = s.more[key] || '';
@@ -1468,7 +1517,7 @@
       const all = !cur || list.some(([v]) => v === cur) ? list : [[cur, cur], ...list];
       return `<select id="more-${key}" class="input">${all.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
     };
-    const m = modal(`
+    const m = modal(L`
       <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body">
         <div class="set-group">基本</div>
@@ -1548,10 +1597,10 @@
         <div class="set-sec">
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
             <h4>核对员</h4>
-            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', 'Haiku 三个（推荐）：一份约 $0.3'], ['claude-sonnet-5-5', 'Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多']])}</div>
-            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', 'Sonnet（推荐）：一份约 $0.7–1.3'], ['claude-opus-5-5', 'Opus：一份约 $1.6–2.2，实测差不多准']])}</div>
+            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', T('Haiku 三个（推荐）：一份约 $0.3')], ['claude-sonnet-5-5', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-5', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
             <h4>分头审代码（/audit）</h4>
-            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', 'Sonnet（默认）：同时派几个，高思考档'], ['claude-opus-5-5', 'Opus：单价贵一倍']])}</div>
+            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-5', T('Opus：单价贵一倍')]])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
@@ -1587,6 +1636,13 @@
       b.onclick = () => { m.querySelectorAll('#zoom-seg button').forEach((x) => x.classList.toggle('on', x === b)); applyZoom(Number(b.dataset.v)); };
     });
     $('#sc-open', m).onclick = () => { m.close(); openShortcutEditor(); };
+    $('#zoom-seg', m).closest('.row').insertAdjacentHTML('afterend', `<div class="row" style="margin-top:10px">
+      <span style="font-size:13.5px">语言 / Language</span>
+      <div class="seg" id="lang-seg"><button data-v="zh">中文</button><button data-v="en">English</button></div></div>`);
+    m.querySelectorAll('#lang-seg button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.v === (s.language || LANG));
+      b.onclick = () => m.querySelectorAll('#lang-seg button').forEach((x) => x.classList.toggle('on', x === b));
+    });
     const themeNow = store.get('theme', 'system');
     m.querySelectorAll('#theme-seg button').forEach((b) => {
       b.classList.toggle('on', b.dataset.v === themeNow);
@@ -1600,16 +1656,16 @@
     $('#k-save', m).onclick = async () => {
       const msg = $('#k-msg', m);
       const key = $('#k-key', m).value.trim();
-      if (!key) { msg.className = 'form-msg bad'; msg.textContent = '先把 key 粘贴进输入框'; return; }
+      if (!key) { msg.className = 'form-msg bad'; msg.textContent = T('先把 key 粘贴进输入框'); return; }
       $('#k-save', m).disabled = true;
-      msg.className = 'form-msg'; msg.textContent = '正在验证…';
+      msg.className = 'form-msg'; msg.textContent = T('正在验证…');
       try {
         const r = await post('/api/key', { key, days: $('#k-days', m).value ? Number($('#k-days', m).value) : null });
         msg.className = 'form-msg ok';
-        msg.textContent = `已保存 ${r.masked}${r.expires ? `，${r.expires} 到期，到时左下角会提醒你` : ''}。`;
-        $('.key-now', m).innerHTML = `当前 key：<code>${esc(r.masked)}</code>${r.expires ? `，${esc(r.expires)} 到期` : ''}`;
+        msg.textContent = L`已保存 ${r.masked}${r.expires ? L`，${r.expires} 到期，到时左下角会提醒你` : ''}。`;
+        $('.key-now', m).innerHTML = L`当前 key：<code>${esc(r.masked)}</code>${r.expires ? L`，${esc(r.expires)} 到期` : ''}`;
         $('#k-key', m).value = '';
-        toast('API key 已更新', 'ok');
+        toast(T('API key 已更新'), 'ok');
       } catch (e) { msg.className = 'form-msg bad'; msg.textContent = e.message; }
       $('#k-save', m).disabled = false;
     };
@@ -1618,6 +1674,7 @@
     const mainVals = () => ({
       main_model: (m.querySelector('input[name=model]:checked') || {}).value,
       main_effort: (m.querySelector('#effort .on') || { dataset: {} }).dataset.v,
+      language: (m.querySelector('#lang-seg .on') || { dataset: {} }).dataset.v,
       approval_mode: (m.querySelector('input[name=approval]:checked') || {}).value,
       budget: Number($('#budget', m).value),
       goal_budget: Number($('#goal-budget', m).value),
@@ -1654,6 +1711,8 @@
       try {
         const r = await post('/api/settings', body);
         m.close();
+        // 换了语言：后台会重启，重连后页面自动刷新成新语言
+        if (r.restart) return toast(body.language === 'en' ? 'Switching to English. The page reloads in a few seconds…' : '正在换成中文，几秒后页面自动刷新…', 'ok', 8000);
         toast(r.note, 'ok', 4500);
       } catch (e) { toast(e.message, 'error', 5000); }
     };
@@ -1684,10 +1743,10 @@
   // 上下文大小（像 Cursor 那样切换）+ 自动压缩的上限 + 闲置压缩开关
   function ctxLabel(v) { return v >= 1e6 ? (v / 1e6) + 'M' : Math.round(v / 1000) + 'K'; }
   const CTX_INFO = {
-    100000: ['精简', '最省：压缩得勤，早先的细节忘得快'],
-    200000: ['标准', '日常够用，更省一点'],
-    400000: ['大（推荐）', '和 Claude Code 现在的默认一样，长任务、大文件也装得下'],
-    1000000: ['最大', '整个代码库、整本书一次看完；一轮几十次请求就是几美元'],
+    100000: [T('精简'), T('最省：压缩得勤，早先的细节忘得快')],
+    200000: [T('标准'), T('日常够用，更省一点')],
+    400000: [T('大（推荐）'), T('和 Claude Code 现在的默认一样，长任务、大文件也装得下')],
+    1000000: [T('最大'), T('整个代码库、整本书一次看完；一轮几十次请求就是几美元')],
   };
   $('#ctx').onclick = (e) => {
     e.stopPropagation();
@@ -1700,44 +1759,44 @@
       const reread = (v * cr) / 1e6;
       return {
         label: `${ctxLabel(v)} · ${name}`, on: meta.compact_at === v,
-        note: `${note}。用满时每次请求光重读就要约 ${fmtMoney(reread)}${haiku && v > 100000 ? '（Haiku 超过 100K 按 5 倍价）' : ''}`,
+        note: L`${note}。用满时每次请求光重读就要约 ${fmtMoney(reread)}${haiku && v > 100000 ? T('（Haiku 超过 100K 按 5 倍价）') : ''}`,
         run: () => {
           if (!send({ type: 'context_size', value: v })) return;
-          toast(k * 1000 > v ? `上下文上限 ${ctxLabel(v)}：现在已经 ${k}K，超过了，接下来会自动压缩；也可以马上点“压缩上下文”` : `上下文上限 ${ctxLabel(v)}（从下一句话开始）`, 'ok', 5000);
+          toast(k * 1000 > v ? L`上下文上限 ${ctxLabel(v)}：现在已经 ${k}K，超过了，接下来会自动压缩；也可以马上点“压缩上下文”` : L`上下文上限 ${ctxLabel(v)}（从下一句话开始）`, 'ok', 5000);
         },
       };
     });
-    const idleNote = !meta.idle_possible ? '缓存设成了只保留 5 分钟，闲置压缩不起作用'
-      : `对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写；对话内容超过 ${Math.round((meta.idle_min || 50000) / 1000)}K 才压，只在窗口开着时`;
+    const idleNote = !meta.idle_possible ? T('缓存设成了只保留 5 分钟，闲置压缩不起作用')
+      : L`对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写；对话内容超过 ${Math.round((meta.idle_min || 50000) / 1000)}K 才压，只在窗口开着时`;
     popMenu(e.currentTarget, [
-      { label: '上下文明细', note: '看看上下文里都装了什么、什么最占地方、离自动压缩还有多远（不花钱）', run: openContextDetail },
+      { label: T('上下文明细'), note: T('看看上下文里都装了什么、什么最占地方、离自动压缩还有多远（不花钱）'), run: openContextDetail },
       ...sizes,
-      { label: '压缩上下文', note: '现在就把前面的内容总结成要点，后面每次请求更便宜', run: () => meta.busy ? toast('等它做完再压缩', 'error') : send({ type: 'compact' }) },
-      { label: '交接后开新对话', note: '先把进度写进 PROGRESS.md，新对话接着干', run: () => meta.busy ? toast('等它做完再交接', 'error') : send({ type: 'handoff' }) },
-      { label: `闲置压缩：${meta.idle_compact ? '开' : '关'}`, on: !!meta.idle_compact, note: idleNote + '。点一下切换',
-        run: () => { if (send({ type: 'idle_compact', on: !meta.idle_compact })) toast(meta.idle_compact ? '闲置压缩已关' : '闲置压缩已开', 'ok'); } },
+      { label: T('压缩上下文'), note: T('现在就把前面的内容总结成要点，后面每次请求更便宜'), run: () => meta.busy ? toast(T('等它做完再压缩'), 'error') : send({ type: 'compact' }) },
+      { label: T('交接后开新对话'), note: T('先把进度写进 PROGRESS.md，新对话接着干'), run: () => meta.busy ? toast(T('等它做完再交接'), 'error') : send({ type: 'handoff' }) },
+      { label: L`闲置压缩：${meta.idle_compact ? T('开') : T('关')}`, on: !!meta.idle_compact, note: idleNote + T('。点一下切换'),
+        run: () => { if (send({ type: 'idle_compact', on: !meta.idle_compact })) toast(meta.idle_compact ? T('闲置压缩已关') : T('闲置压缩已开'), 'ok'); } },
     ]);
   };
   // 上下文明细（像 Claude Code 的 /context）：Claude 程序自己报的各部分各占多少
   const CTX_GROUP = {
-    conversation: ['对话内容', 'var(--series-1)', '你和 Agent 的往来、工具结果；越聊越多，压缩就是压这一块'],
-    system: ['系统提示和工具', 'var(--series-2)', '每次请求都带着，压缩不掉'],
-    prefs: ['技能和偏好', 'var(--series-3)', '技能包目录、你的长期偏好；每次都带着'],
+    conversation: [T('对话内容'), 'var(--series-1)', T('你和 Agent 的往来、工具结果；越聊越多，压缩就是压这一块')],
+    system: [T('系统提示和工具'), 'var(--series-2)', T('每次请求都带着，压缩不掉')],
+    prefs: [T('技能和偏好'), 'var(--series-3)', T('技能包目录、你的长期偏好；每次都带着')],
   };
   async function openContextDetail() {
     let data;
     try { data = await api('/api/context'); } catch (err) { return toast(err.message, 'error'); }
     const d = data.context;
-    if (!d) return toast(data.reason || '现在看不了明细', 'error');
+    if (!d) return toast(data.reason || T('现在看不了明细'), 'error');
     const max = d.max || meta.compact_at || 400000;
     const kTok = (v) => (v >= 1000 ? `${Math.round(v / 1000)}K` : String(v));   // 和右上角“上下文 30K / 400K”同一种写法
     const pct = (v) => `${Math.max(0, Math.min(100, (v / max) * 100)).toFixed(2)}%`;
     const share = (v) => (d.total ? `${Math.round((v / d.total) * 100)}%` : '');
     const segs = ['conversation', 'system', 'prefs'].filter((g) => d.groups[g] > 0).map((g) => {
       const [name, color] = CTX_GROUP[g];
-      return `<span class="ctx-seg" style="width:${pct(d.groups[g])};background:${color}" data-tip="${esc(`${name}：${fmtTok(d.groups[g])} token（占已用的 ${share(d.groups[g])}）`)}"></span>`;
+      return `<span class="ctx-seg" style="width:${pct(d.groups[g])};background:${color}" data-tip="${esc(L`${name}：${fmtTok(d.groups[g])} token（占已用的 ${share(d.groups[g])}）`)}"></span>`;
     }).join('');
-    const marker = d.point ? `<span class="ctx-mark" style="left:${pct(d.point)}" data-tip="${esc(`到 ${kTok(d.point)} 会自动压缩（上限 ${ctxLabel(max)}，留一点余量写总结）`)}"><i>自动压缩</i></span>` : '';
+    const marker = d.point ? L`<span class="ctx-mark" style="left:${pct(d.point)}" data-tip="${esc(L`到 ${kTok(d.point)} 会自动压缩（上限 ${ctxLabel(max)}，留一点余量写总结）`)}"><i>自动压缩</i></span>` : '';
     const legend = ['conversation', 'system', 'prefs'].map((g) => {
       const [name, color, note] = CTX_GROUP[g];
       return `<div class="ctx-leg" data-tip="${esc(note)}"><span class="sw" style="background:${color}"></span><span>${name}</span><b>${fmtTok(d.groups[g] || 0)}</b></div>`;
@@ -1750,28 +1809,28 @@
     const partsTotal = d.parts.reduce((a, p) => a + p.tokens, 0);
     const biggest = d.parts.slice().sort((a, b) => b.tokens - a.tokens)[0];
     const tips = [];
-    if (d.point && d.total > d.point * 0.75) tips.push(`离自动压缩只差 ${kTok(Math.max(0, d.point - d.total))} 了。接着做同一件事没关系；要换一件事，先交接再开新对话更省钱。`);
+    if (d.point && d.total > d.point * 0.75) tips.push(L`离自动压缩只差 ${kTok(Math.max(0, d.point - d.total))} 了。接着做同一件事没关系；要换一件事，先交接再开新对话更省钱。`);
     if (biggest && partsTotal && biggest.tokens / partsTotal > 0.4) {
-      if (biggest.name === '工具返回的结果') tips.push('工具返回的结果最占地方：读大文件、命令输出很长都会把上下文撑大。让它只打印摘要、只读需要的那几行，或者做完一段就压缩。');
-      else if (biggest.name === '附加信息') tips.push('附加信息最占地方：这是 Claude 程序自己带上的（系统提示快照、干活时排进来的消息、读过的文件等），压缩时会一起清掉。');
+      if (biggest.id === 'toolResultTokens') tips.push(T('工具返回的结果最占地方：读大文件、命令输出很长都会把上下文撑大。让它只打印摘要、只读需要的那几行，或者做完一段就压缩。'));
+      else if (biggest.id === 'attachmentTokens') tips.push(T('附加信息最占地方：这是 Claude 程序自己带上的（系统提示快照、干活时排进来的消息、读过的文件等），压缩时会一起清掉。'));
     }
-    if (!tips.length) tips.push('上下文还很宽裕，不用管它。');
-    const toolRows = d.tools.map((t) => `<div class="ctx-row"><span>${esc(t.name)}</span><span class="ctx-track"><span style="width:${((t.call + t.result) / Math.max(1, d.tools[0].call + d.tools[0].result) * 100).toFixed(1)}%"></span></span><b>${fmtTok(t.call + t.result)}</b><em data-tip="调用 ${fmtTok(t.call)} + 结果 ${fmtTok(t.result)}">调用+结果</em></div>`).join('');
-    const back = modal(`<div class="modal-head"><h2>上下文明细</h2><button class="icon-btn" data-close aria-label="关闭">${icon('x')}</button></div>
+    if (!tips.length) tips.push(T('上下文还很宽裕，不用管它。'));
+    const toolRows = d.tools.map((t) => L`<div class="ctx-row"><span>${esc(t.name)}</span><span class="ctx-track"><span style="width:${((t.call + t.result) / Math.max(1, d.tools[0].call + d.tools[0].result) * 100).toFixed(1)}%"></span></span><b>${fmtTok(t.call + t.result)}</b><em data-tip="调用 ${fmtTok(t.call)} + 结果 ${fmtTok(t.result)}">调用+结果</em></div>`).join('');
+    const back = modal(L`<div class="modal-head"><h2>上下文明细</h2><button class="icon-btn" data-close aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body viz ctx-detail">
-        <p class="ctx-sum">现在约 <b>${kTok(d.total)}</b> token，上限 ${ctxLabel(max)}${d.point ? `，到 <b>${kTok(d.point)}</b> 会自动压缩（还差 ${kTok(Math.max(0, d.point - d.total))}）` : ''}。每次请求都要把这些重读一遍（缓存价约 5%）。</p>
-        <div class="ctx-bar" role="img" aria-label="${esc(`已用 ${fmtTok(d.total)}，上限 ${ctxLabel(max)}`)}">${segs}${marker}</div>
+        <p class="ctx-sum">现在约 <b>${kTok(d.total)}</b> token，上限 ${ctxLabel(max)}${d.point ? L`，到 <b>${kTok(d.point)}</b> 会自动压缩（还差 ${kTok(Math.max(0, d.point - d.total))}）` : ''}。每次请求都要把这些重读一遍（缓存价约 5%）。</p>
+        <div class="ctx-bar" role="img" aria-label="${esc(L`已用 ${fmtTok(d.total)}，上限 ${ctxLabel(max)}`)}">${segs}${marker}</div>
         <div class="ctx-legend">${legend}<div class="ctx-leg"><span class="sw free"></span><span>还空着</span><b>${kTok(Math.max(0, max - d.total))}</b></div></div>
         <div class="ctx-tip">${icon('help')}<div>${tips.map(esc).join('<br>')}</div></div>
-        ${conv ? `<h3>对话内容由什么组成（共 ${fmtTok(conv)}）</h3>${rows(d.parts, partsTotal)}` : '<h3>对话内容</h3><p class="u-sub">还没开始聊。</p>'}
-        ${toolRows ? `<h3>最占地方的工具</h3>${toolRows}` : ''}
-        ${d.attachments.length ? `<h3>附加信息里最大的几项</h3>${rows(d.attachments, d.parts.find((p) => p.name === '附加信息')?.tokens || 0)}` : ''}
+        ${conv ? L`<h3>对话内容由什么组成（共 ${fmtTok(conv)}）</h3>${rows(d.parts, partsTotal)}` : T('<h3>对话内容</h3><p class="u-sub">还没开始聊。</p>')}
+        ${toolRows ? L`<h3>最占地方的工具</h3>${toolRows}` : ''}
+        ${d.attachments.length ? L`<h3>附加信息里最大的几项</h3>${rows(d.attachments, d.parts.find((p) => p.id === 'attachmentTokens')?.tokens || 0)}` : ''}
         <h3>每次都带着的固定部分（共 ${fmtTok((d.groups.system || 0) + (d.groups.prefs || 0))}）</h3>${rows(d.fixed, d.total)}
-        <p class="u-sub">技能包 ${d.skills.count} 个，平时只带目录（${fmtTok(d.skills.tokens)}），用到才读全文。${d.deferred ? `另有约 ${fmtTok(d.deferred)} 的工具说明按需加载，用到时才调出来，不占上下文。` : ''}${d.mcp.length ? ` 外接工具：${d.mcp.map((s) => `${esc(s.name)} ${s.tools} 个（已调出 ${s.loaded} 个）`).join('、')}。` : ''}</p>
+        <p class="u-sub">技能包 ${d.skills.count} 个，平时只带目录（${fmtTok(d.skills.tokens)}），用到才读全文。${d.deferred ? L`另有约 ${fmtTok(d.deferred)} 的工具说明按需加载，用到时才调出来，不占上下文。` : ''}${d.mcp.length ? L` 外接工具：${d.mcp.map((s) => L`${esc(s.name)} ${s.tools} 个（已调出 ${s.loaded} 个）`).join('、')}。` : ''}</p>
       </div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" data-a="compact">现在压缩</button></div>`, 'wide');
     $('[data-a=compact]', back).onclick = () => {
-      if (meta.busy) return toast('等它做完再压缩', 'error');
+      if (meta.busy) return toast(T('等它做完再压缩'), 'error');
       if (send({ type: 'compact' })) back.close();
     };
   }
@@ -1780,23 +1839,23 @@
     const cur = meta.approval_mode === 'bypass' ? 'bypass' : 'auto';
     const pick = (mode, msg) => () => { if (send({ type: 'approval', mode })) toast(msg, 'ok'); };
     popMenu(e.currentTarget, [
-      { label: '智能判断（推荐）', note: '安全的直接做，有风险的才来问你', on: cur === 'auto', run: pick('auto', '命令审批：智能判断') },
-      { label: '全部放行', note: '不再问你，一口气干完；危险命令照样拦下', on: cur === 'bypass', run: pick('bypass', '命令审批：全部放行（危险命令照样会拦下）') },
+      { label: T('智能判断（推荐）'), note: T('安全的直接做，有风险的才来问你'), on: cur === 'auto', run: pick('auto', T('命令审批：智能判断')) },
+      { label: T('全部放行'), note: T('不再问你，一口气干完；危险命令照样拦下'), on: cur === 'bypass', run: pick('bypass', T('命令审批：全部放行（危险命令照样会拦下）')) },
     ]);
   };
   // 思考强度（像 Codex 桌面版那样放在输入框旁边）：只影响当前对话
   const EFFORT_INFO = [
-    { v: 'low', label: '低', note: '最快最省：简单问答、改个错别字' },
-    { v: 'medium', label: '中', note: '日常任务（推荐）' },
-    { v: 'high', label: '高', note: '复杂任务、写代码、需要多想一步' },
-    { v: 'xhigh', label: '很高', note: '难题，明显更慢更贵' },
-    { v: 'max', label: '最高', note: '最难的问题，最慢最贵' },
+    { v: 'low', label: T('低'), note: T('最快最省：简单问答、改个错别字') },
+    { v: 'medium', label: T('中'), note: T('日常任务（推荐）') },
+    { v: 'high', label: T('高'), note: T('复杂任务、写代码、需要多想一步') },
+    { v: 'xhigh', label: T('很高'), note: T('难题，明显更慢更贵') },
+    { v: 'max', label: T('最高'), note: T('最难的问题，最慢最贵') },
   ];
   function renderEffort() {
     const i = Math.max(0, EFFORT_INFO.findIndex((e) => e.v === meta.effort));
     const b = $('#effort-btn');
-    b.innerHTML = `<span class="bars">${EFFORT_INFO.map((_, k) => `<i class="${k <= i ? 'on' : ''}" style="height:${4 + k * 2}px"></i>`).join('')}</span><span class="label">思考：${EFFORT_INFO[i].label}</span>`;
-    b.setAttribute('aria-label', `思考强度：${EFFORT_INFO[i].label}`);    // 窄窗口只剩图标时读屏也知道是什么
+    b.innerHTML = L`<span class="bars">${EFFORT_INFO.map((_, k) => `<i class="${k <= i ? 'on' : ''}" style="height:${4 + k * 2}px"></i>`).join('')}</span><span class="label">思考：${EFFORT_INFO[i].label}</span>`;
+    b.setAttribute('aria-label', L`思考强度：${EFFORT_INFO[i].label}`);    // 窄窗口只剩图标时读屏也知道是什么
     b.disabled = !!meta.busy;
   }
   $('#effort-btn').onclick = (e) => {
@@ -1805,7 +1864,7 @@
       label: `${x.label}`, note: x.note, on: x.v === meta.effort,
       run: () => {
         if (x.v === meta.effort) return;
-        if (meta.busy) return toast('Agent 正在干活，等它做完再换', 'error');
+        if (meta.busy) return toast(T('Agent 正在干活，等它做完再换'), 'error');
         switchEffort(x.v, x.label);
       },
     })));
@@ -1817,7 +1876,7 @@
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(store.get('theme', 'system')));
 
   // ------------------------------------------------------------------ 用量面板（参考 OpenRouter 的 Activity 页）
-  const TOOL_NAMES = { gui: '界面对话', chat: '命令行对话', batch: '批量处理（五折）', check: '环境检查', title: '自动起标题（Haiku）', goal: '目标验收（Haiku）', rewrite: '优化提示词（Haiku）', adjust: '校准 / 修正' };
+  const TOOL_NAMES = { gui: T('界面对话'), chat: T('命令行对话'), batch: T('批量处理（五折）'), check: T('环境检查'), title: T('自动起标题（Haiku）'), goal: T('目标验收（Haiku）'), rewrite: T('优化提示词（Haiku）'), adjust: T('校准 / 修正') };
   let usageRange = 'cycle';
   // 主区域显示哪一页：null = 对话，'usage' = 用量统计，'activity' = 请求明细
   function showView(v) {
@@ -1859,7 +1918,7 @@
     const today0 = new Date(); today0.setHours(0, 0, 0, 0);
     const daysLeft = Math.max(0, Math.round((new Date(c.next + 'T00:00:00') - today0) / 86400000));
     const tokensAll = t.input + t.output + t.cache_read + t.cache_write;
-    body.innerHTML = `${plainSummary(u, daysLeft)}
+    body.innerHTML = L`${plainSummary(u, daysLeft)}
       <div class="tiles">
         <div class="tile"><div class="t-label">本周期已用（${c.start.slice(5).replace('-', '/')} 起）${helpIcon('credit')}</div>
           <div class="t-num">${fmtMoney(c.spent)}</div>
@@ -1867,13 +1926,13 @@
           <div class="t-sub">额度 $${c.credit} · 剩 ${fmtMoney(c.remaining)} · ${daysLeft} 天后到账新额度</div>
           <button class="btn ghost" id="calibrate" style="margin-top:6px" data-tip="本机只能估算。网页（Console）上的剩余额度和这里对不上时，把网页上的数字填进来，以后显示和花费上限都按真实的算">按网页余额校准</button></div>
         <div class="tile"><div class="t-label">花费（所选时间）</div><div class="t-num">${fmtMoney(t.cost)}</div>
-          <div class="t-sub">${t.calls} 笔记账 · ${t.sessions} 个对话${t.calls ? ` · 平均每笔 ${fmtMoney((t.call_cost ?? t.cost) / t.calls)}` : ''}</div></div>
+          <div class="t-sub">${t.calls} 笔记账 · ${t.sessions} 个对话${t.calls ? L` · 平均每笔 ${fmtMoney((t.call_cost ?? t.cost) / t.calls)}` : ''}</div></div>
         <div class="tile"><div class="t-label">总 token${helpIcon('tokens')}</div><div class="t-num">${fmtTok(tokensAll)}</div>
           <div class="t-sub">输入 ${fmtTok(t.input + t.cache_read + t.cache_write)} · 输出 ${fmtTok(t.output)}</div></div>
         <div class="tile"><div class="t-label">缓存命中率${helpIcon('hit')}</div><div class="t-num">${t.hit === null ? '—' : Math.round(t.hit * 100) + '%'}</div>
           <div class="t-sub">缓存帮你省了约 ${fmtMoney(t.saved_by_cache)}</div></div>
       </div>
-      <div class="u-card viz"><h2>每天花费</h2><p class="u-sub">按模型分颜色堆叠。把鼠标放到柱子上看明细。${u.chart_clipped ? '图上只画最近 90 天，更早的算在上面的合计里。' : ''}按这个速度，本周期预计花 ${fmtMoney(c.projected)}${helpIcon('projected')}。</p>
+      <div class="u-card viz"><h2>每天花费</h2><p class="u-sub">按模型分颜色堆叠。把鼠标放到柱子上看明细。${u.chart_clipped ? T('图上只画最近 90 天，更早的算在上面的合计里。') : ''}按这个速度，本周期预计花 ${fmtMoney(c.projected)}${helpIcon('projected')}。</p>
         <div class="legend">${legendHtml(u)}</div><div class="chart" id="daily-chart"></div></div>
       <div class="u-card viz"><h2>按模型</h2><p class="u-sub">主 agent 用 Opus 动脑子，读文件交给 Haiku，查资料和干活交给 Sonnet。“实际均价”是总花费 ÷ 总 token，缓存命中越高越便宜。</p>
         <div class="table-scroll">${modelTable(u)}</div></div>
@@ -1888,15 +1947,15 @@
     drawDaily($('#daily-chart'), u);
     $('#to-activity').onclick = () => openActivity({ range: usageRange === 'all' ? 'all' : usageRange });
     $('#calibrate').onclick = async () => {
-      const v = window.prompt(`网页（Console 的 Billing 页面）上显示的剩余额度是多少美元？\n本机现在估算：已用 ${fmtMoney(c.spent)}，剩 ${fmtMoney(c.remaining)}`, '');
+      const v = window.prompt(L`网页（Console 的 Billing 页面）上显示的剩余额度是多少美元？\n本机现在估算：已用 ${fmtMoney(c.spent)}，剩 ${fmtMoney(c.remaining)}`, '');
       if (v === null || !v.trim()) return;
       // 只收数字（可以带 $ 和千位逗号）。以前只填“$”会当成 0，本周期一下变成用完、整个月被拦；“1,79”当成 179（2026-12-03 /audit 审旧版时提出）
       let num = v.replace(/[$\s]/g, '');
       if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(num)) num = num.replace(/,/g, '');
-      if (!/^\d+(\.\d+)?$/.test(num)) { toast(`“${v.trim()}” 不是数字。填网页上的剩余额度，比如 123.45`, 'error', 6000); return; }
+      if (!/^\d+(\.\d+)?$/.test(num)) { toast(L`“${v.trim()}” 不是数字。填网页上的剩余额度，比如 123.45`, 'error', 6000); return; }
       try {
         const r = await post('/api/calibrate', { remaining: Number(num) });
-        toast(r.note || (Math.abs(r.diff) < 0.005 ? '和网页一致，不用校准' : `已校准：本周期实际已用 ${fmtMoney(r.spent)}（补记 ${r.diff > 0 ? '+' : ''}${fmtMoney(r.diff)}）`), 'ok', r.note ? 8000 : 5000);
+        toast(r.note || (Math.abs(r.diff) < 0.005 ? T('和网页一致，不用校准') : L`已校准：本周期实际已用 ${fmtMoney(r.spent)}（补记 ${r.diff > 0 ? '+' : ''}${fmtMoney(r.diff)}）`), 'ok', r.note ? 8000 : 5000);
         loadUsage();
       } catch (e) { toast(e.message, 'error', 5000); }
     };
@@ -1939,21 +1998,21 @@
   function drawDaily(el, u) {
     const ids = modelsInView(u);
     const days = u.daily;
-    if (!days.length || !days.some((d) => Object.values(d.models).some((v) => v > 0))) { el.innerHTML = '<div class="u-empty">这段时间还没有花费</div>'; return; }
-    const W = 960, H = 240, L = 52, R = 8, T = 10, B = 28;
+    if (!days.length || !days.some((d) => Object.values(d.models).some((v) => v > 0))) { el.innerHTML = T('<div class="u-empty">这段时间还没有花费</div>'); return; }
+    const W = 960, H = 240, PAD_L = 52, PAD_R = 8, PAD_T = 10, PAD_B = 28;
     const totals = days.map((d) => Object.values(d.models).reduce((s, v) => s + v, 0));
     const max = niceMax(Math.max(...totals));
-    const slot = (W - L - R) / days.length;
+    const slot = (W - PAD_L - PAD_R) / days.length;
     const bw = Math.max(3, Math.min(30, slot * 0.66));
-    const y = (v) => T + (H - T - B) * (1 - v / max);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="每天花费，按模型堆叠（左右方向键换一天）">`;
+    const y = (v) => PAD_T + (H - PAD_T - PAD_B) * (1 - v / max);
+    let svg = L`<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="每天花费，按模型堆叠（左右方向键换一天）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
-      svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
+      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
     }
     const every = Math.max(1, Math.ceil(days.length / 10));
     days.forEach((d, i) => {
-      const x = L + slot * i + (slot - bw) / 2;
+      const x = PAD_L + slot * i + (slot - bw) / 2;
       let acc = 0;
       const segs = ids.filter((m) => (d.models[m] || 0) > 0);
       segs.forEach((m, si) => {
@@ -1970,7 +2029,7 @@
           : `<rect x="${x}" y="${yTop}" width="${bw}" height="${hgt}" fill="${modelColor(m)}"/>`;
       });
       if (i % every === 0 || i === days.length - 1) svg += `<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${d.date.slice(5).replace('-', '/')}</text>`;
-      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" rx="4" aria-label="${esc(d.date)}：${esc(fmtMoney(totals[i]))}"/>`;
+      svg += `<rect class="hit" data-i="${i}" x="${PAD_L + slot * i}" y="${PAD_T}" width="${slot}" height="${H - PAD_T - PAD_B}" rx="4" aria-label="${esc(d.date)}：${esc(fmtMoney(totals[i]))}"/>`;
     });
     svg += '</svg>';
     el.innerHTML = svg + '<div class="tip" hidden></div>';
@@ -1980,7 +2039,7 @@
       hit.addEventListener('mouseenter', () => {
         const d = days[hit.dataset.i];
         const rows = ids.filter((m) => d.models[m]).map((m) => `<div class="tr"><span><i style="background:${modelColor(m)}"></i>${esc(modelName(m))}</span><span>${fmtMoney(d.models[m])}</span></div>`).join('');
-        tip.innerHTML = `<b>${d.date}</b>${rows || '<div class="tr"><span>没有花费</span></div>'}${rows ? `<div class="tr" style="margin-top:4px;font-weight:600"><span>合计</span><span>${fmtMoney(totals[hit.dataset.i])}</span></div>` : ''}`;
+        tip.innerHTML = `<b>${d.date}</b>${rows || T('<div class="tr"><span>没有花费</span></div>')}${rows ? L`<div class="tr" style="margin-top:4px;font-weight:600"><span>合计</span><span>${fmtMoney(totals[hit.dataset.i])}</span></div>` : ''}`;
         tip.hidden = false;
         const box = el.getBoundingClientRect(), hb = hit.getBoundingClientRect();
         const z = zoomLevel();
@@ -2016,27 +2075,27 @@
     const perDay = c.elapsed > 0 ? c.spent / c.elapsed : 0;
     const start = c.start.slice(5).replace('-', '/');
     let line;
-    if (c.spent <= 0) line = `这个账单周期（${start} 起）还没花钱，额度 $${c.credit}，${daysLeft} 天后到账新额度。`;
+    if (c.spent <= 0) line = L`这个账单周期（${start} 起）还没花钱，额度 $${c.credit}，${daysLeft} 天后到账新额度。`;
     else if (c.spent > c.credit) {
       // 已经超出额度：以前写“额度还剩 $0……大约 0 天后额度就用完了，比到账早 6 天”
-      line = `这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，<b class="bad">已经超出额度 ${fmtMoney(c.spent - c.credit)}</b>（超出的部分从 Console 绑定的卡里扣）。${daysLeft} 天后到账新额度；在那之前想不再多花，把设置里的每月上限调到不高于额度。`;
+      line = L`这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，<b class="bad">已经超出额度 ${fmtMoney(c.spent - c.credit)}</b>（超出的部分从 Console 绑定的卡里扣）。${daysLeft} 天后到账新额度；在那之前想不再多花，把设置里的每月上限调到不高于额度。`;
     } else {
-      line = `这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，额度还剩 <b>${fmtMoney(c.remaining)}</b>，${daysLeft} 天后到账新额度。`;
-      if (c.projected <= c.credit) line += `照现在每天约 $${perDay.toFixed(2)} 的速度，到那天大约花 ${fmtMoney(c.projected)}，<b class="ok">够用</b>。`;
+      line = L`这个账单周期（${start} 起）花了 <b>${fmtMoney(c.spent)}</b>，额度还剩 <b>${fmtMoney(c.remaining)}</b>，${daysLeft} 天后到账新额度。`;
+      if (c.projected <= c.credit) line += L`照现在每天约 $${perDay.toFixed(2)} 的速度，到那天大约花 ${fmtMoney(c.projected)}，<b class="ok">够用</b>。`;
       else {
         const runOut = perDay > 0 ? Math.floor(c.remaining / perDay) : 0;
-        line += `照现在每天约 $${perDay.toFixed(2)} 的速度，大约 ${runOut} 天后额度就用完了，比到账早 ${Math.max(1, daysLeft - runOut)} 天，<b class="bad">不太够</b>。想省钱可以在设置里让 /goal 用 Sonnet，或者调低每天的上限。`;
+        line += L`照现在每天约 $${perDay.toFixed(2)} 的速度，大约 ${runOut} 天后额度就用完了，比到账早 ${Math.max(1, daysLeft - runOut)} 天，<b class="bad">不太够</b>。想省钱可以在设置里让 /goal 用 Sonnet，或者调低每天的上限。`;
       }
     }
     const top = u.models[0], total = u.totals.cost;
-    if (top && total > 0) line += ` ${usageRange === 'cycle' ? '这段时间' : '所选时间里'}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
-    if (u.adjust && Math.abs(u.adjust) >= 0.01) line += `（另有按网页余额校准${u.adjust > 0 ? '补记' : '减去'}的 ${fmtMoney(Math.abs(u.adjust))}，不分模型。）`;
+    if (top && total > 0) line += L` ${usageRange === 'cycle' ? T('这段时间') : T('所选时间里')}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
+    if (u.adjust && Math.abs(u.adjust) >= 0.01) line += L`（另有按网页余额校准${u.adjust > 0 ? T('补记') : T('减去')}的 ${fmtMoney(Math.abs(u.adjust))}，不分模型。）`;
     const warn = u.problem ? `<div class="u-plain"><b class="bad">${esc(u.problem)}</b></div>` : '';
     return `${warn}<div class="u-plain">${line}</div>`;
   }
   function modelTable(u) {
-    if (!u.models.length) return '<div class="u-empty">这段时间还没有用量</div>';
-    return `<table class="u-table"><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th><th>缓存读${helpIcon('cache_read')}</th><th>缓存写${helpIcon('cache_write')}</th><th>命中率${helpIcon('cache')}</th><th>花费</th><th>占比</th><th>实际均价 /百万${helpIcon('per_mtok')}</th></tr></thead><tbody>
+    if (!u.models.length) return T('<div class="u-empty">这段时间还没有用量</div>');
+    return L`<table class="u-table"><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th><th>缓存读${helpIcon('cache_read')}</th><th>缓存写${helpIcon('cache_write')}</th><th>命中率${helpIcon('cache')}</th><th>花费</th><th>占比</th><th>实际均价 /百万${helpIcon('per_mtok')}</th></tr></thead><tbody>
       ${u.models.map((m) => `<tr><td><span class="sw" style="background:${modelColor(m.model)}"></span>${esc(modelName(m.model))}</td>
         <td>${m.calls}</td><td>${fmtTok(m.input)}</td><td>${fmtTok(m.output)}</td><td>${fmtTok(m.cache_read)}</td><td>${fmtTok(m.cache_write)}</td>
         <td>${m.hit === null ? '—' : Math.round(m.hit * 100) + '%'}</td><td><b>${fmtMoney(m.cost)}</b></td>
@@ -2044,8 +2103,9 @@
         <td>${m.per_mtok === null ? '—' : fmtMoney(m.per_mtok)}</td></tr>`).join('')}</tbody></table>`;
   }
   function priceCards(u) {
-    const per = (n) => n >= 1e8 ? +(n / 1e8).toFixed(1) + ' 亿' : +(n / 1e4).toFixed(0) + ' 万';
-    return u.prices.map((p) => `<div class="price"><h3><i style="background:${modelColor(p.model)}"></i>${esc(modelName(p.model))}</h3>
+    const per = (n) => (LANG === 'en' ? COMPACT_EN.format(n)
+      : n >= 1e8 ? +(n / 1e8).toFixed(1) + ' 亿' : +(n / 1e4).toFixed(0) + ' 万');
+    return u.prices.map((p) => L`<div class="price"><h3><i style="background:${modelColor(p.model)}"></i>${esc(modelName(p.model))}</h3>
       <div class="pl"><span>输入 $${p.input}</span><span>$1 ≈ ${per(p.per_dollar.input)} token</span></div>
       <div class="pl"><span>输出 $${p.output}</span><span>$1 ≈ ${per(p.per_dollar.output)} token</span></div>
       <div class="pl"><span>缓存读 $${p.cache_read}</span><span>$1 ≈ ${per(p.per_dollar.cache_read)} token</span></div>
@@ -2053,25 +2113,25 @@
       <div class="whatif">全用它：约 <b>${fmtMoney(p.what_if)}</b>${helpIcon('what_if')}</div></div>`).join('');
   }
   function toolTable(u) {
-    if (!u.tools.length) return '<div class="u-empty">还没有用量</div>';
-    return `<table class="u-table"><tbody>${u.tools.map((x) => `<tr><td>${esc(TOOL_NAMES[x.tool] || x.tool)}</td><td>${x.calls} 次</td><td><b>${fmtMoney(x.cost)}</b></td></tr>`).join('')}</tbody></table>`;
+    if (!u.tools.length) return T('<div class="u-empty">还没有用量</div>');
+    return `<table class="u-table"><tbody>${u.tools.map((x) => L`<tr><td>${esc(TOOL_NAMES[x.tool] || x.tool)}</td><td>${x.calls} 次</td><td><b>${fmtMoney(x.cost)}</b></td></tr>`).join('')}</tbody></table>`;
   }
   function tips(u) {
     const out = [];
     const t = u.totals;
     const opus = u.models.find((m) => m.model === 'claude-opus-5-5');
     const sonnet = u.prices.find((p) => p.model === 'claude-sonnet-5-5');
-    if (opus && t.cost > 0 && opus.share > 0.8 && sonnet) out.push(`大部分花费在 Opus 上。日常简单任务在右上角换成 Sonnet，同样的用量大约只要 ${fmtMoney(sonnet.what_if)}。`);
-    if (t.hit !== null && t.hit < 0.6 && t.calls > 3) out.push('缓存命中率偏低：同一件事尽量在一个对话里连续做完，不要频繁开新对话再重复说明背景。');
-    if (t.hit !== null && t.hit >= 0.8) out.push('缓存命中率很高，重复内容只按约 5% 的价格计费，保持这个习惯。');
-    out.push('同一件事接着做留在原对话（缓存热着最省）；换一件事就点“新对话”。命中率再高，长对话每次请求也要把全部内容按约 5% 的价重读一遍。');
-    out.push('一大堆文件做同样的事（总结、翻译、提取），用 batch.bat 批量处理，打五折。');
+    if (opus && t.cost > 0 && opus.share > 0.8 && sonnet) out.push(L`大部分花费在 Opus 上。日常简单任务在右上角换成 Sonnet，同样的用量大约只要 ${fmtMoney(sonnet.what_if)}。`);
+    if (t.hit !== null && t.hit < 0.6 && t.calls > 3) out.push(T('缓存命中率偏低：同一件事尽量在一个对话里连续做完，不要频繁开新对话再重复说明背景。'));
+    if (t.hit !== null && t.hit >= 0.8) out.push(T('缓存命中率很高，重复内容只按约 5% 的价格计费，保持这个习惯。'));
+    out.push(T('同一件事接着做留在原对话（缓存热着最省）；换一件事就点“新对话”。命中率再高，长对话每次请求也要把全部内容按约 5% 的价重读一遍。'));
+    out.push(T('一大堆文件做同样的事（总结、翻译、提取），用 batch.bat 批量处理，打五折。'));
     return `<ul style="margin:0;padding-left:1.2em;font-size:13.5px;line-height:1.8">${out.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
   }
   function recentTable(u) {
-    if (!u.recent.length) return '<div class="u-empty">还没有记录</div>';
+    if (!u.recent.length) return T('<div class="u-empty">还没有记录</div>');
     const time = (s) => { const d = new Date(s); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-    return `<table class="u-table"><thead><tr><th>时间</th><th>用途</th><th>模型</th><th>输入</th><th>输出</th><th>缓存读</th><th>缓存写</th><th>花费</th><th style="text-align:left">对话</th></tr></thead><tbody>
+    return L`<table class="u-table"><thead><tr><th>时间</th><th>用途</th><th>模型</th><th>输入</th><th>输出</th><th>缓存读</th><th>缓存写</th><th>花费</th><th style="text-align:left">对话</th></tr></thead><tbody>
       ${u.recent.map((r) => `<tr><td>${time(r.time)}</td><td>${esc(TOOL_NAMES[r.tool] || r.tool)}</td>
         <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
         <td>${fmtTok(r.input)}</td><td>${fmtTok(r.output)}</td><td>${fmtTok(r.cache_read)}</td><td>${fmtTok(r.cache_write)}</td>
@@ -2081,18 +2141,19 @@
   // ------------------------------------------------------------------ 请求明细（参考 OpenRouter 的 Activity：每次请求一行，点开看详情）
   const act = { range: store.get('act_range', 'cycle'), model: '', who: '', sid: '', err: false, rows: [], total: 0, data: null, sel: -1, seq: 0, keys: new Set() };
   const actKey = (r) => `${r.kind}|${r.id || ''}|${r.t}|${r.sid}`;
-  const STOP_CN = { tool_use: '要调用工具，等结果回来再继续', end_turn: '回答完了', max_tokens: '输出到上限，被截断了', stop_sequence: '遇到停止标记', refusal: '模型拒绝回答', pause_turn: '服务端暂停，稍后接着做', model_context_window_exceeded: '上下文满了' };
-  const EFFORT_CN = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
-  const whoName = (w) => (w === 'main' ? '主对话' : '帮手');
-  const secs = (v) => (v === null || v === undefined ? '—' : `${v < 10 ? v.toFixed(1) : Math.round(v)} 秒`);
+  const STOP_CN = { tool_use: T('要调用工具，等结果回来再继续'), end_turn: T('回答完了'), max_tokens: T('输出到上限，被截断了'), stop_sequence: T('遇到停止标记'), refusal: T('模型拒绝回答'), pause_turn: T('服务端暂停，稍后接着做'), model_context_window_exceeded: T('上下文满了') };
+  const EFFORT_CN = { low: T('低'), medium: T('中'), high: T('高'), xhigh: T('很高'), max: T('最高') };
+  const whoName = (w) => (w === 'main' ? T('主对话') : T('帮手'));
+  const secs = (v) => (v === null || v === undefined ? '—' : L`${v < 10 ? v.toFixed(1) : Math.round(v)} 秒`);
   const pctTxt = (v) => (v === null || v === undefined ? '—' : Math.round(v * 100) + '%');
   function actTime(t, full) {
     const d = new Date(t * 1000), pad = (n) => String(n).padStart(2, '0');
     const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}${full ? ':' + pad(d.getSeconds()) : ''}`;
+    if (full && LANG === 'en') return `${d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })} ${hms}`;
     if (full) return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hms}`;
     return d.toDateString() === new Date().toDateString() ? hms : `${d.getMonth() + 1}/${d.getDate()} ${hms}`;
   }
-  const actTitle = (r) => r.title || (r.hidden ? '后台对话（程序自己开的）' : `对话 ${String(r.sid || r.id || '').slice(0, 8)}`);
+  const actTitle = (r) => r.title || (r.hidden ? T('后台对话（程序自己开的）') : L`对话 ${String(r.sid || r.id || '').slice(0, 8)}`);
 
   function openActivity(opts = {}) {
     act.range = opts.range || store.get('act_range', 'cycle');   // 侧栏按钮：回到你上次选的范围、所有对话
@@ -2157,38 +2218,38 @@
     const opt = (v, label, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
     // 当前选中的即使不在这段时间里，也留在下拉框里（不然会悄悄变回“全部”）
     const models = f.models.includes(act.model) || !act.model ? f.models : f.models.concat([act.model]);
-    $('#act-model').innerHTML = opt('', '所有模型', act.model) + models.map((m) => opt(m, modelName(m), act.model)).join('');
+    $('#act-model').innerHTML = opt('', T('所有模型'), act.model) + models.map((m) => opt(m, modelName(m), act.model)).join('');
     $('#act-who').value = act.who;
     const ss = f.sessions.slice();
     if (act.sid && !ss.some((s) => s.id === act.sid)) ss.unshift({ id: act.sid, title: '', count: 0, cost: 0 });
-    $('#act-sid').innerHTML = opt('', '所有对话', act.sid) + ss.map((s) => opt(s.id, `${short(actTitle({ ...s, sid: s.id }), 34)}（${s.count} 次 · ${fmtMoney(s.cost)}）${s.id === d.current ? ' · 当前' : ''}`, act.sid)).join('');
+    $('#act-sid').innerHTML = opt('', T('所有对话'), act.sid) + ss.map((s) => opt(s.id, L`${short(actTitle({ ...s, sid: s.id }), 34)}（${s.count} 次 · ${fmtMoney(s.cost)}）${s.id === d.current ? T(' · 当前') : ''}`, act.sid)).join('');
     $('#act-err').checked = act.err;
   }
 
   function renderActivity(d) {
     const s = d.summary, body = $('#act-body');
-    const rangeName = { today: '今天', '7d': '近 7 天', '30d': '近 30 天', cycle: '本账单周期', all: '全部' }[act.range];
+    const rangeName = { today: T('今天'), '7d': T('近 7 天'), '30d': T('近 30 天'), cycle: T('本账单周期'), all: T('全部') }[act.range];
     if (!s.count && !s.errors) {
-      body.innerHTML = `<div class="u-card"><div class="u-empty">${rangeName}${act.model || act.who || act.sid ? '、按这些条件' : ''}还没有请求记录。${act.range === 'today' ? '换成“近 7 天”看看。' : ''}</div></div>`;
+      body.innerHTML = L`<div class="u-card"><div class="u-empty">${rangeName}${act.model || act.who || act.sid ? T('、按这些条件') : ''}还没有请求记录。${act.range === 'today' ? T('换成“近 7 天”看看。') : ''}</div></div>`;
       return;
     }
     const p = s.parts, tot = Object.values(p).reduce((a, v) => a + v, 0) || 1;
     const partRows = [
-      ['缓存读（重读之前的内容，约 5% 价）', p.cr, 'cache_read'], ['缓存写 · 保留 1 小时（2 倍价）', p.w1h, 'cache_write'], ['缓存写 · 保留 5 分钟（1.25 倍价）', p.w5m, 'cache_write'],
-      ['新输入（没进缓存的）', p.in, ''], [`输出（其中思考 ${fmtTok(s.think)} token）`, p.out, ''], [`联网搜索 ${s.search} 次`, p.search, ''],
+      [T('缓存读（重读之前的内容，约 5% 价）'), p.cr, 'cache_read'], [T('缓存写 · 保留 1 小时（2 倍价）'), p.w1h, 'cache_write'], [T('缓存写 · 保留 5 分钟（1.25 倍价）'), p.w5m, 'cache_write'],
+      [T('新输入（没进缓存的）'), p.in, ''], [L`输出（其中思考 ${fmtTok(s.think)} token）`, p.out, ''], [L`联网搜索 ${s.search} 次`, p.search, ''],
     ].filter((x) => x[1] > 0);
-    body.innerHTML = `
+    body.innerHTML = L`
       <div class="tiles">
         <div class="tile"><div class="t-label">请求次数</div><div class="t-num">${s.count}</div>
-          <div class="t-sub">主对话 ${s.main} · 帮手 ${s.agent}${s.compacts ? ` · 压缩 ${s.compacts}` : ''}${s.errors ? ` · <span class="key-bad">出错重试 ${s.errors}</span>` : ''}</div></div>
+          <div class="t-sub">主对话 ${s.main} · 帮手 ${s.agent}${s.compacts ? L` · 压缩 ${s.compacts}` : ''}${s.errors ? L` · <span class="key-bad">出错重试 ${s.errors}</span>` : ''}</div></div>
         <div class="tile"><div class="t-label">花费（按官方价格估算）</div><div class="t-num">${fmtMoney(s.cost + (s.unitemized || 0))}</div>
-          <div class="t-sub">${s.unitemized ? `逐条列出的 ${fmtMoney(s.cost)} + <span data-tip="压缩总结这类请求 Claude 程序不写进对话记录，没法逐条列出。这部分是按它自己记的每个对话累计花费，减去逐条列出的推算出来的（约数）">没逐条记录的约 ${fmtMoney(s.unitemized)}</span> · ` : ''}缓存帮你省了约 ${fmtMoney(s.saved)}${s.count ? ` · 平均每次 ${fmtMoney(s.cost / s.count)}` : ''}</div></div>
+          <div class="t-sub">${s.unitemized ? L`逐条列出的 ${fmtMoney(s.cost)} + <span data-tip="压缩总结这类请求 Claude 程序不写进对话记录，没法逐条列出。这部分是按它自己记的每个对话累计花费，减去逐条列出的推算出来的（约数）">没逐条记录的约 ${fmtMoney(s.unitemized)}</span> · ` : ''}缓存帮你省了约 ${fmtMoney(s.saved)}${s.count ? L` · 平均每次 ${fmtMoney(s.cost / s.count)}` : ''}</div></div>
         <div class="tile"><div class="t-label">缓存命中率${helpIcon('cache')}</div><div class="t-num">${pctTxt(s.hit)}</div>
           <div class="t-sub">平均上下文 ${fmtTok(s.ctx_avg)} · 最大 ${fmtTok(s.ctx_max)} token</div></div>
         <div class="tile"><div class="t-label">用时（一半请求在这之内）</div><div class="t-num">${secs(s.lat_p50)}</div>
           <div class="t-sub">90% 在 ${secs(s.lat_p90)} 内 · 平均 ${s.tps === null ? '—' : Math.round(s.tps)} token/秒</div></div>
       </div>
-      ${d.series && d.series.length > 1 ? `<div class="u-card viz"><h2>这个对话每次请求花多少</h2>
+      ${d.series && d.series.length > 1 ? L`<div class="u-card viz"><h2>这个对话每次请求花多少</h2>
         <p class="u-sub">从左到右按时间排。柱子慢慢变高 = 对话变长，每次都要重读更多内容（缓存打折也是按长度收）；突然很高的一根 = 缓存过期或换了模型 / 思考强度，整段内容按 2 倍价重新写了一遍。</p>
         <div class="legend">${[...new Set(d.series.map((x) => baseModel(x.model)))].sort((a, b) => (modelSlot(a) || 9) - (modelSlot(b) || 9)).map((m) => `<span><i style="background:${modelColor(m)}"></i>${esc(modelName(m))}</span>`).join('')}</div>
         <div class="chart" id="act-chart"></div></div>` : ''}
@@ -2217,16 +2278,16 @@
     if (d.series && d.series.length > 1) drawActChart($('#act-chart'), d.series);
   }
 
-  const COMPACT_CN = { auto: '自动压缩（到了上下文上限）', manual: '手动或闲置压缩' };
+  const COMPACT_CN = { auto: T('自动压缩（到了上下文上限）'), manual: T('手动或闲置压缩') };
   function actRow(r, k) {
     const title = esc(actTitle(r));
     if (r.kind === 'compact') {
-      return `<tr class="cmp" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
-        <td class="err-msg" colspan="6">${icon('compress')} ${esc(COMPACT_CN[r.trigger] || '压缩')}：${r.pre ? fmtTok(r.pre) : '?'} → ${r.post ? fmtTok(r.post) : '?'} token${r.ms ? ` · ${secs(r.ms / 1000)}` : ''} · 花费没逐条记录</td></tr>`;
+      return L`<tr class="cmp" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
+        <td class="err-msg" colspan="6">${icon('compress')} ${esc(COMPACT_CN[r.trigger] || T('压缩'))}：${r.pre ? fmtTok(r.pre) : '?'} → ${r.post ? fmtTok(r.post) : '?'} token${r.ms ? ` · ${secs(r.ms / 1000)}` : ''} · 花费没逐条记录</td></tr>`;
     }
     if (r.kind === 'error') {
       return `<tr class="err" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
-        <td class="err-msg" colspan="6">${icon('alert')} ${esc(short(r.msg, 90))}${r.retry ? `（第 ${r.retry}${r.max_retries ? '/' + r.max_retries : ''} 次自动重试）` : ''}</td></tr>`;
+        <td class="err-msg" colspan="6">${icon('alert')} ${esc(short(r.msg, 90))}${r.retry ? L`（第 ${r.retry}${r.max_retries ? '/' + r.max_retries : ''} 次自动重试）` : ''}</td></tr>`;
     }
     return `<tr data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
@@ -2236,7 +2297,7 @@
     const el = $('#act-more');
     if (!el) return;
     const left = act.total - act.rows.length;
-    el.innerHTML = left > 0 ? `<button class="btn small">再显示 ${Math.min(60, left)} 条（还有 ${left} 条）</button>` : '';
+    el.innerHTML = left > 0 ? L`<button class="btn small">再显示 ${Math.min(60, left)} 条（还有 ${left} 条）</button>` : '';
     const b = $('button', el);
     if (b) b.onclick = () => { b.disabled = true; loadActivity(false); };
   }
@@ -2247,36 +2308,36 @@
     act.sel = k;
     document.querySelectorAll('.act-table tr').forEach((x) => x.classList.toggle('on', x.dataset.k === String(k)));
     const inList = activeSessions.some((s) => s.id === r.sid);
-    const convo = `<span>${esc(actTitle(r))}${inList && r.sid !== meta.session_id ? ' <button class="link" data-a="open-s">打开这个对话</button>' : r.sid === meta.session_id ? '（当前对话）' : ''}
-      ${act.sid !== r.sid ? ' <button class="link" data-a="only-s">只看这个对话</button>' : ''}</span>`;
+    const convo = `<span>${esc(actTitle(r))}${inList && r.sid !== meta.session_id ? T(' <button class="link" data-a="open-s">打开这个对话</button>') : r.sid === meta.session_id ? T('（当前对话）') : ''}
+      ${act.sid !== r.sid ? T(' <button class="link" data-a="only-s">只看这个对话</button>') : ''}</span>`;
     let html;
     if (r.kind === 'compact') {
-      $('#act-d-title').textContent = '压缩记录';
-      html = `<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
-        <span>类型</span><span>${esc(COMPACT_CN[r.trigger] || r.trigger || '压缩')}</span>
+      $('#act-d-title').textContent = T('压缩记录');
+      html = L`<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
+        <span>类型</span><span>${esc(COMPACT_CN[r.trigger] || r.trigger || T('压缩'))}</span>
         <span>大小</span><span>${r.pre ? fmtTok(r.pre) : '?'} → ${r.post ? fmtTok(r.post) : '?'} token</span>
         <span>用时</span><span>${r.ms ? secs(r.ms / 1000) : '—'}</span></div>
         <p class="d-note">压缩时 Claude 程序把前面的内容交给模型总结成要点，之后每次请求只带上总结。
         这次总结的请求 Claude 程序不写进对话记录，所以没法逐条列出花费；“请求明细”顶上的“没逐条记录”就是按它自己记的累计花费推算出来的。</p>
         <p class="d-note">缓存还热着时压缩最便宜（重读按约 5% 价）。如果压缩前刚重新连接过、或者刚自动清理过旧的工具结果，缓存可能接不上，要按全价重读一遍。</p>`;
     } else if (r.kind === 'error') {
-      $('#act-d-title').textContent = '出错记录';
-      html = `<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
-        <span>错误</span><span>${esc(r.msg)}</span>${r.status ? `<span>状态码</span><span>${esc(r.status)}</span>` : ''}
-        <span>重试</span><span>${r.retry ? `第 ${r.retry} 次${r.max_retries ? `（最多 ${r.max_retries} 次）` : ''}，${r.retry_ms ? `等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
+      $('#act-d-title').textContent = T('出错记录');
+      html = L`<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
+        <span>错误</span><span>${esc(r.msg)}</span>${r.status ? L`<span>状态码</span><span>${esc(r.status)}</span>` : ''}
+        <span>重试</span><span>${r.retry ? L`第 ${r.retry} 次${r.max_retries ? L`（最多 ${r.max_retries} 次）` : ''}，${r.retry_ms ? L`等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
         <p class="d-note">Claude 程序遇到网络断开、服务繁忙这类问题会自己重试。重试成功就不影响结果，也不收钱；连续失败才会在对话里报错。</p>`;
     } else {
-      $('#act-d-title').textContent = '请求详情';
+      $('#act-d-title').textContent = T('请求详情');
       const pr = r.price || [0, 0, 0], P = r.parts || {};
       const w1h = r.w1h ?? null, w5m = r.w5m ?? null;
       const unit = (v) => (v ? `$${+v.toFixed(3)}` : '—');
       const line = (name, tok, price, cost, note = '') => `<tr><td>${name}${note ? `<div class="d-note" style="margin:0">${note}</div>` : ''}</td><td>${tok}</td><td>${price}</td><td><b>${fmtMoney(cost)}</b></td></tr>`;
       const changed = r.requested && r.requested !== r.model;
-      html = `<div class="kv">
+      html = L`<div class="kv">
           <span>时间</span><span>${actTime(r.t, true)}</span>
           <span>对话</span>${convo}
           <span>谁</span><span>${whoName(r.who)}${r.who !== 'main' && r.who !== 'agent' ? `（${esc(r.who)}）` : ''}</span>
-          <span>模型</span><span><span class="sw" style="background:${modelColor(r.model)};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px"></span>${esc(modelName(r.model))}${changed ? `（要的是 ${esc(modelName(r.requested))}，服务端换成了这个）` : ''}</span>
+          <span>模型</span><span><span class="sw" style="background:${modelColor(r.model)};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px"></span>${esc(modelName(r.model))}${changed ? L`（要的是 ${esc(modelName(r.requested))}，服务端换成了这个）` : ''}</span>
           <span>思考强度</span><span>${esc(EFFORT_CN[r.effort] || r.effort || '—')}</span>
           <span>为什么停下</span><span>${esc(STOP_CN[r.stop] || r.stop || '—')}</span>
           <span>服务档位</span><span>${esc([r.tier, r.speed && r.speed !== 'standard' ? r.speed : '', r.geo].filter(Boolean).join(' · ') || '—')}</span>
@@ -2284,29 +2345,29 @@
         <div class="d-sec">用时</div>
         <div class="kv">
           <span>总用时</span><span>${secs(r.latency)}（从发出请求到回答写完）</span>
-          <span>速度</span><span>${r.tps === null ? '—' : `约 ${Math.round(r.tps)} token/秒（输出 ÷ 总用时，含等待）`}</span>
+          <span>速度</span><span>${r.tps === null ? '—' : L`约 ${Math.round(r.tps)} token/秒（输出 ÷ 总用时，含等待）`}</span>
         </div>
         <div class="d-sec">token 和花费</div>
         <table class="u-table viz"><thead><tr><th>类型</th><th>token</th><th>单价 /百万</th><th>花费</th></tr></thead><tbody>
-          ${line('缓存读', fmtTok(r.cr), unit(pr[2]), P.cr || 0, '之前发过、直接从缓存读的')}
+          ${line(T('缓存读'), fmtTok(r.cr), unit(pr[2]), P.cr || 0, T('之前发过、直接从缓存读的'))}
           ${w1h !== null || w5m !== null
-            ? (w1h ? line('缓存写 · 1 小时', fmtTok(w1h), unit(pr[0] * 2), P.w1h || 0, '新内容写进缓存，保留 1 小时') : '') + (w5m ? line('缓存写 · 5 分钟', fmtTok(w5m), unit(pr[0] * 1.25), P.w5m || 0, '帮手的缓存只保留 5 分钟') : '')
-            : (r.cw ? line('缓存写', fmtTok(r.cw), '—', (P.w1h || 0) + (P.w5m || 0)) : '')}
-          ${line('新输入', fmtTok(r.in), unit(pr[0]), P.in || 0)}
-          ${line('输出', fmtTok(r.out), unit(pr[1]), P.out || 0, r.think ? `其中思考 ${fmtTok(r.think)} token` : '')}
-          ${r.search ? line('联网搜索', `${r.search} 次`, '$10 / 千次', P.search || 0) : ''}
+            ? (w1h ? line(T('缓存写 · 1 小时'), fmtTok(w1h), unit(pr[0] * 2), P.w1h || 0, T('新内容写进缓存，保留 1 小时')) : '') + (w5m ? line(T('缓存写 · 5 分钟'), fmtTok(w5m), unit(pr[0] * 1.25), P.w5m || 0, T('帮手的缓存只保留 5 分钟')) : '')
+            : (r.cw ? line(T('缓存写'), fmtTok(r.cw), '—', (P.w1h || 0) + (P.w5m || 0)) : '')}
+          ${line(T('新输入'), fmtTok(r.in), unit(pr[0]), P.in || 0)}
+          ${line(T('输出'), fmtTok(r.out), unit(pr[1]), P.out || 0, r.think ? L`其中思考 ${fmtTok(r.think)} token` : '')}
+          ${r.search ? line(T('联网搜索'), L`${r.search} 次`, T('$10 / 千次'), P.search || 0) : ''}
           <tr><td><b>合计</b></td><td>${fmtTok(r.ctx + r.out)}</td><td></td><td><b>${fmtMoney(r.cost)}</b></td></tr>
         </tbody></table>
-        <p class="d-note">上下文 ${fmtTok(r.ctx)} token，其中 ${pctTxt(r.ctx ? r.cr / r.ctx : null)} 从缓存读，帮你省了约 ${fmtMoney(r.saved)}。${r.fetch ? `这次还读了 ${r.fetch} 个网页（只按 token 收费）。` : ''}${!r.parts ? '这个模型不在价格表里，花费没法估算。' : ''}</p>
+        <p class="d-note">上下文 ${fmtTok(r.ctx)} token，其中 ${pctTxt(r.ctx ? r.cr / r.ctx : null)} 从缓存读，帮你省了约 ${fmtMoney(r.saved)}。${r.fetch ? L`这次还读了 ${r.fetch} 个网页（只按 token 收费）。` : ''}${!r.parts ? T('这个模型不在价格表里，花费没法估算。') : ''}</p>
         <div class="d-sec">编号（找客服时用）</div>
-        <div class="d-ids">消息 ${esc(r.id)}<button class="link" data-copy="${esc(r.id)}">复制</button>${r.rid ? `<br>请求 ${esc(r.rid)}<button class="link" data-copy="${esc(r.rid)}">复制</button>` : ''}</div>`;
+        <div class="d-ids">消息 ${esc(r.id)}<button class="link" data-copy="${esc(r.id)}">复制</button>${r.rid ? L`<br>请求 ${esc(r.rid)}<button class="link" data-copy="${esc(r.rid)}">复制</button>` : ''}</div>`;
     }
     const b = $('#act-d-body');
     b.innerHTML = html;
     b.querySelectorAll('[data-copy]').forEach((x) => { x.onclick = () => copyText(x.dataset.copy); });
     const os = $('[data-a=open-s]', b);
     if (os) os.onclick = () => {
-      if (meta.busy) return toast('Agent 正在干活，等它做完或先点停止', 'error');
+      if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
       showView(null);
       send({ type: 'open', id: r.sid });
     };
@@ -2317,27 +2378,27 @@
 
   // 一个对话里每次请求的花费：柱子按模型上色（和用量页一致），悬停看构成
   function drawActChart(el, series) {
-    const W = 960, H = 220, L = 56, R = 8, T = 10, B = 26;
+    const W = 960, H = 220, PAD_L = 56, PAD_R = 8, PAD_T = 10, PAD_B = 26;
     const max = niceMax(Math.max(...series.map((x) => x.cost)));
-    const slot = (W - L - R) / series.length;
+    const slot = (W - PAD_L - PAD_R) / series.length;
     const bw = Math.max(1.5, Math.min(18, slot - 2));
-    const y = (v) => T + (H - T - B) * (1 - v / max);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="这个对话每次请求的花费（左右方向键换一次，回车看详情）">`;
+    const y = (v) => PAD_T + (H - PAD_T - PAD_B) * (1 - v / max);
+    let svg = L`<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="这个对话每次请求的花费（左右方向键换一次，回车看详情）">`;
     for (let i = 0; i <= 4; i++) {
       const v = (max / 4) * i, yy = y(v);
-      svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
+      svg += `<line class="gridline" x1="${PAD_L}" x2="${W - PAD_R}" y1="${yy}" y2="${yy}"/><text class="axis" x="${PAD_L - 8}" y="${yy + 4}" text-anchor="end">${v === 0 ? '$0' : fmtMoney(v)}</text>`;
     }
     const every = Math.max(1, Math.ceil(series.length / 8));
     series.forEach((d, i) => {
-      const x = L + slot * i + (slot - bw) / 2;
+      const x = PAD_L + slot * i + (slot - bw) / 2;
       const hgt = Math.max(1, y(0) - y(d.cost));
       const r = Math.min(4, bw / 2, hgt);
       const yTop = y(0) - hgt;
       svg += r >= 1
         ? `<path d="M${x},${yTop + hgt} V${yTop + r} Q${x},${yTop} ${x + r},${yTop} H${x + bw - r} Q${x + bw},${yTop} ${x + bw},${yTop + r} V${yTop + hgt} Z" fill="${modelColor(d.model)}"/>`
         : `<rect x="${x}" y="${yTop}" width="${bw}" height="${hgt}" fill="${modelColor(d.model)}"/>`;
-      if (i % every === 0 || i === series.length - 1) svg += `<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">第 ${i + 1} 次</text>`;
-      svg += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" aria-label="第 ${i + 1} 次：${esc(fmtMoney(d.cost))}"/>`;
+      if (i % every === 0 || i === series.length - 1) svg += L`<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">第 ${i + 1} 次</text>`;
+      svg += L`<rect class="hit" data-i="${i}" x="${PAD_L + slot * i}" y="${PAD_T}" width="${slot}" height="${H - PAD_T - PAD_B}" aria-label="第 ${i + 1} 次：${esc(fmtMoney(d.cost))}"/>`;
     });
     el.innerHTML = svg + '</svg><div class="tip" hidden></div>';
     chartKeys(el);
@@ -2346,9 +2407,9 @@
       hit.addEventListener('mouseenter', () => {
         const d = series[hit.dataset.i], P = d.parts || {};
         const tr = (k, v) => `<div class="tr"><span>${k}</span><span>${v}</span></div>`;
-        tip.innerHTML = `<b><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${modelColor(d.model)}"></i>第 ${Number(hit.dataset.i) + 1} 次 · ${esc(modelName(d.model))} · ${whoName(d.who)}</b>
-          ${tr('时间', actTime(d.t, false))}${tr('上下文', fmtTok(d.ctx) + ' token')}
-          ${tr('缓存读', fmtMoney(P.cr))}${tr('缓存写', fmtMoney((P.w1h || 0) + (P.w5m || 0)))}${tr('新输入', fmtMoney(P.in))}${tr('输出', fmtMoney(P.out))}
+        tip.innerHTML = L`<b><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${modelColor(d.model)}"></i>第 ${Number(hit.dataset.i) + 1} 次 · ${esc(modelName(d.model))} · ${whoName(d.who)}</b>
+          ${tr(T('时间'), actTime(d.t, false))}${tr(T('上下文'), fmtTok(d.ctx) + ' token')}
+          ${tr(T('缓存读'), fmtMoney(P.cr))}${tr(T('缓存写'), fmtMoney((P.w1h || 0) + (P.w5m || 0)))}${tr(T('新输入'), fmtMoney(P.in))}${tr(T('输出'), fmtMoney(P.out))}
           <div class="tr" style="margin-top:4px;font-weight:600"><span>合计</span><span>${fmtMoney(d.cost)}</span></div>`;
         tip.hidden = false;
         const box = el.getBoundingClientRect(), hb = hit.getBoundingClientRect();
@@ -2372,9 +2433,9 @@
   // ------------------------------------------------------------------ 排队、快捷指令、优化提示词、更多操作
   function renderQueue() {
     const q = meta.queue || [];
-    $('#queue').innerHTML = q.map((t, i) => `<span class="qchip"><b>排队 ${i + 1}</b><span title="${esc(t)}">${esc(t)}</span><button data-i="${i}" data-tip="取消这条排队的消息" aria-label="取消这条排队的消息">${icon('x')}</button></span>`).join('');
+    $('#queue').innerHTML = q.map((t, i) => L`<span class="qchip"><b>排队 ${i + 1}</b><span title="${esc(t)}">${esc(t)}</span><button data-i="${i}" data-tip="取消这条排队的消息" aria-label="取消这条排队的消息">${icon('x')}</button></span>`).join('');
     placeToasts();
-    input.placeholder = meta.busy ? 'Agent 正在干活…可以继续输入，按 Enter 排队，做完自动发送（/goal 目标也能排队）' : '给 Claude 发消息（Enter 发送，Shift + Enter 换行，输入 / 用快捷指令，可以直接拖文件进来）';
+    input.placeholder = meta.busy ? T('Agent 正在干活…可以继续输入，按 Enter 排队，做完自动发送（/goal 目标也能排队）') : T('给 Claude 发消息（Enter 发送，Shift + Enter 换行，输入 / 用快捷指令，可以直接拖文件进来）');
   }
   // 取消时带上显示的文字：排在前面的那条刚好被发出去时，后台按内容找，不会删错
   $('#queue').onclick = (e) => { const b = e.target.closest('button'); if (b) send({ type: 'unqueue', idx: Number(b.dataset.i), text: (meta.queue || [])[Number(b.dataset.i)] || '' }); };
@@ -2397,24 +2458,24 @@
   }
   // 斜杠命令（和 Claude Code 一样）：在输入框打 / 选择，或者直接输入 /goal 目标
   const COMMANDS = [
-    { cmd: '/goal', args: '目标', desc: '给一个目标，Agent 会一直干到验收通过（最多继续 10 次）。正在干活时也能发：排队，做完一个在新对话里接着下一个。/goal 停止 可以退出' },
-    { cmd: '/plan', args: '任务', desc: '先出方案：Agent 只读文件、想清楚步骤，你批准后才动手。大任务先看方案，方向不对不白花钱' },
-    { cmd: '/review', desc: '核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑；/review 深度 高思考档逐条细查（约 $0.7–1.3，抓到的错多一倍）' },
-    { cmd: '/audit', args: '要审什么', desc: '分头审代码（也可以打 /审代码）：先分成几个角度，同时派几个审查员各审一块、写小脚本实测，再派一个专门推翻“查过没问题”的说法，最后合并成一份报告。比一个人从头审到尾找得全，也贵几倍。和 /goal 一样会一直做到验收通过、能排队' },
-    { cmd: '/new', desc: '开始新对话（Ctrl+N）' },
-    { cmd: '/compact', desc: '压缩上下文：把前面的内容总结成要点，后面每一轮更便宜' },
-    { cmd: '/handoff', desc: '把进度写进 PROGRESS.md，再开新对话接着干' },
-    { cmd: '/model', args: 'opus / sonnet / haiku', desc: '换模型' },
-    { cmd: '/effort', args: '低 / 中 / 高 / 很高 / 最高', desc: '换思考强度（从下一句开始）' },
-    { cmd: '/retry', desc: '重新生成最近一轮' },
-    { cmd: '/undo', desc: '撤销最近一轮的文件改动' },
-    { cmd: '/stop', desc: '停止当前任务（同输入框右边的停止按钮）' },
-    { cmd: '/export', desc: '把这个对话导出为 Markdown，存到 output' },
-    { cmd: '/cost', desc: '打开用量面板' },
-    { cmd: '/files', desc: '打开文件面板' },
-    { cmd: '/settings', desc: '打开设置' },
-    { cmd: '/shortcuts', desc: '管理快捷指令' },
-    { cmd: '/help', desc: '查看全部命令' },
+    { cmd: '/goal', args: T('目标'), desc: T('给一个目标，Agent 会一直干到验收通过（最多继续 10 次）。正在干活时也能发：排队，做完一个在新对话里接着下一个。/goal 停止 可以退出') },
+    { cmd: '/plan', args: T('任务'), desc: T('先出方案：Agent 只读文件、想清楚步骤，你批准后才动手。大任务先看方案，方向不对不白花钱') },
+    { cmd: '/review', desc: T('核对刚才的成品：派核对员（另一个模型）对照原始代码和资料逐条核对，错的改正、拿不准的标成存疑；/review 深度 高思考档逐条细查（约 $0.7–1.3，抓到的错多一倍）') },
+    { cmd: '/audit', args: T('要审什么'), desc: T('分头审代码（也可以打 /审代码）：先分成几个角度，同时派几个审查员各审一块、写小脚本实测，再派一个专门推翻“查过没问题”的说法，最后合并成一份报告。比一个人从头审到尾找得全，也贵几倍。和 /goal 一样会一直做到验收通过、能排队') },
+    { cmd: '/new', desc: T('开始新对话（Ctrl+N）') },
+    { cmd: '/compact', desc: T('压缩上下文：把前面的内容总结成要点，后面每一轮更便宜') },
+    { cmd: '/handoff', desc: T('把进度写进 PROGRESS.md，再开新对话接着干') },
+    { cmd: '/model', args: 'opus / sonnet / haiku', desc: T('换模型') },
+    { cmd: '/effort', args: LANG === 'en' ? 'low / medium / high / xhigh / max' : '低 / 中 / 高 / 很高 / 最高', desc: T('换思考强度（从下一句开始）') },
+    { cmd: '/retry', desc: T('重新生成最近一轮') },
+    { cmd: '/undo', desc: T('撤销最近一轮的文件改动') },
+    { cmd: '/stop', desc: T('停止当前任务（同输入框右边的停止按钮）') },
+    { cmd: '/export', desc: T('把这个对话导出为 Markdown，存到 output') },
+    { cmd: '/cost', desc: T('打开用量面板') },
+    { cmd: '/files', desc: T('打开文件面板') },
+    { cmd: '/settings', desc: T('打开设置') },
+    { cmd: '/shortcuts', desc: T('管理快捷指令') },
+    { cmd: '/help', desc: T('查看全部命令') },
   ];
   const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-5', 均衡: 'claude-sonnet-5-5', 最省: 'claude-haiku-5-5' };
   const EFFORT_WORDS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', 低: 'low', 中: 'medium', 高: 'high', 很高: 'xhigh', 最高: 'max' };
@@ -2426,31 +2487,31 @@
     const name = ALIASES[typed] || typed;
     const arg = m ? m[2].trim() : '';
     const c = COMMANDS.find((x) => x.cmd === name);
-    if (!c) { toast(`不认识 ${name}，输入 / 看看有哪些命令`, 'error'); return false; }
+    if (!c) { toast(L`不认识 ${name}，输入 / 看看有哪些命令`, 'error'); return false; }
     // 需要后台执行的命令：没连上时保留输入框里的内容，不要假装成功
     const local = ['/cost', '/files', '/settings', '/shortcuts', '/help', '/export'];
-    if (!local.includes(name) && !(ws && ws.readyState === 1)) { toast('还没连上后台，稍等一两秒再按 Enter', 'error'); return false; }
-    const busyMsg = () => toast('Agent 正在干活，等它做完或先停止', 'error');
+    if (!local.includes(name) && !(ws && ws.readyState === 1)) { toast(T('还没连上后台，稍等一两秒再按 Enter'), 'error'); return false; }
+    const busyMsg = () => toast(T('Agent 正在干活，等它做完或先停止'), 'error');
     switch (name) {
       case '/goal': {
-        if (!arg) { toast('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告', 'info', 6000); return false; }
+        if (!arg) { toast(T('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告'), 'info', 6000); return false; }
         if (['停止', 'stop', 'clear', '取消', '退出'].includes(arg.toLowerCase())) {
           const verifying = meta.goal && meta.goal.status === 'done' && meta.goal.verify === 'running' && meta.busy;
           if (!send({ type: 'goal_stop' })) return false;
-          toast(verifying ? '正在停止核对（目标照样算完成）' : '已退出目标模式', 'ok'); return true;
+          toast(verifying ? T('正在停止核对（目标照样算完成）') : T('已退出目标模式'), 'ok'); return true;
         }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
         if (!send({ type: 'goal', text: arg })) return false;
         askNotifyPermission(); stick = true; return true;
       }
       case '/audit': {
-        if (!arg) { toast('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output', 'info', 6000); return false; }
+        if (!arg) { toast(T('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output'), 'info', 6000); return false; }
         // 后台把它当成一个目标（验收、预算、排队都一样），只是开头的说明换成“分头审”；退出也用 /goal 停止
         if (!send({ type: 'goal', text: arg, audit: true })) return false;
         askNotifyPermission(); stick = true; return true;
       }
       case '/plan': {
-        if (!arg) { toast('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表', 'info', 6000); return false; }
+        if (!arg) { toast(T('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表'), 'info', 6000); return false; }
         if (meta.busy) { busyMsg(); return false; }
         if (!send({ type: 'plan', text: arg })) return false;
         askNotifyPermission(); stick = true; return true;
@@ -2490,8 +2551,8 @@
       case '/retry': if (meta.busy) { busyMsg(); return false; } return send({ type: 'retry' });
       case '/undo': {
         const k = items.map((x, j) => (x && x.kind === 'turn' && x.can_undo ? j : -1)).filter((j) => j >= 0).pop();
-        if (k === undefined) { toast('这个对话里没有可以撤销的文件改动', 'error'); return true; }
-        confirmBox('撤销最近一轮的文件改动？', 'Agent 最近一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。', '撤销')
+        if (k === undefined) { toast(T('这个对话里没有可以撤销的文件改动'), 'error'); return true; }
+        confirmBox(T('撤销最近一轮的文件改动？'), T('Agent 最近一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。'), T('撤销'))
           .then((y) => { if (y) send({ type: 'undo', idx: k }); });
         return true;
       }
@@ -2506,7 +2567,7 @@
     return false;
   }
   function showHelp() {
-    modal(`<div class="modal-head"><h2>斜杠命令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
+    modal(L`<div class="modal-head"><h2>斜杠命令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body"><p class="u-sub">在输入框里打 <b>/</b> 就能选，也可以直接输入。快捷指令（总结、翻译……）也在同一个菜单里。</p>
       <table class="u-table"><tbody>${COMMANDS.map((c) => `<tr><td><code>${esc(c.cmd)}${c.args ? ' ' + esc(c.args) : ''}</code></td><td style="text-align:left;white-space:normal">${esc(c.desc)}</td></tr>`).join('')}</tbody></table></div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button></div>`, 'wide');
@@ -2530,12 +2591,12 @@
     let html = '';
     let lastType = '';
     list.forEach((s, i) => {
-      if (s.type !== lastType) { html += `<div class="slash-head">${s.type === 'cmd' ? '命令' : '快捷指令'}</div>`; lastType = s.type; }
+      if (s.type !== lastType) { html += `<div class="slash-head">${s.type === 'cmd' ? T('命令') : T('快捷指令')}</div>`; lastType = s.type; }
       html += s.type === 'cmd'
         ? `<button class="menu-item ${i === slashSel ? 'sel' : ''}" data-i="${i}"><span class="mi-main"><b>${esc(s.cmd)}${s.args ? ` <em class="slash-args">${esc(s.args)}</em>` : ''}</b><span>${esc(s.desc)}</span></span></button>`
         : `<button class="menu-item ${i === slashSel ? 'sel' : ''}" data-i="${i}"><span class="mi-main"><b>${esc(s.name)}</b><span>${esc(s.text.replace(/\n/g, ' '))}</span></span></button>`;
     });
-    html += `<button class="menu-item" data-manage="1"><span class="mi-main"><b>管理快捷指令…</b><span>添加、修改、删除你自己的常用指令</span></span></button>`;
+    html += L`<button class="menu-item" data-manage="1"><span class="mi-main"><b>管理快捷指令…</b><span>添加、修改、删除你自己的常用指令</span></span></button>`;
     box.innerHTML = html;
     box.querySelectorAll('.menu-item').forEach((b) => b.onmousedown = (e) => {
       e.preventDefault();
@@ -2570,8 +2631,8 @@
     const done = plan.filter((p) => p.status === 'completed').length;
     const now = plan.find((p) => p.status === 'in_progress');
     const all = done === plan.length;
-    box.querySelector('summary').innerHTML = `${all ? icon('check', 'ok') : now ? '<span class="spin"></span>' : icon('layout')}<b>计划 ${done}/${plan.length}</b>`
-      + `<span class="plan-now">${all ? '全部完成' : now ? '正在：' + esc(now.active || now.subject) : ''}</span>`
+    box.querySelector('summary').innerHTML = L`${all ? icon('check', 'ok') : now ? '<span class="spin"></span>' : icon('layout')}<b>计划 ${done}/${plan.length}</b>`
+      + `<span class="plan-now">${all ? T('全部完成') : now ? T('正在：') + esc(now.active || now.subject) : ''}</span>`
       + `<span class="meter"><i style="width:${Math.max(4, (done / plan.length) * 100)}%"></i></span>${icon('down', 'chev')}`;
     box.querySelector('.plan-items').innerHTML = plan.map((p) => `<div class="plan-item ${esc(p.status)}">`
       + `${p.status === 'completed' ? icon('check') : p.status === 'in_progress' ? '<span class="spin"></span>' : icon('dot')}<span>${esc(p.subject)}</span></div>`).join('');
@@ -2586,32 +2647,32 @@
     const bar = $('#goal-bar');
     if (meta.planning && !(g && (g.status === 'active' || g.status === 'waiting'))) {
       bar.className = 'goal-bar';
-      bar.innerHTML = `${icon('layout')}<b>方案模式</b><span class="goal-text">Agent 只读文件、不做任何修改；方案写好后会请你批准</span>`
-        + '<button class="btn small" data-a="exit">退出方案模式</button>';
-      $('[data-a=exit]', bar).onclick = () => { if (!send({ type: 'plan_exit' })) return; toast('已退出方案模式', 'ok'); };
+      bar.innerHTML = L`${icon('layout')}<b>方案模式</b><span class="goal-text">Agent 只读文件、不做任何修改；方案写好后会请你批准</span>`
+        + T('<button class="btn small" data-a="exit">退出方案模式</button>');
+      $('[data-a=exit]', bar).onclick = () => { if (!send({ type: 'plan_exit' })) return; toast(T('已退出方案模式'), 'ok'); };
       bar.hidden = false;
       return;
     }
     const key = g ? g.text + '|' + g.status + '|' + (g.verify || '') : '';
     if (!g || goalHiddenKey === key) { bar.hidden = true; return; }
-    const VERIFY = { done: '已核对', skipped: '不需要核对', unfinished: '核对没做完', no_money: '钱不够没核对' };
+    const VERIFY = { done: T('已核对'), skipped: T('不需要核对'), unfinished: T('核对没做完'), no_money: T('钱不够没核对') };
     const verifying = g.status === 'done' && g.verify === 'running' && meta.busy;
-    const st = verifying ? ['<span class="spin"></span>', '已达成，正在核对']
-      : { active: ['<span class="spin"></span>', '进行中'], waiting: [icon('help'), '等你回答'], done: [icon('check', 'ok'), '已达成' + (VERIFY[g.verify] ? '，' + VERIFY[g.verify] : '')], stopped: [icon('alert'), '已停止'], budget: [icon('alert'), '花到上限了'], stalled: [icon('alert'), '卡住了'] }[g.status] || ['', g.status];
+    const st = verifying ? ['<span class="spin"></span>', T('已达成，正在核对')]
+      : { active: ['<span class="spin"></span>', T('进行中')], waiting: [icon('help'), T('等你回答')], done: [icon('check', 'ok'), T('已达成') + (VERIFY[g.verify] ? PUNCT.comma + VERIFY[g.verify] : '')], stopped: [icon('alert'), T('已停止')], budget: [icon('alert'), T('花到上限了')], stalled: [icon('alert'), T('卡住了')] }[g.status] || ['', g.status];
     const live = g.status === 'active' || g.status === 'waiting';
     bar.className = 'goal-bar ' + g.status;
     const shown = g.shown || g.text;     // /audit 的目标原文开头有内部用的“分头审代码：”，显示你打的那句
-    bar.innerHTML = `${st[0]}<b>目标</b><span class="goal-text" title="${esc(shown)}">${esc(shown)}</span>
-      <span class="goal-meta">${st[1]}${live ? ` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + ((live || verifying) && meta.busy ? meta.live_cost || 0 : 0))} / ${fmtMoney(g.budget)}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
-      ${live ? '<button class="btn small" data-a="stop">停止目标</button>'
-        : verifying ? '<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>'
-        : g.status === 'done' ? `<button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`
-        : `<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`}`;
+    bar.innerHTML = L`${st[0]}<b>目标</b><span class="goal-text" title="${esc(shown)}">${esc(shown)}</span>
+      <span class="goal-meta">${st[1]}${live ? L` · 已继续 ${g.rounds}/${g.max} 次` : ''} · 已花 ${fmtMoney((g.spent || 0) + ((live || verifying) && meta.busy ? meta.live_cost || 0 : 0))} / ${fmtMoney(g.budget)}${g.reason && !live ? ' · ' + esc(short(g.reason, 50)) : ''}</span>
+      ${live ? T('<button class="btn small" data-a="stop">停止目标</button>')
+        : verifying ? T('<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>')
+        : g.status === 'done' ? L`<button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`
+        : L`<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`}`;
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
       const a = b.dataset.a;
       // 没连上时 send() 已经提示“还没连上后台”：别再弹“已停止”，后台其实还在跑、还在花钱
-      if (a === 'stop') { if (send({ type: 'goal_stop' })) toast(verifying ? '正在停止核对' : '已停止目标，正在中断这一步（文件可能改到一半，留意一下）', 'ok'); }
-      else if (a === 'resume') { if (meta.busy) return toast('等它做完再继续目标', 'error'); send({ type: 'goal_resume' }); }
+      if (a === 'stop') { if (send({ type: 'goal_stop' })) toast(verifying ? T('正在停止核对') : T('已停止目标，正在中断这一步（文件可能改到一半，留意一下）'), 'ok'); }
+      else if (a === 'resume') { if (meta.busy) return toast(T('等它做完再继续目标'), 'error'); send({ type: 'goal_resume' }); }
       else { goalHiddenKey = key; bar.hidden = true; }
     });
     bar.hidden = false;
@@ -2635,22 +2696,22 @@
 
   async function openShortcutEditor() {
     const list = (await loadShortcuts()).map((s) => ({ ...s }));
-    const m = modal(`<div class="modal-head"><h2>快捷指令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
+    const m = modal(L`<div class="modal-head"><h2>快捷指令</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
       <div class="modal-body"><p class="u-sub">在输入框里打 <b>/</b> 就能选。左边是名字，右边是会填进输入框的内容，填进去之后还可以接着写。</p><div id="sc-list"></div>
       <div class="row" style="margin-top:10px"><button id="sc-add" class="btn small">${icon('plus')}添加一条</button></div></div>
       <div class="modal-foot"><button class="btn" data-close>取消</button><button id="sc-save" class="btn primary">保存</button></div>`, 'wide');
     const box = $('#sc-list', m);
     const draw = () => {
-      box.innerHTML = list.map((s, i) => `<div class="sc-row"><input class="input" data-k="name" data-i="${i}" maxlength="20" value="${esc(s.name)}" placeholder="名字">
+      box.innerHTML = list.map((s, i) => L`<div class="sc-row"><input class="input" data-k="name" data-i="${i}" maxlength="20" value="${esc(s.name)}" placeholder="名字">
         <textarea class="input" data-k="text" data-i="${i}" placeholder="内容">${esc(s.text)}</textarea>
-        <button class="icon-btn" data-del="${i}" data-tip="删除这条" aria-label="删除这条">${icon('trash')}</button></div>`).join('') || '<div class="u-empty">还没有快捷指令</div>';
+        <button class="icon-btn" data-del="${i}" data-tip="删除这条" aria-label="删除这条">${icon('trash')}</button></div>`).join('') || T('<div class="u-empty">还没有快捷指令</div>');
       box.querySelectorAll('[data-k]').forEach((el) => el.oninput = () => { list[el.dataset.i][el.dataset.k] = el.value; });
       box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { list.splice(Number(b.dataset.del), 1); draw(); });
     };
     draw();
     $('#sc-add', m).onclick = () => { list.push({ name: '', text: '' }); draw(); box.querySelector('.sc-row:last-child input').focus(); };
     $('#sc-save', m).onclick = async () => {
-      try { shortcuts = (await post('/api/shortcuts', { items: list })).items; m.close(); toast('快捷指令已保存', 'ok'); }
+      try { shortcuts = (await post('/api/shortcuts', { items: list })).items; m.close(); toast(T('快捷指令已保存'), 'ok'); }
       catch (e) { toast(e.message, 'error'); }
     };
   }
@@ -2658,18 +2719,18 @@
   // ✨ 优化提示词：用最便宜的 Haiku 改写得更清楚，放回输入框给你确认，不会自动发送
   let beforeOptimize = null;
   let restoreTimer = null;
-  $('#optimize-btn').innerHTML = `${icon('spark')}<span class="label">优化</span>`;
+  $('#optimize-btn').innerHTML = L`${icon('spark')}<span class="label">优化</span>`;
   $('#optimize-btn').onclick = async () => {
     const text = input.value.trim();
-    if (!text) return toast('先在输入框里写点什么，再点优化', 'error');
+    if (!text) return toast(T('先在输入框里写点什么，再点优化'), 'error');
     const b = $('#optimize-btn');
     b.disabled = true;
-    b.innerHTML = '<span class="spin"></span>优化中';
+    b.innerHTML = T('<span class="spin"></span>优化中');
     try {
       const r = await post('/api/rewrite', { text });
       if (input.value.trim() !== text) {
         // 等结果的时候你又改了文字、或者已经发出去了：不拿旧文字的改写结果去盖（以前会盖掉新打的字、或冒回空输入框）
-        toast('等优化结果时输入框里的文字变了，这次的优化结果没有放进去', 'info', 5000);
+        toast(T('等优化结果时输入框里的文字变了，这次的优化结果没有放进去'), 'info', 5000);
         return;
       }
       beforeOptimize = input.value;
@@ -2677,15 +2738,15 @@
       autosize();
       input.focus();
       const rb = $('#restore-btn');
-      rb.innerHTML = `${icon('undo')}还原`;
-      rb.dataset.tip = '换回优化之前你写的原文';
+      rb.innerHTML = L`${icon('undo')}还原`;
+      rb.dataset.tip = T('换回优化之前你写的原文');
       rb.hidden = false;
       clearTimeout(restoreTimer);
       restoreTimer = setTimeout(() => { rb.hidden = true; }, 60000);
-      toast(`已优化（花费 ${fmtMoney(r.cost)}）。看看对不对，可以再改，确认后按 Enter 发送`, 'ok', 5000);
+      toast(L`已优化（花费 ${fmtMoney(r.cost)}）。看看对不对，可以再改，确认后按 Enter 发送`, 'ok', 5000);
     } catch (e) { toast(e.message, 'error', 5000); } finally {
       b.disabled = false;
-      b.innerHTML = `${icon('spark')}<span class="label">优化</span>`;
+      b.innerHTML = L`${icon('spark')}<span class="label">优化</span>`;
     }
   };
   $('#restore-btn').onclick = () => {
@@ -2698,21 +2759,21 @@
     e.stopPropagation();
     const cur = activeSessions.find((s) => s.id === meta.session_id) || sessions.find((s) => s.id === meta.session_id);
     popMenu(e.currentTarget, [
-      { label: '导出为 Markdown', note: '存到 output 文件夹，可以用记事本或 Word 打开', run: exportChat },
-      { label: '重命名', note: '', run: () => cur ? renameSession(cur) : toast('先聊一句，对话才会被保存', 'error') },
-      { label: cur && cur.pinned ? '取消置顶' : '置顶', note: '常用的对话放在列表最上面', run: () => cur ? pinSession(cur) : toast('先聊一句，对话才会被保存', 'error') },
-      { label: '删除这个对话', note: '聊天记录永久删除，做出来的文件不受影响', run: () => cur ? deleteSession(cur) : toast('这个对话还没保存', 'error') },
+      { label: T('导出为 Markdown'), note: T('存到 output 文件夹，可以用记事本或 Word 打开'), run: exportChat },
+      { label: T('重命名'), note: '', run: () => cur ? renameSession(cur) : toast(T('先聊一句，对话才会被保存'), 'error') },
+      { label: cur && cur.pinned ? T('取消置顶') : T('置顶'), note: T('常用的对话放在列表最上面'), run: () => cur ? pinSession(cur) : toast(T('先聊一句，对话才会被保存'), 'error') },
+      { label: T('删除这个对话'), note: T('聊天记录永久删除，做出来的文件不受影响'), run: () => cur ? deleteSession(cur) : toast(T('这个对话还没保存'), 'error') },
     ]);
   };
   async function exportChat() {
     try {
       const r = await post('/api/export');
-      toast(`已导出：${r.path}`, 'ok', 4000);
+      toast(L`已导出：${r.path}`, 'ok', 4000);
       openPath(r.path);
     } catch (e) { toast(e.message, 'error'); }
   }
   async function pinSession(s) {
-    try { await post(`/api/sessions/${s.id}/pin`, { pinned: !s.pinned }); loadSessions(); toast(s.pinned ? '已取消置顶' : '已置顶', 'ok'); }
+    try { await post(`/api/sessions/${s.id}/pin`, { pinned: !s.pinned }); loadSessions(); toast(s.pinned ? T('已取消置顶') : T('已置顶'), 'ok'); }
     catch (e) { toast(e.message, 'error'); loadSessions(); }
   }
 
@@ -2721,13 +2782,13 @@
     const b = $('#shot-btn');
     if (b.classList.contains('waiting')) { post('/api/screenshot/cancel').catch(() => {}); return; }
     b.classList.add('waiting');
-    b.dataset.tip = '正在等你截图……再点一次取消';
-    toast('拖动鼠标框选要截的地方。不想截了就再点一次相机', 'info', 3500);
+    b.dataset.tip = T('正在等你截图……再点一次取消');
+    toast(T('拖动鼠标框选要截的地方。不想截了就再点一次相机'), 'info', 3500);
     try {
       const r = await post('/api/screenshot', { launch: true });
       attachments.push({ name: r.name, path: r.path });
       renderAttachments();
-      toast('截图已加到消息里，写上你的问题再发送', 'ok');
+      toast(T('截图已加到消息里，写上你的问题再发送'), 'ok');
       window.focus();
       input.focus();
     } catch (e) { toast(e.message, e.message.includes('取消') ? 'info' : 'error', 4000); }
@@ -2780,7 +2841,7 @@
       else if (!$('#usage-view').hidden || !$('#activity-view').hidden) { showView(null); input.focus(); }   // 用量页按 Esc 是“返回”，不是停止
       else if (tidy) { tidy = null; renderSessions(); }      // 正在“整理”对话：Esc 是退出整理，不是停掉 Agent
       // 没连上时 send() 已经提示过了：别再弹“已停止”
-      else if (meta.busy && (target === input || target === document.body)) { if (send({ type: 'stop' })) toast('已停止（Esc）', 'ok'); }
+      else if (meta.busy && (target === input || target === document.body)) { if (send({ type: 'stop' })) toast(T('已停止（Esc）'), 'ok'); }
     }
   });
 

@@ -261,7 +261,9 @@ class Page(unittest.TestCase):
         js = (ROOT / "app" / "gui" / "app.js").read_text(encoding="utf-8")
         start = js.index("let num = v.replace")
         code = js[start:js.index("try {", start)]
-        probe = ("const toast = () => {}; function check(v) { " + code.replace("return;", "return null;")
+        # 页面文字现在走 T() / L``（英文界面），这里给个原样返回的替身
+        probe = ("const toast = () => {}; const T = (s) => s; const L = (s, ...v) => String.raw({ raw: s }, ...v);\n"
+                 "function check(v) { " + code.replace("return;", "return null;")
                  + " return Number(num); }\n"
                  "console.log(JSON.stringify(['$', '1,79', '0x10', '$1,234.5', '12.5', ' 7 '].map(check)));")
         try:

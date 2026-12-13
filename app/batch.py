@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from i18n_lite import _t  # 只用自带库：依赖包没装好时也要能提示
 
 try:
     import ledger  # noqa: E402
@@ -33,7 +34,7 @@ except ModuleNotFoundError as _e:
     # 2026-12-02 审查发现：依赖包没装全（setup.bat 装到一半断网）时，以前这里直接甩出一大段英文报错
     if __name__ != "__main__":
         raise
-    print(f"[缺少依赖包 {_e.name}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。")
+    print(_t('[缺少依赖包 {0}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。', _e.name))
     sys.exit(1)
 
 BATCH_DIR = ROOT / "batch"
@@ -73,10 +74,7 @@ def load_state() -> dict | None:
             return state
     except (OSError, UnicodeDecodeError, ValueError):
         pass
-    print(f"{STATE_FILE} 坏了，读不出进行中的批次。\n"
-          "  如果确实有一批还没取回：批次号在 logs/usage.csv 里 tool 是 batch 那一行的 session_id 一列，"
-          "可以在 https://platform.claude.com 的 Batches 页面下载结果。\n"
-          "  把这个 state.json 删掉，再双击 batch.bat 就能交新的一批。")
+    print(_t('{0} 坏了，读不出进行中的批次。\n  如果确实有一批还没取回：批次号在 logs/usage.csv 里 tool 是 batch 那一行的 session_id 一列，可以在 https://platform.claude.com 的 Batches 页面下载结果。\n  把这个 state.json 删掉，再双击 batch.bat 就能交新的一批。', STATE_FILE))
     return None
 
 
@@ -137,15 +135,14 @@ def cap_message(kind: str, s: dict, est: float) -> str:
     把这一批的估价也算成已经花的；这一批本身就比上限多时还让人“明天再提交”，哪天交都一样被拦下"""
     month = kind == "month"
     cap = s["monthly_cap"] if month else s["daily_cap"]
-    which, when = ("每月", "这个月") if month else ("每日", "今天")
+    which, when = (_t("每月"), _t("这个月")) if month else (_t("每日"), _t("今天"))
     if est >= cap:
-        return (f"这一批估计要 ${est:.2f}，比{which}上限 ${cap:g} 还多，{'等到下个月' if month else '明天'}交也一样会被拦下，没有提交。"
-                f"可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高{which}上限。")
+        return (_t('这一批估计要 ${0:.2f}，比{1}上限 ${2:g} 还多，{3}交也一样会被拦下，没有提交。可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高{4}上限。', est, which, cap, _t('等到下个月') if month else _t('明天'), which))
     spent = ledger.spent_this_cycle() if month else ledger.spent_today()
-    head = (f"{when}已经花了约 ${spent:.2f}，到了{which}上限 ${cap:g}" if spent >= cap else
-            f"{when}已经花了约 ${spent:.2f}，再加上这一批估计的 ${est:.2f} 会超过{which}上限 ${cap:g}")
-    return head + "，没有提交。" + ("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。" if month
-                                  else "明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。")
+    head = (_t('{0}已经花了约 ${1:.2f}，到了{2}上限 ${3:g}', when, spent, which, cap) if spent >= cap else
+            _t('{0}已经花了约 ${1:.2f}，再加上这一批估计的 ${2:.2f} 会超过{3}上限 ${4:g}', when, spent, est, which, cap))
+    return head + _t("，没有提交。") + (_t("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。") if month
+                                  else _t("明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。"))
 
 
 def result_problem(res) -> str:
@@ -153,13 +150,13 @@ def result_problem(res) -> str:
     if res.type == "errored":
         err = getattr(getattr(res, "error", None), "error", None)
         msg = (getattr(err, "message", "") or "").strip()
-        why = ("这个文件本身的问题（比如太大、格式不对），改好再单独交" if getattr(err, "type", "") == "invalid_request_error"
-               else "可能是服务器那边临时出错，可以把这个文件再交一次")
-        return f"出错了，{why}" + (f"。服务器的原话：{msg}" if msg else "")
+        why = (_t("这个文件本身的问题（比如太大、格式不对），改好再单独交") if getattr(err, "type", "") == "invalid_request_error"
+               else _t("可能是服务器那边临时出错，可以把这个文件再交一次"))
+        return _t('出错了，{0}', why) + (_t('。服务器的原话：{0}', msg) if msg else "")
     if res.type == "expired":
-        return "过期了：24 小时内没处理完，可以把这个文件再交一次"
+        return _t("过期了：24 小时内没处理完，可以把这个文件再交一次")
     if res.type == "canceled":
-        return "被取消了"
+        return _t("被取消了")
     return res.type
 
 
@@ -168,25 +165,25 @@ def result_problem(res) -> str:
 def submit(client: anthropic.Anthropic, s: dict) -> bool:
     instructions = PROMPT_FILE.read_text(encoding="utf-8").strip() if PROMPT_FILE.exists() else ""
     if not instructions:
-        print("batch/prompt.txt 是空的。请先写上要对每个文件做什么，例如：\n  把这份文件总结成 5 条要点")
+        print(_t("batch/prompt.txt 是空的。请先写上要对每个文件做什么，例如：\n  把这份文件总结成 5 条要点"))
         return False
 
     files = sorted(p for p in INPUT.iterdir() if p.is_file() and not p.name.startswith("."))
     jobs, skipped = [], []
     for p in files:
         if p.stat().st_size > MAX_FILE_MB * 1024 * 1024:
-            skipped.append(f"{p.name}（超过 {MAX_FILE_MB}MB）")
+            skipped.append(_t('{0}（超过 {1}MB）', p.name, MAX_FILE_MB))
             continue
         content = build_content(p)
         if content is None:
-            skipped.append(f"{p.name}（不支持的格式，Word/Excel 可以在 chat 里让 agent 处理）")
+            skipped.append(_t('{0}（不支持的格式，Word/Excel 可以在 chat 里让 agent 处理）', p.name))
             continue
         jobs.append((p, content))
 
     if skipped:
-        print("跳过：\n  " + "\n  ".join(skipped))
+        print(_t("跳过：\n  ") + "\n  ".join(skipped))
     if not jobs:
-        print("batch/input/ 里没有可处理的文件。把文件放进去再运行。")
+        print(_t("batch/input/ 里没有可处理的文件。把文件放进去再运行。"))
         return False
 
     model, effort = s["batch_model"], s["batch_effort"]
@@ -194,15 +191,14 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
     # 整批太大服务器直接拒收，以前打出一句英文“API 报错”（2026-12-02 审查发现）。按要发出去的内容估一下大小
     total_mb = sum(len(json.dumps([system, c], ensure_ascii=False).encode("utf-8")) for _, c in jobs) / 1024 / 1024
     if total_mb > MAX_BATCH_MB:
-        print(f"这一批约 {total_mb:.0f}MB，超过了批量处理一批最多约 {MAX_BATCH_MB}MB 的限制，没有提交。"
-              "把 batch/input/ 里的文件分成几批，一批一批交。")
+        print(_t('这一批约 {0:.0f}MB，超过了批量处理一批最多约 {1}MB 的限制，没有提交。把 batch/input/ 里的文件分成几批，一批一批交。', total_mb, MAX_BATCH_MB))
         return False
 
     # 估算输入花费（count_tokens 接口免费）
-    print(f"\n准备处理 {len(jobs)} 个文件，模型 {model}（effort {effort}），正在估算……")
+    print(_t('\n准备处理 {0} 个文件，模型 {1}（effort {2}），正在估算……', len(jobs), model, effort))
     samples = [p.name for p, _ in jobs if p.name.startswith("示例-")]
     if samples:     # 程序自带的示例文件：第一次用时容易忘了删，跟着一起处理（2026-12-02 审查发现）
-        print(f"（其中 {'、'.join(samples)} 是自带的示例文件，不想处理它就先删掉，再运行。）")
+        print(_t('（其中 {0} 是自带的示例文件，不想处理它就先删掉，再运行。）', '、'.join(samples)))
     in_tokens = 0
     for p, content in jobs[:50]:
         try:
@@ -214,7 +210,7 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
         in_tokens = in_tokens * len(jobs) // 50
     avg_in = in_tokens // max(1, len(jobs))
     if not model_price(model):
-        print(f"价格表里没有 {model}，花费按最贵的模型估算和记账（实际以 Console 账单为准）。")
+        print(_t('价格表里没有 {0}，花费按最贵的模型估算和记账（实际以 Console 账单为准）。', model))
     price = price_for(model, avg_in)     # 按平均每份的长度取价格档
     est = worst = 0.0
     if price:
@@ -222,21 +218,19 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
         out_tokens = len(jobs) * min(4000, max(1000, avg_in))
         est = (in_tokens * price[0] + out_tokens * price[1]) / 1e6 * 0.5
         worst = (in_tokens * price[0] + len(jobs) * 16000 * price[1]) / 1e6 * 0.5
-        print(f"输入约 {in_tokens:,} token，输出估约 {out_tokens:,} token，合计约 ${est:.3f}（已按五折算）；"
-              f"每份都写到最长时最多约 ${worst:.2f}")
-    print(f"要求：{instructions[:120]}{'…' if len(instructions) > 120 else ''}")
+        print(_t('输入约 {0:,} token，输出估约 {1:,} token，合计约 ${2:.3f}（已按五折算）；每份都写到最长时最多约 ${3:.2f}', in_tokens, out_tokens, est, worst))
+    print(_t('要求：{0}{1}', instructions[:120], '…' if len(instructions) > 120 else ''))
     # 每月、每日花费上限（和图形界面同一套设置）：这一批的估价也算进去（以前只看已经花的，剩 $1 也能交一批 $50 的）
     caps = load_settings()
     hit = ledger.spend_cap_hit(caps, extra=est)
     if hit:
-        print(f"{hit[1]}，没有提交。{hit[3]}" if hit[0] == "ledger" else cap_message(hit[0], caps, est))
+        print(_t('{0}，没有提交。{1}', hit[1], hit[3]) if hit[0] == "ledger" else cap_message(hit[0], caps, est))
         return False
     if worst > est and ledger.spend_cap_hit(caps, extra=worst):
         # 2026-12-03 /audit 审旧版时提出：估价按输出跟输入一样长算，输出写得更长时，交上去的这一批取回后可能冲过上限
-        print(f"注意：按估价不会超过花费上限，但每份都写到最长（最多约 ${worst:.2f}）时会超过。"
-              "要稳妥的话少放几份，或者在图形界面的 设置 → 花费上限 里调高上限。")
-    if input("确认提交吗？[y/N] ").strip().lower() not in ("y", "yes", "是"):
-        print("已取消。")
+        print(_t('注意：按估价不会超过花费上限，但每份都写到最长（最多约 ${0:.2f}）时会超过。要稳妥的话少放几份，或者在图形界面的 设置 → 花费上限 里调高上限。', worst))
+    if input(_t("确认提交吗？[y/N] ")).strip().lower() not in ("y", "yes", "是"):
+        print(_t("已取消。"))
         return False
 
     mapping, requests = {}, []
@@ -255,7 +249,7 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
         ))
 
     batch = client.messages.batches.create(requests=requests)
-    print(f"\n已提交（批次 {batch.id}）。")
+    print(_t('\n已提交（批次 {0}）。', batch.id))
     # 先存 state.json、再记账（2026-12-11 定时审查发现）：以前先记账，记账或写文件出错（杀毒软件锁着、磁盘满、
     # 正好按了 Ctrl+C）时 state.json 没写上，下次双击当成没有进行中的批次，重新交一遍、钱花两遍
     state = {
@@ -268,13 +262,13 @@ def submit(client: anthropic.Anthropic, s: dict) -> bool:
     try:
         ledger.record("batch", batch.id, est, {}, model)
     except Exception as e:  # noqa: BLE001   记不上也不能让批次丢了：估价当 0，取回时按实际花费整笔记
-        print(f"（这笔估价没记进账本：{e}。取回结果时会按实际花费记上。）")
+        print(_t('（这笔估价没记进账本：{0}。取回结果时会按实际花费记上。）', e))
         state["est"] = 0.0
         try:
             save_state(state)
         except OSError:
             pass
-    print("可以关掉窗口，下次双击 batch.bat 会接着等结果。")
+    print(_t("可以关掉窗口，下次双击 batch.bat 会接着等结果。"))
     return True
 
 
@@ -283,21 +277,20 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
     if state is None:
         return
     batch_id, model, mapping = state["batch_id"], state["model"], state["files"]
-    print(f"等待批次 {batch_id}（{state['created']} 提交，{len(mapping)} 个文件）。Ctrl+C 可以先退出，结果不会丢。")
+    print(_t('等待批次 {0}（{1} 提交，{2} 个文件）。Ctrl+C 可以先退出，结果不会丢。', batch_id, state['created'], len(mapping)))
 
     while True:
         try:
             b = client.messages.batches.retrieve(batch_id)
         except anthropic.NotFoundError:
             # 换了 key / 工作区、或者超过 29 天：服务器上找不到了。以前每次打开都报同样的错，新的批次也交不了
-            print("服务器上找不到这个批次了（可能换了 API key、或者提交超过 29 天）。")
-            if input("放弃这个批次、清掉记录吗？[y/N] ").strip().lower() in ("y", "yes", "是"):
+            print(_t("服务器上找不到这个批次了（可能换了 API key、或者提交超过 29 天）。"))
+            if input(_t("放弃这个批次、清掉记录吗？[y/N] ")).strip().lower() in ("y", "yes", "是"):
                 STATE_FILE.unlink(missing_ok=True)
-                print("已清掉，可以交新的一批了（提交时按估价记的那笔花费保留着，实际扣没扣以网页上的账单为准）。")
+                print(_t("已清掉，可以交新的一批了（提交时按估价记的那笔花费保留着，实际扣没扣以网页上的账单为准）。"))
             return
         c = b.request_counts
-        print(f"  {dt.datetime.now():%H:%M:%S} 状态 {b.processing_status}："
-              f"处理中 {c.processing}，成功 {c.succeeded}，失败 {c.errored}")
+        print(_t('  {0:%H:%M:%S} 状态 {1}：处理中 {2}，成功 {3}，失败 {4}', dt.datetime.now(), b.processing_status, c.processing, c.succeeded, c.errored))
         if b.processing_status == "ended":
             break
         time.sleep(30)
@@ -310,7 +303,7 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         if r.result.type == "succeeded":
             msg = r.result.message
             text = "\n".join(b.text for b in msg.content if b.type == "text").strip()
-            reason = {"refusal": "模型拒绝处理这个文件", "max_tokens": "输出太长被截断"}.get(msg.stop_reason, "")
+            reason = {"refusal": _t("模型拒绝处理这个文件"), "max_tokens": _t("输出太长被截断")}.get(msg.stop_reason, "")
             note = f"\n\n> [{reason}]" if reason else ""
             # 结果文件名保留原扩展名（a.pdf.md、a.txt.md），同名不同类型的文件不会互相覆盖
             (OUTPUT / f"{Path(name).name}.md").write_text(text + note, encoding="utf-8")
@@ -334,7 +327,7 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         STATE_FILE.replace(claimed)
     except FileNotFoundError:
         print()
-        print(f"结果在 {OUTPUT}。这一批已经由另一个 batch.bat 窗口取回并记过账了。")
+        print(_t('结果在 {0}。这一批已经由另一个 batch.bat 窗口取回并记过账了。', OUTPUT))
         return
     # 提交时已经按估价记过一笔：这里补上差额（实际比估价少就记负数），合起来就是实际花费
     diff = total_cost - float(state.get("est") or 0)
@@ -350,10 +343,10 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
             when = None
         ledger.record("adjust", batch_id, diff, {}, "批量处理估价多记", when=when)
     claimed.unlink(missing_ok=True)
-    print(f"\n完成：成功 {ok} 个，结果在 {OUTPUT}")
-    print(f"本批花费约 ${total_cost:.4f}（五折后）。{ledger.cycle_summary()}")
+    print(_t('\n完成：成功 {0} 个，结果在 {1}', ok, OUTPUT))
+    print(_t('本批花费约 ${0:.4f}（五折后）。{1}', total_cost, ledger.cycle_summary()))
     if problems:
-        print("需要留意：\n  " + "\n  ".join(problems))
+        print(_t("需要留意：\n  ") + "\n  ".join(problems))
 
 
 def main() -> None:
@@ -364,29 +357,28 @@ def main() -> None:
     client = api_client(s)
     if collecting_file().exists() and not STATE_FILE.exists():
         # 上次取回结果时中途断了（结果文件可能写好了，差额没记）。以前这个文件没人读，悄悄留着（2026-12-11 定时审查发现）
-        print(f"注意：上次取回结果时中途中断了，{collecting_file().name} 还留着。结果在 {OUTPUT}；"
-              "这一批的实际花费可能没补记，以网页上的账单为准。看完可以把这个文件删掉。\n")
+        print(_t('注意：上次取回结果时中途中断了，{0} 还留着。结果在 {1}；这一批的实际花费可能没补记，以网页上的账单为准。看完可以把这个文件删掉。\n', collecting_file().name, OUTPUT))
     try:
         if STATE_FILE.exists() or submit(client, s):
             wait_and_collect(client)
     except KeyboardInterrupt:
         # 还没交上去时按 Ctrl+C 以前也说“批次还在服务器上处理”（2026-12-11 定时审查发现）
-        print("\n先退出了。" + ("批次还在服务器上处理，下次双击 batch.bat 接着取结果。" if STATE_FILE.exists()
-                             else "还没有提交，没有花钱。"))
+        print(_t("\n先退出了。") + (_t("批次还在服务器上处理，下次双击 batch.bat 接着取结果。") if STATE_FILE.exists()
+                             else _t("还没有提交，没有花钱。")))
     except anthropic.AuthenticationError:
-        print("API key 无效：在图形界面的 设置 里重新粘贴一下 key。")
+        print(_t("API key 无效：在图形界面的 设置 里重新粘贴一下 key。"))
     except anthropic.APIConnectionError:
-        print("\n网络断了。" + ("批次还在服务器上处理，网络好了再双击 batch.bat 接着取结果。" if STATE_FILE.exists()
-                             else "这一批还没有交上去，网络好了再双击 batch.bat。"))
+        print(_t("\n网络断了。") + (_t("批次还在服务器上处理，网络好了再双击 batch.bat 接着取结果。") if STATE_FILE.exists()
+                             else _t("这一批还没有交上去，网络好了再双击 batch.bat。")))
     except anthropic.APIStatusError as e:
         if "credit balance" in str(e).lower():
-            print("API 额度不足：去 https://platform.claude.com/settings/billing 查看。")
+            print(_t("API 额度不足：去 https://platform.claude.com/settings/billing 查看。"))
         elif is_workspace_error(str(e)):
             print(WORKSPACE_HELP)
         else:
             # 用和图形界面同一套中文说明（429 太忙、529 过载、模型名写错……），认不出的才显示原文（2026-12-11 定时审查发现）
             helped = api_error_help(str(e), getattr(e, "status_code", None))
-            print(f"API 报错：{helped[0] if helped else e}")
+            print(_t('API 报错：{0}', helped[0] if helped else e))
 
 
 if __name__ == "__main__":

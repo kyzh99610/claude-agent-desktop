@@ -14,6 +14,7 @@ import socket
 from ctypes import wintypes
 
 from aiohttp import ClientSession, ClientTimeout, web
+from common import _t
 
 UPSTREAM = "https://api.anthropic.com"
 # Claude 程序要用到的只有这几种；别的（文件、批量、管理接口……）一律不转
@@ -99,22 +100,22 @@ class KeyProxy:
     def refuse(self, why: str, status: int = 403) -> web.Response:
         self.refused += 1
         self.log(f"keyproxy refused: {why}")
-        return _error(status, f"本机转发拒绝了这个请求（{why}）")
+        return _error(status, _t('本机转发拒绝了这个请求（{0}）', why))
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         if not secrets.compare_digest(request.headers.get("x-api-key", ""), self.token):
-            return self.refuse("口令不对", 401)
+            return self.refuse(_t("口令不对"), 401)
         if (request.method, request.path) not in ALLOWED and not any(
                 request.method == m and request.path.startswith(p) for m, p in ALLOWED_PREFIX):
-            return self.refuse(f"不转发 {request.method} {request.path}")
+            return self.refuse(_t('不转发 {0} {1}', request.method, request.path))
         if self.check_pid:
             peer = request.transport.get_extra_info("peername") if request.transport else None
             pid = owner_pid(peer[1], self.port) if peer else None
             if pid is None or pid not in self.pids:
-                return self.refuse(f"连接来自进程 {pid}，不是助手启动的 Claude 程序")
+                return self.refuse(_t('连接来自进程 {0}，不是助手启动的 Claude 程序', pid))
         key = self.get_key() or ""
         if not key:
-            return self.refuse("还没填 API key", 401)
+            return self.refuse(_t("还没填 API key"), 401)
         headers = {k: v for k, v in request.headers.items() if k.lower() not in DROP_REQ}
         headers["x-api-key"] = key
         body = await request.read()

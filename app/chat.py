@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from i18n_lite import _t  # 只用自带库：依赖包没装好时也要能提示
 
 try:
     import keyproxy  # noqa: E402
@@ -40,7 +41,7 @@ except ModuleNotFoundError as _e:
     # 2026-12-02 审查发现：setup.bat 装依赖包时断网、被杀毒软件拦了，包没装全，以前这里直接甩出一大段英文报错
     if __name__ != "__main__":
         raise
-    print(f"[缺少依赖包 {_e.name}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。")
+    print(_t('[缺少依赖包 {0}] 上次安装没有完成。请双击 setup.bat 重新安装（要联网），装好后再运行。', _e.name))
     sys.exit(1)
 
 LAST_SESSION = CLAUDE_HOME / "last_session.txt"
@@ -53,22 +54,7 @@ NO_COLOR = bool(os.environ.get("NO_COLOR"))
 GRAY, CYAN, YELLOW, RED, RESET = ("", "", "", "", "") if NO_COLOR else (
     "\033[90m", "\033[96m", "\033[93m", "\033[91m", "\033[0m")
 
-HELP = f"""
-命令（在“你>”后面输入）：
-  /help          显示这份说明
-  /new           开始新对话（清空记忆。最省钱的习惯：一件事一个对话）
-  /handoff       让 agent 把进度写进 {HANDOFF_FILE}，再开新对话接着干（长任务省钱）
-  /resume        接着上一次关掉的对话继续
-  /model 名字    换主模型：opus / sonnet / haiku（只影响当前对话）
-  /cost          查看花费
-  /context       查看当前对话占用了多少上下文
-  /undo          撤销 agent 最近一轮对文件的改动
-  /history       查看自动存档记录
-  /paste         粘贴多行文字（粘完后单独一行输入 /end）
-  /exit          退出
-  Ctrl+C         马上停下，但会退出整个程序（命令行版没法只停这一轮）；下次双击 resume.bat 接着这个对话
-小技巧：把文件放进 workspace 文件夹，然后直接说“帮我看看 xxx.xlsx”。
-""".rstrip()
+HELP = _t('\n命令（在“你>”后面输入）：\n  /help          显示这份说明\n  /new           开始新对话（清空记忆。最省钱的习惯：一件事一个对话）\n  /handoff       让 agent 把进度写进 {0}，再开新对话接着干（长任务省钱）\n  /resume        接着上一次关掉的对话继续\n  /model 名字    换主模型：opus / sonnet / haiku（只影响当前对话）\n  /cost          查看花费\n  /context       查看当前对话占用了多少上下文\n  /undo          撤销 agent 最近一轮对文件的改动\n  /history       查看自动存档记录\n  /paste         粘贴多行文字（粘完后单独一行输入 /end）\n  /exit          退出\n  Ctrl+C         马上停下，但会退出整个程序（命令行版没法只停这一轮）；下次双击 resume.bat 接着这个对话\n小技巧：把文件放进 workspace 文件夹，然后直接说“帮我看看 xxx.xlsx”。\n', HANDOFF_FILE).rstrip()
 
 HANDOFF_PROMPT = f"""请把当前任务的进度写进 {HANDOFF_FILE}（覆盖旧内容，60 行以内），用这五个标题：
 ## 目标
@@ -81,11 +67,11 @@ HANDOFF_PROMPT = f"""请把当前任务的进度写进 {HANDOFF_FILE}（覆盖�
 HANDOFF_RESUME = f"接着之前的任务继续。先读 {HANDOFF_FILE}，用三句话总结目前进度和你建议的下一步，等我确认再动手。"
 
 
-USAGE = """用法：
+USAGE = _t("""用法：
   chat.bat                 开始对话（输入 /help 看命令）
   chat.bat 要做的事        做完这一件事就退出
   resume.bat               接着上一次的对话
-  chat.bat --resume 要做的事  在上一次的对话里做完这件事就退出"""
+  chat.bat --resume 要做的事  在上一次的对话里做完这件事就退出""")
 
 
 class SessionState:
@@ -149,7 +135,7 @@ async def answer_questions(input_data: dict) -> PermissionResultAllow:
         options = q.get("options", [])
         for i, opt in enumerate(options, 1):
             print(f"    {i}. {opt.get('label', '')}  {GRAY}{opt.get('description', '')}{RESET}")
-        tip = "输入编号（多选用逗号隔开），或直接打字回答" if q.get("multiSelect") else "输入编号，或直接打字回答"
+        tip = _t("输入编号（多选用逗号隔开），或直接打字回答") if q.get("multiSelect") else _t("输入编号，或直接打字回答")
         reply = await ask(f"    {tip}> ")
         try:
             idx = [int(x.strip()) - 1 for x in reply.replace("，", ",").split(",")]
@@ -170,17 +156,17 @@ async def can_use_tool(tool_name: str, input_data: dict, context):
 
     print()
     if is_cmd:
-        print(f"{YELLOW}  ┌ Agent 想运行一条命令{RESET}")
+        print(_t('{0}  ┌ Agent 想运行一条命令{1}', YELLOW, RESET))
         if input_data.get("description"):
-            print(f"  │ 用途：{input_data['description']}")
-        print(f"  │ 命令：{input_data.get('command', '')}")
-        hint = "y=允许   a=这次对话的命令都允许   n=拒绝（可在 n 后空格写原因）"
+            print(_t('  │ 用途：{0}', input_data['description']))
+        print(_t('  │ 命令：{0}', input_data.get('command', '')))
+        hint = _t("y=允许   a=这次对话的命令都允许   n=拒绝（可在 n 后空格写原因）")
     else:
         target = input_data.get("file_path") or input_data.get("url") or input_data.get("path") or short(input_data, 200)
-        print(f"{YELLOW}  ┌ Agent 想使用 {tool_name}{RESET}")
-        print(f"  │ 对象：{target}")
-        hint = "y=允许   n=拒绝（可在 n 后空格写原因）"
-    ans = await ask(f"  └ {hint}\n    你的选择> ")
+        print(_t('{0}  ┌ Agent 想使用 {1}{2}', YELLOW, tool_name, RESET))
+        print(_t('  │ 对象：{0}', target))
+        hint = _t("y=允许   n=拒绝（可在 n 后空格写原因）")
+    ans = await ask(_t('  └ {0}\n    你的选择> ', hint))
 
     first, _, rest = ans.partition(" ")
     f = first.lower()
@@ -188,7 +174,7 @@ async def can_use_tool(tool_name: str, input_data: dict, context):
         return PermissionResultAllow(updated_input=input_data)
     if f == "a" and is_cmd:
         STATE.allow_all_commands = True
-        print(f"{GRAY}  （这次对话后面的命令不再询问，/new 后恢复询问）{RESET}")
+        print(_t('{0}  （这次对话后面的命令不再询问，/new 后恢复询问）{1}', GRAY, RESET))
         return PermissionResultAllow(updated_input=input_data)
     reason = rest.strip() if f in ("n", "no", "不", "否", "拒绝") else ans
     return PermissionResultDeny(
@@ -204,32 +190,32 @@ def describe_tool(b: ToolUseBlock) -> str | None:
     n, i = b.name, (b.input or {})
     if n == "Agent":
         kind = i.get("subagent_type", "?")
-        who = {"checker": "核对员", "deep_checker": "深度核对员"}.get(kind, f"帮手「{kind}」")
-        return f"交给{who}：{short(i.get('description', ''), 80)}"
+        who = {"checker": _t("核对员"), "deep_checker": _t("深度核对员")}.get(kind, _t('帮手「{0}」', kind))
+        return _t('交给{0}：{1}', who, short(i.get('description', ''), 80))
     if n == "Read":
-        return f"读取 {rel(i.get('file_path'))}"
+        return _t('读取 {0}', rel(i.get('file_path')))
     if n == "Write":
-        return f"写入 {rel(i.get('file_path'))}"
+        return _t('写入 {0}', rel(i.get('file_path')))
     if n == "Edit":
-        return f"修改 {rel(i.get('file_path'))}"
+        return _t('修改 {0}', rel(i.get('file_path')))
     if n == "Glob":
-        return f"找文件 {i.get('pattern', '')}"
+        return _t('找文件 {0}', i.get('pattern', ''))
     if n == "Grep":
-        return f"搜索内容 “{short(i.get('pattern', ''), 60)}”"
+        return _t('搜索内容 “{0}”', short(i.get('pattern', ''), 60))
     if n == "WebSearch":
-        return f"上网搜索：{short(i.get('query', ''), 80)}"
+        return _t('上网搜索：{0}', short(i.get('query', ''), 80))
     if n == "WebFetch":
-        return f"打开网页：{short(i.get('url', ''), 100)}"
+        return _t('打开网页：{0}', short(i.get('url', ''), 100))
     if n in ("Bash", "PowerShell"):
-        return f"运行命令：{short(i.get('command', ''), 120)}"
+        return _t('运行命令：{0}', short(i.get('command', ''), 120))
     if n == "Skill":
-        return f"使用技能：{i.get('skill') or i.get('command') or ''}"
+        return _t('使用技能：{0}', i.get('skill') or i.get('command') or '')
     if n.startswith("mcp__browser__"):
-        return f"浏览器：{n.removeprefix('mcp__browser__')}"
+        return _t('浏览器：{0}', n.removeprefix('mcp__browser__'))
     if n.startswith("mcp__context7__"):
-        return f"查编程文档：{short(i.get('libraryName') or i.get('query') or i.get('libraryId') or '', 60)}"
+        return _t('查编程文档：{0}', short(i.get('libraryName') or i.get('query') or i.get('libraryId') or '', 60))
     if n == "ExitPlanMode":
-        return "提交方案，等你批准"
+        return _t("提交方案，等你批准")
     if n.startswith("Task") or n in ("AskUserQuestion", "ToolSearch"):
         return None
     return n
@@ -268,22 +254,21 @@ def show(msg) -> None:
 def explain_error(msg: ResultMessage) -> None:
     text = " ".join(msg.errors or []) + " " + (msg.result or "")
     if msg.subtype == "error_max_budget_usd" and (hit := ledger.spend_cap_hit(S)):   # 是每月 / 每日上限到了
-        print(f"{RED}[{hit[1]}]{RESET} 自动停下了。" + ledger.cap_tail(
-            hit, "可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。",
-            "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。"))
+        print(_t('{0}[{1}]{2} 自动停下了。', RED, hit[1], RESET) + ledger.cap_tail(
+            hit, _t("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。"),
+            _t("明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。")))
     elif msg.subtype == "error_max_budget_usd":
         # 上限用 :g 显示：界面里能填 $0.5、$2.5 这样的小数，以前 :.0f 显示成 “$0”“$2”（2026-12-02 审查发现）
-        print(f"{RED}[到达单次对话花费上限 ${S['budget']:g}]{RESET} 输入 /new 开新对话，"
-              f"或在图形界面的 设置 → 花费上限 里调高单个对话上限。")
+        print(_t('{0}[到达单次对话花费上限 ${1:g}]{2} 输入 /new 开新对话，或在图形界面的 设置 → 花费上限 里调高单个对话上限。', RED, S['budget'], RESET))
     elif known := api_error_help(text, msg.api_error_status):
         hint, action = known
         if action == "settings":
-            hint += "（在图形界面的“设置”里改，命令行版也会用同样的设置）"
+            hint += _t("（在图形界面的“设置”里改，命令行版也会用同样的设置）")
         elif action == "new":
-            hint += "（命令行版：输入 /new 开新对话）"
-        print(f"{RED}[出错了]{RESET} {hint}")
+            hint += _t("（命令行版：输入 /new 开新对话）")
+        print(_t('{0}[出错了]{1} {2}', RED, RESET, hint))
     else:
-        print(f"{RED}[出错了]{RESET} {short(text, 300) or msg.subtype}\n  详细日志：{STDERR_LOG}")
+        print(_t('{0}[出错了]{1} {2}\n  详细日志：{3}', RED, RESET, short(text, 300) or msg.subtype, STDERR_LOG))
 
 
 def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
@@ -302,13 +287,13 @@ def on_result(msg: ResultMessage, prompt: str, started: float) -> None:
     STATE.turn += 1
     changed = snapshots.snapshot_agent_turn(STATE.turn, prompt)
 
-    parts = [f"本轮 ${delta:.4f}", f"本次对话 ${total:.3f}（上限 ${S['budget']:g}）"]
+    parts = [_t('本轮 ${0:.4f}', delta), _t('本次对话 ${0:.3f}（上限 ${1:g}）', total, S['budget'])]
     hit = ledger.cache_hit_rate(turn_usage)
     if hit is not None:
-        parts.append(f"缓存命中 {hit:.0%}")
-    parts.append(f"{time.time() - started:.0f} 秒")
+        parts.append(_t('缓存命中 {0:.0%}', hit))
+    parts.append(_t('{0:.0f} 秒', time.time() - started))
     if changed:
-        parts.append("文件已存档，可 /undo")
+        parts.append(_t("文件已存档，可 /undo"))
     print(f"{GRAY}  ── {' ｜ '.join(parts)} ──{RESET}")
 
     if msg.is_error or msg.subtype != "success":
@@ -326,9 +311,7 @@ async def maybe_nudge(client: ClaudeSDKClient) -> None:
     tokens = int(cu.get("totalTokens", 0) or 0)
     if tokens > CONTEXT_NUDGE_TOKENS:
         STATE.nudged = True
-        print(f"{YELLOW}  [省钱提示] 这个对话已经占用约 {tokens // 1000}K token 的上下文。每次请求都要重读一遍："
-              f"缓存只是打折（约 5% 价），内容越长折后也越贵。"
-              f"\n  同一件事接着做没关系；换一件事时，输入 /handoff 交接后开新对话，或直接 /new。{RESET}")
+        print(_t('{0}  [省钱提示] 这个对话已经占用约 {1}K token 的上下文。每次请求都要重读一遍：缓存只是打折（约 5% 价），内容越长折后也越贵。\n  同一件事接着做没关系；换一件事时，输入 /handoff 交接后开新对话，或直接 /new。{2}', YELLOW, tokens // 1000, RESET))
 
 
 # ---------------------------------------------------------------------------
@@ -353,14 +336,13 @@ async def run_turn(client: ClaudeSDKClient, text: str) -> bool:
         pass
     hit = ledger.spend_cap_hit(S)      # 每月、每日花费上限（和图形界面同一套设置）
     if hit:
-        print(f"{RED}{hit[1]}，这句话没有发出去。"
-              + ledger.cap_tail(hit, "可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。",
-                                "明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。") + RESET)
+        print(_t('{0}{1}，这句话没有发出去。', RED, hit[1])
+              + ledger.cap_tail(hit, _t("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。"),
+                                _t("明天会自动恢复；着急的话在图形界面的 设置 → 花费上限 里调高每日上限。")) + RESET)
         return False
     if STATE.cost_seen >= S["budget"] - 0.005 and text != HANDOFF_PROMPT:
         # 和图形界面一样：到了这个对话的上限就不发（以前照样发，每句话都要多花一次请求才被挡下）
-        print(f"{RED}这个对话已经花到上限 ${S['budget']:g}，这句话没有发出去。输入 /handoff 交接给新对话接着做，"
-              f"或者 /new 开新对话；也可以在图形界面的 设置 → 花费上限 里调高单个对话上限。{RESET}")
+        print(_t('{0}这个对话已经花到上限 ${1:g}，这句话没有发出去。输入 /handoff 交接给新对话接着做，或者 /new 开新对话；也可以在图形界面的 设置 → 花费上限 里调高单个对话上限。{2}', RED, S['budget'], RESET))
         return False
     # 调高也要重连（2026-12-11 定时审查发现）：以前只在“真剩的比交出去的少”时重连，在图形界面调高或取消上限后，
     # 开着的命令行窗口还按旧额度发，Claude 程序又在旧额度处停下，提示却按新上限说“到了上限”
@@ -387,13 +369,13 @@ async def handoff(client: ClaudeSDKClient) -> tuple[str, str | None] | None:
     PROGRESS.md，读到的可能是以前别的任务留下的旧进度，照着它接错活、白花钱"""
     if await run_turn(client, HANDOFF_PROMPT):
         return ("handoff", None)
-    print(f"{YELLOW}  交接没完成（{HANDOFF_FILE} 可能没写好），还留在原来的对话里。{RESET}")
+    print(_t('{0}  交接没完成（{1} 可能没写好），还留在原来的对话里。{2}', YELLOW, HANDOFF_FILE, RESET))
     return None
 
 
 def report_error(e: Exception) -> None:
     known = api_error_help(str(e))
-    print(f"{RED}[出错了]{RESET} {known[0] if known else short(e, 300)}")
+    print(_t('{0}[出错了]{1} {2}', RED, RESET, known[0] if known else short(e, 300)))
 
 
 async def guarded(coro):
@@ -413,7 +395,7 @@ async def guarded(coro):
 
 
 async def read_paste() -> str:
-    print(f"{GRAY}  粘贴内容，完成后单独一行输入 /end{RESET}")
+    print(_t('{0}  粘贴内容，完成后单独一行输入 /end{1}', GRAY, RESET))
     lines = []
     while True:
         line = await asyncio.to_thread(input)
@@ -438,7 +420,7 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
             ledger.model_deltas(STATE.model_prev, base[1])
             missing = ledger.backfill_missing("chat", resume, base[0], S.get("main_model", ""))
             if missing:      # 上次按 Ctrl+C 停下的那一轮没记上：补上（每月、每日上限才算得准）
-                print(f"{GRAY}  补记了上次中断那一轮没记上的 ${missing:.4f}。{RESET}")
+                print(_t('{0}  补记了上次中断那一轮没记上的 ${1:.4f}。{2}', GRAY, missing, RESET))
         STATE.session_id = resume
     options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
     if model:
@@ -463,7 +445,7 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
             # 本机 key 转发只认这个 Claude 程序的连接（和图形界面一样）
             keyproxy.ACTIVE.allow(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
         if resume:
-            print(f"{GRAY}  已接上次的对话。{RESET}")
+            print(_t('{0}  已接上次的对话。{1}', GRAY, RESET))
         if first_prompt:
             # 第一句（一次性任务、交接后的第一句、重连后补发的那句）和打字输入的一样处理出错。2026-12-02 审查发现：
             # 以前这里只接住了 Reconnect，额度不足、断网这些错误一路冒到 main()，提示成“Agent 进程出错，去跑 check.bat”
@@ -479,7 +461,7 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
             return ("exit", None)
 
         while True:
-            text = await ask(f"\n{YELLOW}你>{RESET} ")
+            text = await ask(_t('\n{0}你>{1} ', YELLOW, RESET))
             if not text:
                 continue
             try:
@@ -513,30 +495,27 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
         print(HELP)
     elif cmd == "/model":
         if not arg:
-            print("用法：/model opus 或 /model sonnet 或 /model haiku")
+            print(_t("用法：/model opus 或 /model sonnet 或 /model haiku"))
         else:
             model = MODEL_ALIASES.get(arg.lower(), arg)
             price = model_price(model)
             if not price:
                 # 2026-12-02 审查发现：以前随便输入什么都直接换，打错名字要到下一轮才报错
-                print(f"不认识 {model}，没有换（是不是拼错了？）。可以输入 opus / sonnet / haiku，"
-                      f"或者完整的模型名：{' / '.join(PRICES)}")
+                print(_t('不认识 {0}，没有换（是不是拼错了？）。可以输入 opus / sonnet / haiku，或者完整的模型名：{1}', model, ' / '.join(PRICES)))
             else:
                 await client.set_model(model)
                 STATE.model = model
                 base = model_price(S.get("main_model"))
-                dearer = f"，是默认的 {S['main_model']} 的 {price[0] / base[0]:g} 倍" if base and price[0] > base[0] else ""
-                print(f"{GRAY}  主模型已换成 {model}（每百万 token 输入 ${price[0]:g}、输出 ${price[1]:g}{dearer}；"
-                      f"只影响当前对话）{RESET}")
+                dearer = _t('，是默认的 {0} 的 {1:g} 倍', S['main_model'], price[0] / base[0]) if base and price[0] > base[0] else ""
+                print(_t('{0}  主模型已换成 {1}（每百万 token 输入 ${2:g}、输出 ${3:g}{4}；只影响当前对话）{5}', GRAY, model, price[0], price[1], dearer, RESET))
     elif cmd == "/cost":
-        print(f"  本次对话：${STATE.cost_seen:.4f}（上限 ${S['budget']:g}）")
+        print(_t('  本次对话：${0:.4f}（上限 ${1:g}）', STATE.cost_seen, S['budget']))
         print(f"  {ledger.cycle_summary()}")
-        print("  实际账单：https://platform.claude.com/cost")
+        print(_t("  实际账单：https://platform.claude.com/cost"))
     elif cmd == "/context":
         cu = await client.get_context_usage()
         point = cu.get("autoCompactThreshold") or S["compact_at"]
-        print(f"  当前上下文约 {int(cu.get('totalTokens', 0)) // 1000}K token"
-              f"（到 {int(point) // 1000}K 左右会自动压缩）")
+        print(_t('  当前上下文约 {0}K token（到 {1}K 左右会自动压缩）', int(cu.get('totalTokens', 0)) // 1000, int(point) // 1000))
         for c in cu.get("categories", [])[:8]:
             print(f"    {c.get('name')}: {int(c.get('tokens', 0)) // 1000}K")
     elif cmd == "/undo":
@@ -548,20 +527,19 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
         if pasted:
             await run_turn(client, pasted)
     else:
-        print("不认识这个命令，输入 /help 查看全部命令。")
+        print(_t("不认识这个命令，输入 /help 查看全部命令。"))
     return None
 
 
 def banner() -> None:
     line = "=" * 64
     print(line)
-    print(" Claude Agent —— 用 API 额度运行，不占 Ultra 订阅")
-    print(f" 主模型 {S['main_model']}（effort {S['main_effort']}）｜帮手 scout / researcher / worker")
-    print(f" 工作文件夹 {WORKSPACE}")
-    print(f" 单次对话上限 ${S['budget']:g}｜命令审批：{'全部放行' if S['approval_mode'] == 'bypass' else '智能判断'}"
-          f"｜浏览器工具：{'开' if S['browser'] else '关'}")
+    print(_t(" Claude Agent —— 用 API 额度运行，不占 Ultra 订阅"))
+    print(_t(' 主模型 {0}（effort {1}）｜帮手 scout / researcher / worker', S['main_model'], S['main_effort']))
+    print(_t(' 工作文件夹 {0}', WORKSPACE))
+    print(_t(' 单次对话上限 ${0:g}｜命令审批：{1}｜浏览器工具：{2}', S['budget'], _t('全部放行') if S['approval_mode'] == 'bypass' else _t('智能判断'), _t('开') if S['browser'] else _t('关')))
     print(f" {ledger.cycle_summary()}")
-    print(" 输入 /help 查看命令，直接打字开始。")
+    print(_t(" 输入 /help 查看命令，直接打字开始。"))
     print(line)
 
 
@@ -576,9 +554,8 @@ async def start_sandbox():
                                  secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", CLAUDE_HOME / "gui-server.json"],
                                  user_secrets=SANDBOX_USER_SECRETS, log=lambda m: None)
     if not st.get("ok"):
-        print(f"{RED}  {st.get('problem') or '安全沙盒没准备好'}。为了安全，这次没有启动 Agent："
-              f"不进沙盒的话，它跑的命令有可能读到你的 API key。{RESET}")
-        print("  可以重启再试；要先用起来，打开图形界面（gui.bat），在 设置 → 更多设置 里把“Windows 安全沙盒”关掉，再运行这里。")
+        print(_t('{0}  {1}。为了安全，这次没有启动 Agent：不进沙盒的话，它跑的命令有可能读到你的 API key。{2}', RED, st.get('problem') or _t('安全沙盒没准备好'), RESET))
+        print(_t("  可以重启再试；要先用起来，打开图形界面（gui.bat），在 设置 → 更多设置 里把“Windows 安全沙盒”关掉，再运行这里。"))
         return False
     return await keyproxy.KeyProxy(lambda: S["api_key"], log=lambda m: None).start()
 
@@ -599,7 +576,7 @@ async def run_main(argv, resume, first, one_shot, model) -> None:
     if argv and argv[0] == "--resume":
         resume = LAST_SESSION.read_text(encoding="utf-8").strip() if LAST_SESSION.exists() else None
         if not resume:
-            print("  没有找到上一次的对话，开始新对话。")
+            print(_t("  没有找到上一次的对话，开始新对话。"))
         if argv[1:]:
             # chat.bat --resume 帮我…：在上次的对话里做完这件事就退出（2026-12-02 审查发现：以前后面的话被丢掉）
             first, one_shot = " ".join(argv[1:]), True
@@ -613,23 +590,23 @@ async def run_main(argv, resume, first, one_shot, model) -> None:
         if action == "exit":
             break
         if action == "reconnect":       # 额度变了：接着同一个对话、同一个模型，用新的额度把这句话再发一次
-            print(f"{GRAY}  额度变了（过了午夜，或者别处又花了钱），重新连接一下，接着这个对话。{RESET}")
+            print(_t('{0}  额度变了（过了午夜，或者别处又花了钱），重新连接一下，接着这个对话。{1}', GRAY, RESET))
             resume, first, one_shot, model = STATE.session_id, arg, was_one_shot, STATE.model
             continue
         if action == "new":
-            print(f"{GRAY}  ── 新对话 ──{RESET}")
+            print(_t('{0}  ── 新对话 ──{1}', GRAY, RESET))
         elif action == "resume":
             if LAST_SESSION.exists():
                 resume = LAST_SESSION.read_text(encoding="utf-8").strip()
             else:
-                print("  没有找到上一次的对话，开始新对话。")
+                print(_t("  没有找到上一次的对话，开始新对话。"))
         elif action == "handoff":
-            print(f"{GRAY}  ── 已交接，新对话读取 {HANDOFF_FILE} 继续 ──{RESET}")
+            print(_t('{0}  ── 已交接，新对话读取 {1} 继续 ──{2}', GRAY, HANDOFF_FILE, RESET))
             first = HANDOFF_RESUME
             # 交接是接着做同一件事：用 /model 换过的模型照样带过去（以前悄悄换回默认，和界面版不一样，2026-12-05 审查发现）
             model = STATE.model
 
-    print(f"\n{ledger.cycle_summary()}\n再见！下次输入 /resume 可以接着这次的对话。")
+    print(_t('\n{0}\n再见！下次输入 /resume 可以接着这次的对话。', ledger.cycle_summary()))
 
 
 def main() -> None:
@@ -646,13 +623,13 @@ def main() -> None:
     try:
         asyncio.run(main_async(sys.argv[1:]))
     except KeyboardInterrupt:
-        print(f"\n已中断。{backfill_note()}{ledger.cycle_summary()}")
+        print(_t('\n已中断。{0}{1}', backfill_note(), ledger.cycle_summary()))
     except CLINotFoundError:
-        print(f"{RED}[找不到 Claude 程序]{RESET} 请双击 setup.bat 重新安装。")
+        print(_t('{0}[找不到 Claude 程序]{1} 请双击 setup.bat 重新安装。', RED, RESET))
         sys.exit(1)
     except ProcessError as e:
         # Claude 程序崩溃也补记这一轮（2026-12-11 定时审查发现：以前只有 Ctrl+C 补记，崩溃那一轮的钱不进账本）
-        print(f"{RED}[Agent 进程出错]{RESET} {e}\n  详细日志：{STDERR_LOG}\n  可以先双击 check.bat 检查环境。"
+        print(_t('{0}[Agent 进程出错]{1} {2}\n  详细日志：{3}\n  可以先双击 check.bat 检查环境。', RED, RESET, e, STDERR_LOG)
               + (f"\n  {note}" if (note := backfill_note()) else ""))
         sys.exit(1)
 
@@ -665,7 +642,7 @@ def backfill_note() -> str:
         base = ledger.restored_cost(sid) if sid else None
         missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", "")) if base else 0.0
         if missing:
-            return f"补记了这一轮没记上的 ${missing:.4f}。"
+            return _t('补记了这一轮没记上的 ${0:.4f}。', missing)
     except Exception:  # noqa: BLE001
         pass
     return ""

@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 from common import CLAUDE_HOME, cache_write_mult, model_price
+from common import _t  # noqa: E402
 
 PROJECTS = CLAUDE_HOME / "projects"
 SEARCH_PRICE = 0.01          # 联网搜索：每 1000 次 10 美元（网页读取不另收费，只算 token）
@@ -99,7 +100,7 @@ def parse_file(path: Path) -> tuple[list[dict], list[dict], tuple[str, float] | 
             errors.append({
                 "kind": "error", "t": _epoch(d.get("timestamp")), "sid": d.get("sessionId") or "",
                 "who": "agent" if d.get("isSidechain") else "main",
-                "msg": str(e.get("formatted") or e.get("message") or "出错")[:300],
+                "msg": str(e.get("formatted") or e.get("message") or _t("出错"))[:300],
                 "status": e.get("status"), "retry": d.get("retryAttempt"), "max_retries": d.get("maxRetries"),
                 "retry_ms": d.get("retryInMs"),
             })

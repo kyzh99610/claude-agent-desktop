@@ -15,7 +15,9 @@ import os
 import threading
 import time
 
+import common
 from common import LOGS
+from common import _t  # noqa: E402
 
 USAGE_CSV = LOGS / "usage.csv"
 PENDING_CSV = LOGS / "usage-pending.csv"   # usage.csv 被别的程序锁住时先记在这里，能写了自动并回去
@@ -41,14 +43,14 @@ def parse_time(s) -> dt.datetime:
             return dt.datetime.strptime(s, fmt)
         except ValueError:
             continue
-    raise ValueError(f"读不懂的时间：{s[:40]}")
+    raise ValueError(_t('读不懂的时间：{0}', s[:40]))
 
 
 def parse_cost(v) -> float:
     """金额：空着算 0；nan、inf、读不懂的抛 ValueError（以前 nan 让合计变成 nan，上限永远不触发）"""
     x = float(str(v or 0).replace("$", "").replace(",", "").strip() or 0)
     if not math.isfinite(x):
-        raise ValueError(f"读不懂的金额：{v}")
+        raise ValueError(_t('读不懂的金额：{0}', v))
     return x
 
 
@@ -155,7 +157,7 @@ def _write_rows(path, rows: list[dict]) -> None:
     except FileNotFoundError:
         pass
     if head.startswith(UTF16_BOMS):
-        raise OSError(f"{path.name} 存成了 UTF-16")
+        raise OSError(_t('{0} 存成了 UTF-16', path.name))
     with path.open("a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         if not head:
@@ -180,7 +182,7 @@ def _read(path) -> list[dict]:
 def ledger_problem() -> str | None:
     """账本读不懂的地方，给人看的一句话（哪里不对 + 怎么恢复）；都好返回 None。"""
     p = _ledger_problem()
-    return f"{p[0]}，为了不超支先按到了上限处理。{p[1]}" if p else None
+    return _t('{0}，为了不超支先按到了上限处理。{1}', p[0], p[1]) if p else None
 
 
 def _ledger_problem() -> tuple[str, str] | None:
@@ -195,18 +197,18 @@ def _ledger_problem() -> tuple[str, str] | None:
         except FileNotFoundError:
             continue
         except OSError:
-            return f"账本 {name} 读不了（可能正被别的程序独占打开着）", "把那个程序关掉就恢复。"
+            return _t('账本 {0} 读不了（可能正被别的程序独占打开着）', name), _t("把那个程序关掉就恢复。")
         if not head:
             continue
         if head.startswith(UTF16_BOMS):
-            return f"账本 {name} 被另存成了 UTF-16 格式，读不懂", "用 Excel 打开它，另存为“CSV UTF-8（逗号分隔）”就恢复。"
+            return _t('账本 {0} 被另存成了 UTF-16 格式，读不懂', name), _t("用 Excel 打开它，另存为“CSV UTF-8（逗号分隔）”就恢复。")
         try:
             with path.open(newline="", encoding="utf-8-sig", errors="replace") as f:
                 reader = csv.DictReader(f)
                 cols = reader.fieldnames or []
                 if "time" not in cols or "cost_usd" not in cols:
-                    return (f"账本 {name} 的第一行不是表头（可能被清空过、或者改过格式），读不懂",
-                            "用记事本打开，在最前面补一行：" + ",".join(FIELDS) + " 就恢复。")
+                    return (_t('账本 {0} 的第一行不是表头（可能被清空过、或者改过格式），读不懂', name),
+                            _t("用记事本打开，在最前面补一行：") + ",".join(FIELDS) + _t(" 就恢复。"))
                 bad = []
                 for row in reader:
                     if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
@@ -217,11 +219,11 @@ def _ledger_problem() -> tuple[str, str] | None:
                     except ValueError:
                         bad.append(reader.line_num)
         except OSError:
-            return f"账本 {name} 读不了（可能正被别的程序独占打开着）", "把那个程序关掉就恢复。"
+            return _t('账本 {0} 读不了（可能正被别的程序独占打开着）', name), _t("把那个程序关掉就恢复。")
         if bad:
             where = "、".join(str(n) for n in bad[:5]) + ("…" if len(bad) > 5 else "")
-            return (f"账本 {name} 有 {len(bad)} 行读不懂（第 {where} 行：时间或金额的写法不对）",
-                    "用记事本打开，改好或删掉这几行就恢复。")
+            return (_t('账本 {0} 有 {1} 行读不懂（第 {2} 行：时间或金额的写法不对）', name, len(bad), where),
+                    _t("用记事本打开，改好或删掉这几行就恢复。"))
     return None
 
 
@@ -393,15 +395,15 @@ def spend_cap_hit(s: dict, extra: float = 0.0) -> tuple[str, str, str] | None:
     账本读不懂时返回 ("ledger", 说明, 原因)：说明里已经写了怎么恢复（见 ledger_problem）。"""
     problem = _ledger_problem()
     if problem:
-        return "ledger", f"{problem[0]}，花费上限没法算，先按到了上限处理", "账本读不懂", problem[1]
+        return "ledger", _t('{0}，花费上限没法算，先按到了上限处理', problem[0]), _t("账本读不懂"), problem[1]
     month, cap = spent_this_cycle(), s["monthly_cap"]
     if month + extra >= cap:
-        return "month", f"这个月已经花了约 ${month + extra:.2f}，到了每月上限 ${cap:g}", f"到了每月花费上限 ${cap:g}"
+        return "month", _t('这个月已经花了约 ${0:.2f}，到了每月上限 ${1:g}', month + extra, cap), _t('到了每月花费上限 ${0:g}', cap)
     daily = s.get("daily_cap") or 0
     if daily:
         today = spent_today()
         if today + extra >= daily:
-            return "day", f"今天已经花了约 ${today + extra:.2f}，到了每日上限 ${daily:g}", f"到了每日花费上限 ${daily:g}"
+            return "day", _t('今天已经花了约 ${0:.2f}，到了每日上限 ${1:g}', today + extra, daily), _t('到了每日花费上限 ${0:g}', daily)
     return None
 
 
@@ -529,9 +531,11 @@ def goal_forecast(model: str, kind: str = "") -> dict | None:
 def cycle_summary() -> str:
     spent, credit = spent_this_cycle(), monthly_credit()
     pct = spent / credit * 100 if credit else 0
-    line = f"本周期（{cycle_start():%m月%d日}起）本机估算已用 ${spent:.2f} / ${credit:.0f}（{pct:.0f}%）"
+    start = cycle_start()
+    line = _t("本周期（{0}起）本机估算已用 ${1:.2f} / ${2:.0f}（{3:.0f}%）",
+              f"{start:%b} {start.day}" if common.UI_LANG == "en" else f"{start:%m月%d日}", spent, credit, pct)
     if pct >= 80:
-        line += "\n  [提醒] 额度快用完了：可以在图形界面的 设置 里把默认模型换成 Sonnet，花费大约减半。"
+        line += _t("\n  [提醒] 额度快用完了：可以在图形界面的 设置 里把默认模型换成 Sonnet，花费大约减半。")
     return line
 
 

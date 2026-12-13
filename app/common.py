@@ -22,6 +22,73 @@ ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"                    # 花费记录、错误日志
 CLAUDE_HOME = ROOT / ".claude-home"     # SDK 专用的配置目录（与你的 Claude Code 隔离）
 ENV_FILE = ROOT / ".env"
+
+
+# ---------------------------------------------------------------- 界面语言（2026-12-12 加英文界面）
+# 中文是原文；选了英文时按 app/i18n_en.json 查英文。没设过时跟 Windows 的显示语言走（中文 Windows → 中文，其他 → 英文）。
+# 换语言时后台会重启（模块里现成的文字表要按新语言重新生成）
+LANGS = ("zh", "en")
+
+
+def system_lang() -> str:
+    try:
+        import ctypes
+        return "zh" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04 else "en"   # 0x04：中文
+    except Exception:  # noqa: BLE001  （不是 Windows）
+        return "zh"
+
+
+def env_lang() -> str:
+    forced = os.environ.get("CLAUDE_UI_LANG", "").strip().lower()      # 测试用：固定语言
+    if forced in LANGS:
+        return forced
+    try:
+        v = str(dotenv_values(ENV_FILE).get("LANGUAGE") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        v = ""
+    return v if v in LANGS else system_lang()
+
+
+UI_LANG = env_lang()
+_EN: dict | None = None
+# 英文的单复数：“1 files” → “1 file”（只认这些词，$1、11 不算）
+_ONE_RE = re.compile(r"(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b")
+
+
+def _t(key: str, *args) -> str:
+    """界面上的一句话：key 是中文原文（原来的 f-string 改成 {0}、{1}…，args 依次填进去）。英文界面查 i18n_en.json，
+    查不到就用中文（不会报错）。"""
+    global _EN
+    if UI_LANG == "en":
+        if _EN is None:
+            try:
+                _EN = json.loads(Path(__file__).with_name("i18n_en.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _EN = {}
+        tr = _EN.get(key)
+        if tr:
+            try:
+                return _ONE_RE.sub(r"\g<1>1 \g<2>", tr.format(*args)) if args else tr
+            except (IndexError, KeyError, ValueError):      # 英文写坏了占位符：退回中文，不让一句提示把程序弄崩
+                pass
+    return key.format(*args) if args else key
+
+
+def prompt_for_lang(text: str) -> str:
+    """系统提示按界面语言调整：中文原样；英文界面把“用中文回答”改成用英文，再加一段英文说明。"""
+    if UI_LANG != "en":
+        return text
+    return (text.replace("用简体中文回答", "用英文回答").replace("description 参数也必须用中文写", "description 参数用英文写")
+            + lang_note())
+
+
+def lang_note() -> str:
+    """英文界面时加进系统提示：上面的说明是中文写的，但要用英文回答、写报告。"""
+    if UI_LANG != "en":
+        return ""
+    return ("\n\nLANGUAGE: The user reads English. The instructions above are written in Chinese, but always talk to the "
+            "user in English: replies, questions, plans, progress notes, reports, summaries and file contents meant for "
+            "the user. Keep code identifiers, commands and file paths as they are.")
 # 默认工作文件夹：放“我的偏好”（CLAUDE.md）和技能。选了别的文件夹时，它也会一起加载，偏好和技能到哪都能用
 HOME_WS = ROOT / "workspace"
 WORKSPACES_FILE = CLAUDE_HOME / "workspaces.json"   # 最近用过的文件夹、各自能不能自动存档
@@ -51,31 +118,31 @@ SNAPSHOT_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".
 def workspace_problem(path: Path) -> str | None:
     """这个文件夹能不能选作工作文件夹。不能就返回原因（给用户看的大白话）。"""
     if odd_path(str(path)):
-        return "不支持这种路径写法（\\\\?\\、网络共享路径），请选一个普通的本机文件夹。"
+        return _t("不支持这种路径写法（\\\\?\\、网络共享路径），请选一个普通的本机文件夹。")
     try:
         p = Path(os.path.expandvars(str(path))).expanduser().resolve()
     except OSError:
-        return "找不到这个文件夹。"
+        return _t("找不到这个文件夹。")
     if not p.is_dir():
-        return "找不到这个文件夹。"
+        return _t("找不到这个文件夹。")
     root = ROOT.resolve()
     if p == HOME_WS.resolve():
         return None
     if p == root or root in p.parents:
-        return "这是程序自己的文件夹（里面有你的 API key 和程序代码），不能选。"
+        return _t("这是程序自己的文件夹（里面有你的 API key 和程序代码），不能选。")
     if p in root.parents:
-        return f"这个文件夹里面包含了程序自己的文件夹（{root.name}），选它 Agent 就能碰到你的 API key。请选里面更具体的文件夹。"
+        return _t('这个文件夹里面包含了程序自己的文件夹（{0}），选它 Agent 就能碰到你的 API key。请选里面更具体的文件夹。', root.name)
     if len(p.parts) <= 1:
-        return "整个磁盘太大了，请选一个具体的文件夹。"
+        return _t("整个磁盘太大了，请选一个具体的文件夹。")
     if p == Path.home().resolve():
-        return "整个用户文件夹太大了，请选里面具体的文件夹，比如“文档”里的某个项目。"
+        return _t("整个用户文件夹太大了，请选里面具体的文件夹，比如“文档”里的某个项目。")
     blocked = [os.environ.get(v) for v in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData",
                                             "APPDATA", "LOCALAPPDATA")] + [str(Path.home() / "AppData")]
     for b in blocked:
         if b and (p == Path(b).resolve() or Path(b).resolve() in p.parents):
-            return "这是系统或软件自己的文件夹，不适合让 Agent 在里面干活。"
+            return _t("这是系统或软件自己的文件夹，不适合让 Agent 在里面干活。")
     if any(part.lower() in SENSITIVE_PARTS for part in p.parts):
-        return "这里存着密码或密钥，不能选。"
+        return _t("这里存着密码或密钥，不能选。")
     return None
 
 
@@ -126,7 +193,7 @@ def _pick_workspace() -> tuple[Path, str]:
         return HOME_WS, ""
     why = workspace_problem(Path(raw))
     if why:
-        return HOME_WS, f"之前选的文件夹 {raw} 现在用不了（{why}），先回到了默认文件夹。"
+        return HOME_WS, _t('之前选的文件夹 {0} 现在用不了（{1}），先回到了默认文件夹。', raw, why)
     return Path(os.path.expandvars(raw)).expanduser().resolve(), ""
 
 
@@ -247,6 +314,8 @@ def load_settings() -> dict:
         "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
         # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
         "sandbox": g("SANDBOX", "1").strip() != "0",
+        # 界面语言：zh / en；没设过跟 Windows 的显示语言走
+        "language": (g("LANGUAGE") or "").strip().lower() if (g("LANGUAGE") or "").strip().lower() in LANGS else system_lang(),
         # 闲置压缩：对话放着快 1 小时（缓存快过期）就趁缓存还在先压缩，回来时不用按 2 倍价把整段内容重写进缓存。
         # 对话内容（不算系统提示和工具说明）少于这么多 token 时不压缩：重写也不贵，压缩反而亏
         "idle_compact": g("IDLE_COMPACT", "1").strip() != "0",
@@ -305,13 +374,13 @@ def _num(raw: str | None, default: float) -> float:
 
 
 def mask(key: str) -> str:
-    return f"{key[:10]}…{key[-4:]}" if len(key) > 16 else "(太短)"
+    return f"{key[:10]}…{key[-4:]}" if len(key) > 16 else _t("(太短)")
 
 
 WORKSPACE_HELP = (
-    "这个 key 没有绑定工作区（创建时 Scope 选了 Organization）。最简单的办法：在 Console 删掉它，"
+    _t("这个 key 没有绑定工作区（创建时 Scope 选了 Organization）。最简单的办法：在 Console 删掉它，"
     "重新创建一个，Scope 选 Default（默认工作区）。或者保留它，在图形界面的 设置 → 更多设置 里填工作区 ID（wrkspc_…），"
-    "这个 ID 在 https://platform.claude.com/settings/workspaces 的 ID 列能看到。"
+    "这个 ID 在 https://platform.claude.com/settings/workspaces 的 ID 列能看到。")
 )
 
 
@@ -328,7 +397,7 @@ def _local_time(utc_text: str) -> str:
         return utc_text
     try:
         t = dt.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}+00:00").astimezone()
-        return f"{t.month}月{t.day}日 {t:%H:%M}"
+        return f"{t:%b} {t.day} {t:%H:%M}" if UI_LANG == "en" else f"{t.month}月{t.day}日 {t:%H:%M}"
     except ValueError:
         return utc_text
 
@@ -342,46 +411,45 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
         m = re.search(r"error code:?\s*(\d{3})\b", low)
         status = int(m.group(1)) if m else None
     if "exceeded maximum buffer size" in low:
-        return ("Agent 刚才拿回来的一段内容太大（比如一张很大的截图或图片），超过了程序能接收的上限，这一轮停下了。"
-                "做到的部分都还在：点“继续目标”或者直接说“接着做”就行；尽量让它把大图存成文件再看。"), None
+        return (_t("Agent 刚才拿回来的一段内容太大（比如一张很大的截图或图片），超过了程序能接收的上限，这一轮停下了。"
+                "做到的部分都还在：点“继续目标”或者直接说“接着做”就行；尽量让它把大图存成文件再看。")), None
     if "credit balance" in low:
-        return ("API 额度不足：本月额度可能用完了，或者 key 不属于绑定额度的那个组织。"
-                "可以去 https://platform.claude.com/settings/billing 查看。"), None
+        return (_t("API 额度不足：本月额度可能用完了，或者 key 不属于绑定额度的那个组织。"
+                "可以去 https://platform.claude.com/settings/billing 查看。")), None
     if is_workspace_error(text or ""):
         return WORKSPACE_HELP, "settings"
     if "usage limit" in low or "spend limit" in low:
         m = re.search(r"regain access on ([^.]+)", text, re.IGNORECASE)
-        when = f"，{_local_time(m.group(1))} 恢复" if m else ""
-        return (f"到了你在 Console 设的 API 消费上限{when}。要接着用，去 "
-                "https://platform.claude.com/settings/limits 调高上限。"), None
+        when = _t('，{0} 恢复', _local_time(m.group(1))) if m else ""
+        return (_t('到了你在 Console 设的 API 消费上限{0}。要接着用，去 https://platform.claude.com/settings/limits 调高上限。', when)), None
     if "organization has been disabled" in low or "organization is disabled" in low:
-        return "你的 Anthropic 组织被停用了，API 暂时用不了。去 Console 看看有没有通知，或者联系 Anthropic 支持。", None
+        return _t("你的 Anthropic 组织被停用了，API 暂时用不了。去 Console 看看有没有通知，或者联系 Anthropic 支持。"), None
     if status == 403 or "does not have permission" in low:
-        return ("这个 key 没有权限做这件事（可能是用到的模型没开通，或者 key 属于别的组织）。"
-                "可以在设置里换一个 key。"), "settings"
+        return (_t("这个 key 没有权限做这件事（可能是用到的模型没开通，或者 key 属于别的组织）。"
+                "可以在设置里换一个 key。")), "settings"
     if status == 401 or "invalid api key" in low or "authentication" in low or "x-api-key" in low:
-        return "API key 无效或已经过期。在设置里换一个新的 key 就好。", "settings"
+        return _t("API key 无效或已经过期。在设置里换一个新的 key 就好。"), "settings"
     if "prompt is too long" in low or "too many tokens" in low:
-        return "这个对话太长了，超过了模型一次能读的上限。发 /compact 压缩一下再继续，或者点“新对话”。", "new"
+        return _t("这个对话太长了，超过了模型一次能读的上限。发 /compact 压缩一下再继续，或者点“新对话”。"), "new"
     if status == 429 or "rate limit" in low or "rate_limit" in low:
-        return "请求太频繁了（每分钟的用量到上限了），等一两分钟再试。", None
+        return _t("请求太频繁了（每分钟的用量到上限了），等一两分钟再试。"), None
     if status == 529 or "overloaded" in low:
-        return ("Anthropic 服务器太忙（过载），自动重试了几次还是不行。过几分钟再发一次就好；"
-                "着急的话可以先换成 Sonnet 试试。"), None
+        return (_t("Anthropic 服务器太忙（过载），自动重试了几次还是不行。过几分钟再发一次就好；"
+                "着急的话可以先换成 Sonnet 试试。")), None
     if (status or 0) >= 500 or "internal server error" in low:
-        return f"Anthropic 服务器暂时出了问题（{status or '5xx'}），一般过一会儿就好，稍后再发一次。", None
+        return _t('Anthropic 服务器暂时出了问题（{0}），一般过一会儿就好，稍后再发一次。', status or '5xx'), None
     if status == 404 or "not_found_error" in low:
-        return ("找不到要用的模型或地址（404）：可能是模型名不对、这个 key 还用不了这个模型，或者代理地址不对。"
-                "在设置里换个模型试试。"), "settings"
+        return (_t("找不到要用的模型或地址（404）：可能是模型名不对、这个 key 还用不了这个模型，或者代理地址不对。"
+                "在设置里换个模型试试。")), "settings"
     if "certificate" in low or "ssl" in low:
-        return ("连接 Anthropic 时证书校验没通过：多半是代理、杀毒软件或公司网络在中间拦截了。"
-                "换个网络试试，或者检查代理设置。"), None
+        return (_t("连接 Anthropic 时证书校验没通过：多半是代理、杀毒软件或公司网络在中间拦截了。"
+                "换个网络试试，或者检查代理设置。")), None
     if "proxy" in low:
-        return "代理连不上：检查一下代理 / VPN 是不是开着、地址对不对。", None
+        return _t("代理连不上：检查一下代理 / VPN 是不是开着、地址对不对。"), None
     if any(k in low for k in ("connection refused", "econnrefused", "connection error", "unable to connect",
                               "fetch failed", "enotfound", "etimedout", "network", "timed out", "timeout",
                               "getaddrinfo", "name resolution")):
-        return "连不上 Anthropic 服务器（或者等太久没有回应）：检查一下网络，或者代理 / VPN 是不是开着、能不能用。", None
+        return _t("连不上 Anthropic 服务器（或者等太久没有回应）：检查一下网络，或者代理 / VPN 是不是开着、能不能用。"), None
     return None
 
 
@@ -398,18 +466,18 @@ def require_api_key(settings: dict) -> None:
     key = settings["api_key"]
     if not key:
         # 以前让你去改 .env、还指向 README 里讲别的事的“第 2 步”（2026-12-02 审查发现）：key 在图形界面的设置里填
-        print("\n[还没填 API key]")
-        print("  1. 双击桌面上的“Claude 助手”（或者 gui.bat）")
-        print("  2. 在弹出的设置窗口（或左下角“设置”）里粘贴你的 key（sk-ant- 开头），点“验证并保存”")
-        print("  3. 再运行一次。详细步骤见 README.md“安装”的第 3、4 步。")
+        print(_t("\n[还没填 API key]"))
+        print(_t("  1. 双击桌面上的“Claude 助手”（或者 gui.bat）"))
+        print(_t("  2. 在弹出的设置窗口（或左下角“设置”）里粘贴你的 key（sk-ant- 开头），点“验证并保存”"))
+        print(_t("  3. 再运行一次。详细步骤见 README.md“安装”的第 3、4 步。"))
         sys.exit(1)
     if not key.startswith("sk-ant-"):
-        print("\n[API key 格式不对] 应该以 sk-ant- 开头。请在图形界面左下角“设置”里重新粘贴一次（注意别多复制空格或引号）。")
+        print(_t("\n[API key 格式不对] 应该以 sk-ant- 开头。请在图形界面左下角“设置”里重新粘贴一次（注意别多复制空格或引号）。"))
         sys.exit(1)
     for stray in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         if os.environ.get(stray):
-            print(f"\n[提醒] 系统里设置了 {stray}，它可能抢在 API key 前面生效。")
-            print("        请在 Windows 环境变量里删掉它，再运行。")
+            print(_t('\n[提醒] 系统里设置了 {0}，它可能抢在 API key 前面生效。', stray))
+            print(_t("        请在 Windows 环境变量里删掉它，再运行。"))
             sys.exit(1)
 
 
@@ -1254,6 +1322,10 @@ def tool_env() -> dict:
 COMPACT_INSTRUCTIONS = ("用中文按这几部分总结：用户的目标；用户的要求和偏好；已经做出的决定；相关文件路径；"
                         "已完成 / 还没完成的事。有矛盾时以最新的为准，被推翻的旧结论标“已作废”，"
                         "没核实过的标“未核实”。")
+if UI_LANG == "en":     # 英文界面：总结会显示给用户看（“压缩时写的总结”），用英文写
+    COMPACT_INSTRUCTIONS = ("Summarize in English, in these parts: the user's goal; the user's requirements and preferences; "
+                            "decisions already made; relevant file paths; what is done / not done yet. When things conflict, "
+                            "the latest wins; mark overturned conclusions \"void\" and anything not verified \"unverified\".")
 
 
 def compact_hook() -> dict:
@@ -1377,8 +1449,8 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
         extra_args={"allow-dangerously-skip-permissions": None},
         can_use_tool=can_use_tool,
         agents=build_agents(s, shell),
-        system_prompt={"type": "preset", "preset": "claude_code", "append": APPEND_PROMPT + (
-            SANDBOX_NOTE + (SANDBOX_BROWSER_NOTE if "browser" in mcp else SANDBOX_NO_BROWSER) if proxy else "")},
+        system_prompt={"type": "preset", "preset": "claude_code", "append": prompt_for_lang(APPEND_PROMPT + (
+            SANDBOX_NOTE + (SANDBOX_BROWSER_NOTE if "browser" in mcp else SANDBOX_NO_BROWSER) if proxy else ""))},
         # 只读取本项目自己的设置（workspace/CLAUDE.md 和 workspace/.claude/），
         # 不加载你电脑上 Claude Code 的个人设置、插件和连接器。
         setting_sources=["project"],

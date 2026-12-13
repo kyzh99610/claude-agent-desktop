@@ -22,6 +22,7 @@ import shutil
 import sys
 from ctypes import wintypes
 from pathlib import Path
+from common import _t
 
 PROTECT = "S:(ML;;NRNWNX;;;ME)"          # 普通级别：低级别的程序不准读、写、运行
 PROTECT_TREE = "S:(ML;OICI;NRNWNX;;;ME)"  # 同上，连里面的文件一起
@@ -35,7 +36,7 @@ LABEL_SECURITY_INFORMATION = 0x10
 SE_FILE_OBJECT = 1
 MARK_VERSION = 1
 
-STATE = {"ok": False, "problem": "还没准备", "cli": "", "tmp": ""}
+STATE = {"ok": False, "problem": _t("还没准备"), "cli": "", "tmp": ""}
 
 
 def supported() -> bool:
@@ -68,13 +69,13 @@ def set_label(path, sddl: str) -> None:
     adv, k32 = _api()
     sd = ctypes.c_void_p()
     if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
-        raise OSError(ctypes.get_last_error(), "安全标记写法不对")
+        raise OSError(ctypes.get_last_error(), _t("安全标记写法不对"))
     try:
         present, defaulted, sacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
         adv.GetSecurityDescriptorSacl(sd, ctypes.byref(present), ctypes.byref(sacl), ctypes.byref(defaulted))
         err = adv.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, None, None, None, sacl)
         if err:
-            raise OSError(err, f"给 {path} 设置安全标记失败（错误 {err}）")
+            raise OSError(err, _t('给 {0} 设置安全标记失败（错误 {1}）', path, err))
     finally:
         k32.LocalFree(sd)
 
@@ -85,7 +86,7 @@ def get_label(path) -> str:
     sd = ctypes.c_void_p()
     err = adv.GetNamedSecurityInfoW(str(path), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, None, None, None, None, ctypes.byref(sd))
     if err:
-        raise OSError(err, f"读 {path} 的安全标记失败")
+        raise OSError(err, _t('读 {0} 的安全标记失败', path))
     try:
         s = wintypes.LPWSTR()
         adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, LABEL_SECURITY_INFORMATION, ctypes.byref(s), None)
@@ -162,7 +163,7 @@ def prepare(*, root: Path, home: Path, workspaces: list[Path], secrets: list[Pat
     if supported() and user_secrets:
         STATE["warnings"] = protect_user_secrets(user_secrets, log)
     if not supported():
-        STATE["problem"] = "不是 Windows，没有这种沙盒"
+        STATE["problem"] = _t("不是 Windows，没有这种沙盒")
         return STATE
     try:
         mark_file = home / "sandbox.json"
@@ -200,6 +201,6 @@ def prepare(*, root: Path, home: Path, workspaces: list[Path], secrets: list[Pat
         mark_file.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
         STATE["ok"] = True
     except Exception as e:  # noqa: BLE001
-        STATE["problem"] = f"安全沙盒没准备好：{e}"
+        STATE["problem"] = _t('安全沙盒没准备好：{0}', e)
         log(f"sandbox prepare failed: {e!r}")
     return STATE
