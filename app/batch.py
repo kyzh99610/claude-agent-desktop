@@ -135,12 +135,17 @@ def cap_message(kind: str, s: dict, est: float) -> str:
     把这一批的估价也算成已经花的；这一批本身就比上限多时还让人“明天再提交”，哪天交都一样被拦下"""
     month = kind == "month"
     cap = s["monthly_cap"] if month else s["daily_cap"]
-    which, when = (_t("每月"), _t("这个月")) if month else (_t("每日"), _t("今天"))
+    # 每月 / 每日各写整句（以前把“每月”“这个月”拼进同一句，别的语言语序、词形接不上）
     if est >= cap:
-        return (_t('这一批估计要 ${0:.2f}，比{1}上限 ${2:g} 还多，{3}交也一样会被拦下，没有提交。可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高{4}上限。', est, which, cap, _t('等到下个月') if month else _t('明天'), which))
+        return (_t('这一批估计要 ${0:.2f}，比每月上限 ${1:g} 还多，等到下个月交也一样会被拦下，没有提交。可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高每月上限。', est, cap) if month
+                else _t('这一批估计要 ${0:.2f}，比每日上限 ${1:g} 还多，明天交也一样会被拦下，没有提交。可以把文件分几批交（每批少放一些），或者在图形界面的 设置 → 花费上限 里调高每日上限。', est, cap))
     spent = ledger.spent_this_cycle() if month else ledger.spent_today()
-    head = (_t('{0}已经花了约 ${1:.2f}，到了{2}上限 ${3:g}', when, spent, which, cap) if spent >= cap else
-            _t('{0}已经花了约 ${1:.2f}，再加上这一批估计的 ${2:.2f} 会超过{3}上限 ${4:g}', when, spent, est, which, cap))
+    if spent >= cap:
+        head = (_t('这个月已经花了约 ${0:.2f}，到了每月上限 ${1:g}', spent, cap) if month
+                else _t('今天已经花了约 ${0:.2f}，到了每日上限 ${1:g}', spent, cap))
+    else:
+        head = (_t('这个月已经花了约 ${0:.2f}，再加上这一批估计的 ${1:.2f} 会超过每月上限 ${2:g}', spent, est, cap) if month
+                else _t('今天已经花了约 ${0:.2f}，再加上这一批估计的 ${1:.2f} 会超过每日上限 ${2:g}', spent, est, cap))
     return head + _t("，没有提交。") + (_t("可以在图形界面的 设置 → 花费上限 里调高每月上限，或者等下个月额度到账。") if month
                                   else _t("明天再提交，或者在图形界面的 设置 → 花费上限 里调高每日上限。"))
 

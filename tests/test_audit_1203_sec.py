@@ -74,9 +74,10 @@ class SnapshotRepoOutsideWorkspace(unittest.TestCase):
         sub = self.ws / "sub"
         sub.mkdir()
         self.plant_filter(sub)
-        subprocess.run(["git", "-C", str(sub), "add", "-A"], capture_output=True)
+        # 这两步会运行放进去的程序（它读 stdin）：给空的 stdin，不然在控制台里跑（双击 test.bat）会一直等输入
+        subprocess.run(["git", "-C", str(sub), "add", "-A"], capture_output=True, stdin=subprocess.DEVNULL)
         subprocess.run(["git", "-C", str(sub), "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"],
-                       capture_output=True)
+                       capture_output=True, stdin=subprocess.DEVNULL)
         self.marker.unlink(missing_ok=True)       # 上面在套着的仓库里自己提交时会运行一次，不算
         snapshots.snapshot_agent_turn(1, "x")     # 存档：套着的仓库以 gitlink 记下
         (sub / "a.txt").write_text("changed", encoding="utf-8")

@@ -374,5 +374,25 @@ class NoChineseMarkers(unittest.TestCase):
         self.assertFalse(getattr("已撤销：x", "ok", False))
 
 
+class Workflow(unittest.TestCase):
+    """GitHub 上的自检（.github/workflows/tests.yml）和本地的锁文件、setup.bat 对得上"""
+
+    def setUp(self):
+        self.yml = (_support.ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+
+    def test_acorn_version_matches_the_lock_file(self):
+        """CI 单独装 acorn 来检查页面文字有没有漏翻：版本要和 app/tools-node-lock.json 里的一样"""
+        lock = json.loads((APP / "tools-node-lock.json").read_text(encoding="utf-8"))
+        version = lock["packages"]["node_modules/acorn"]["version"]
+        self.assertIn(f"acorn@{version}", self.yml)
+
+    def test_python_versions_match_setup(self):
+        """setup.bat 接受的三个 Python 版本 CI 都要跑"""
+        setup = (_support.ROOT / "setup.bat").read_text(encoding="utf-8")
+        accepted = re.search(r"for %%V in \(([\d. ]+)\)", setup).group(1).split()
+        matrix = re.search(r"python: \[([^\]]+)\]", self.yml).group(1)
+        self.assertEqual(sorted(re.findall(r'"([\d.]+)"', matrix)), sorted(accepted))
+
+
 if __name__ == "__main__":
     unittest.main()

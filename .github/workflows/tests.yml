@@ -18,16 +18,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.14"]
+        python: ["3.12", "3.13", "3.14"]     # setup.bat 支持的三个版本 / the versions setup.bat accepts
     env:
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
+      # 只装检查页面文字用的 acorn（和 app/tools-node-lock.json 里同一版本），不装整套 Node 工具
+      # Only acorn (same version as app/tools-node-lock.json), used to check that every page string is translated
+      - name: Install acorn for the page-string check
+        run: npm install --prefix .tools-node --no-save --no-audit --no-fund acorn@8.19.0
       - name: Run tests
         run: python -m unittest discover -s tests -v

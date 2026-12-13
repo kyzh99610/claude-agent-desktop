@@ -332,7 +332,7 @@ html:not([lang^="zh"]) .side-btn { flex: 1 1 calc(50% - 3px); min-width: 0; whit
 .q-opt { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 12px; }
 .q-opt span { display: block; color: var(--muted); font-size: 12.5px; }
 .q-opt.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-.q-other { margin-top: 6px; }
+.q-other { margin-top: 6px; width: 100%; }   /* 以前是输入框默认宽度（约 150px），连中文提示都显示不全 */
 .decided { margin: 6px 0 6px 42px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .decided code { font: 12.5px Consolas, monospace; background: var(--code-bg); padding: 1px 6px; border-radius: 5px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .decided.yes .ic { color: var(--ok); }

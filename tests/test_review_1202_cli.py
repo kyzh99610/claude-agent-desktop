@@ -263,7 +263,7 @@ class BatchFixes(unittest.TestCase):
         self.assertIn("示例-省钱小贴士.txt 是自带的示例文件", text)
         sample = ROOT / "batch" / "input" / "示例-省钱小贴士.txt"
         if sample.exists():                                            # README 里也写了
-            self.assertIn("示例-省钱小贴士.txt", (ROOT / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("示例-省钱小贴士.txt", (ROOT / "README.zh-CN.md").read_text(encoding="utf-8"))
 
     def test_too_big_batch_is_stopped_before_sending(self):
         """1.9 整批超过服务器的上限（256MB）：以前交上去才被拒，打出一句英文“API 报错”"""
@@ -367,7 +367,7 @@ class InstallDocs(unittest.TestCase):
 
     def test_readme_says_how_to_get_3_14(self):
         """1.1 README：说清楚怎么装 3.14（独立安装程序或 py install 3.14）；“Add python.exe to PATH”只有旧安装程序才有"""
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
         install = readme[readme.index("## 安装"):readme.index("## 日常使用")]
         self.assertIn("py install 3.14", install)
         self.assertIn("https://www.python.org/downloads/windows/", install)

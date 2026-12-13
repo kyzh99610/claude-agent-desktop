@@ -458,7 +458,7 @@ def require_api_key(settings: dict) -> None:
         print(_t("\n[还没填 API key]"))
         print(_t("  1. 双击桌面上的“Claude 助手”（或者 gui.bat）"))
         print(_t("  2. 在弹出的设置窗口（或左下角“设置”）里粘贴你的 key（sk-ant- 开头），点“验证并保存”"))
-        print(_t("  3. 再运行一次。详细步骤见 README.md“安装”的第 3、4 步。"))
+        print(_t("  3. 再运行一次。详细步骤见 README.zh-CN.md“安装”的第 3、4 步。"))
         sys.exit(1)
     if not key.startswith("sk-ant-"):
         print(_t("\n[API key 格式不对] 应该以 sk-ant- 开头。请在图形界面左下角“设置”里重新粘贴一次（注意别多复制空格或引号）。"))

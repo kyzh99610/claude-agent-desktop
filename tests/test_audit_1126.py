@@ -232,7 +232,7 @@ class Project(unittest.TestCase):
         root = _support.ROOT
         setup = (root / "setup.bat").read_text(encoding="utf-8")
         check = (root / "app" / "check_setup.py").read_text(encoding="utf-8")
-        readme = (root / "README.md").read_text(encoding="utf-8")
+        readme = (root / "README.zh-CN.md").read_text(encoding="utf-8")
         self.assertIn("(3, 12) <= sys.version_info[:2] < (3, 15)", setup)
         self.assertIn("(3, 12) <= v[:2] < (3, 15)", check)
         self.assertIn("Python 3.12、3.13 或 3.14", readme)

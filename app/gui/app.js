@@ -791,7 +791,9 @@
       return h(`<div class="decided yes">${icon('help')}<span>${esc(ans)}</span></div>`);
     }
     const qs = it.questions || [];
-    const el = h(L`<div class="card question"><div class="card-head">${icon('help')}Agent 想先问你${qs.length > 1 ? L` ${qs.length} 个问题` : T('一个问题')}</div><div class="qs"></div>
+    // 整句分开写（以前“Agent 想先问你”+“一个问题”拼起来，德语、法语读出来是“想问你一个问题 3 个问题”）
+    const askHead = qs.length > 1 ? L`Agent 想先问你 ${qs.length} 个问题` : T('Agent 想先问你一个问题');
+    const el = h(L`<div class="card question"><div class="card-head">${icon('help')}${askHead}</div><div class="qs"></div>
       <div class="card-actions"><button class="btn primary" data-a="submit">提交回答</button><button class="btn ghost" data-a="skip">跳过，让它自己决定</button></div></div>`);
     const picked = qs.map(() => new Set());
     qs.forEach((q, qi) => {
@@ -1647,7 +1649,7 @@
             <div class="more-row"><span>每月额度</span><span class="unit">$</span><input id="more-monthly_credit" class="input" type="number" min="1" max="10000" step="10" value="${s.more.monthly_credit}" style="max-width:110px"></div>
             <div class="more-row"><span>每月几号到账</span><input id="more-cycle_day" class="input" type="number" min="1" max="31" step="1" value="${s.more.cycle_day}" style="max-width:80px"><span class="card-tip">用来算“本周期已用多少”（月份没那么多天时按月末算）。改了以后本周期从新的日子算起，已用和每月上限都按新周期重算，别填错</span></div>
             <h4>API key</h4>
-            <div class="more-row"><span>工作区 ID</span><input id="more-workspace_id" class="input" placeholder="一般留空" value="${esc(s.more.workspace_id || '')}" style="max-width:220px"><span class="card-tip">只有 key 创建时 Scope 选了 Organization、报“没有绑定工作区”时才填（wrkspc_ 开头，在 Console 的 Workspaces 页能看到）</span></div>
+            <div class="more-row"><span>工作区 ID</span><input id="more-workspace_id" class="input" placeholder="一般留空" value="${esc(s.more.workspace_id || '')}" style="width:240px;max-width:100%"><span class="card-tip">只有 key 创建时 Scope 选了 Organization、报“没有绑定工作区”时才填（wrkspc_ 开头，在 Console 的 Workspaces 页能看到）</span></div>
           </details>
         </div>
       </div>
@@ -2118,8 +2120,12 @@
       }
     }
     const top = u.models[0], total = u.totals.cost;
-    if (top && total > 0) line += L` ${usageRange === 'cycle' ? T('这段时间') : T('所选时间里')}钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
-    if (u.adjust && Math.abs(u.adjust) >= 0.01) line += L`（另有按网页余额校准${u.adjust > 0 ? T('补记') : T('减去')}的 ${fmtMoney(Math.abs(u.adjust))}，不分模型。）`;
+    // 两种说法各写整句（以前把“这段时间”拼到句首，德语、西语、日语接不上）
+    if (top && total > 0) line += usageRange === 'cycle' ? L` 这段时间钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`
+      : L` 所选时间里钱主要花在 ${esc(modelName(top.model))}（${Math.round(top.share * 100)}%）。`;
+    // 补记 / 减去各写整句（以前把动词拼进去，别的语言接不上）
+    if (u.adjust && Math.abs(u.adjust) >= 0.01) line += u.adjust > 0 ? L`（另有按网页余额校准补记的 ${fmtMoney(u.adjust)}，不分模型。）`
+      : L`（另有按网页余额校准减去的 ${fmtMoney(-u.adjust)}，不分模型。）`;
     const warn = u.problem ? `<div class="u-plain"><b class="bad">${esc(u.problem)}</b></div>` : '';
     return `${warn}<div class="u-plain">${line}</div>`;
   }
@@ -2260,7 +2266,9 @@
     const s = d.summary, body = $('#act-body');
     const rangeName = { today: T('今天'), '7d': T('近 7 天'), '30d': T('近 30 天'), cycle: T('本账单周期'), all: T('全部') }[act.range];
     if (!s.count && !s.errors) {
-      body.innerHTML = L`<div class="u-card"><div class="u-empty">${rangeName}${act.model || act.who || act.sid ? T('、按这些条件') : ''}还没有请求记录。${act.range === 'today' ? T('换成“近 7 天”看看。') : ''}</div></div>`;
+      // 范围和“还没有记录”之间用冒号隔开（以前直接拼在一起，德语、法语读出来是“HeuteNoch keine…”）
+      const scope = rangeName + (act.model || act.who || act.sid ? T('、按这些条件') : '');
+      body.innerHTML = `<div class="u-card"><div class="u-empty">${L`${scope}：还没有请求记录。${act.range === 'today' ? T('换成“近 7 天”看看。') : ''}`}</div></div>`;
       return;
     }
     const p = s.parts, tot = Object.values(p).reduce((a, v) => a + v, 0) || 1;

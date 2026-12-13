@@ -1,370 +1,381 @@
-**中文** | [English](README.en.md)
+**English** | [中文](README.zh-CN.md)
 
 [![tests](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml/badge.svg)](https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml)
 
-# Claude 助手：给新手的本地 AI Agent 桌面套装
+# Claude 助手 (Claude Helper): a local AI agent desktop kit for beginners
 
-用 Claude API（例如订阅附带的每月 API 额度）跑一个和 Claude Code 同款能力的 AI 助手。它能读写文件、运行命令、上网查资料，还会把杂活分给更便宜的模型。全部在你自己的 Windows 电脑上运行，面向完全不会编程的人。
+Run an AI assistant with the same abilities as Claude Code on the Claude API (for example, the monthly API credits that come with a subscription). It reads and writes files, runs commands, searches the web, and hands routine work to cheaper models. Everything runs on your own Windows PC. It is built for people who cannot program at all.
 
-> **界面语言**（2026-12-12）：简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Русский、Português (Brasil)。默认跟 Windows 的显示语言走（港澳台的 Windows 用繁体，不支持的语言用英文），也可以在 设置 → 外观 → 语言 / Language 里手动选。选了别的语言，Agent 也用那种语言回答。除了中文和英文，其他语言是 AI 翻译的，哪里翻得别扭欢迎提 issue。
+> **Languages** (2026-12-12): 简体中文, 繁體中文, English, 日本語, 한국어, Español, Français, Deutsch, Русский and Português (Brasil). By default the app follows the Windows display language (Traditional Chinese for Taiwan, Hong Kong and Macau; English for languages it doesn't have). You can also pick one in Settings → Appearance → Language. The agent answers in the language you pick. Languages other than Chinese and English are AI-translated; if something reads oddly, please open an issue. The agent's built-in instructions stay in Chinese (the model reads them fine), and the Chinese README ([README.zh-CN.md](README.zh-CN.md)) keeps the full measurement notes. Chinese labels are given in brackets below, for example Settings (设置).
 
 <p align="center">
-  <img src="docs/screenshots/zh-chat-light.png" width="49%" alt="聊天界面（浅色）">
-  <img src="docs/screenshots/zh-usage-dark.png" width="49%" alt="用量面板（深色）">
+  <img src="docs/screenshots/en-chat-light.png" width="49%" alt="Chat window (light)">
+  <img src="docs/screenshots/en-usage-dark.png" width="49%" alt="Usage dashboard (dark)">
 </p>
-<p align="center"><sub>截图里是演示用的假数据</sub></p>
+<p align="center"><sub>Screenshots use made-up demo data</sub></p>
 
-- **图形界面**：类似 DeepSeek / ChatGPT 的聊天窗口，支持深色模式、历史对话、拖文件进来、审批卡片、改动对比、一键撤销。鼠标停在任何按钮或数字上，都会显示一段大白话说明。
-- **用量面板**：参考 OpenRouter，能看到每个模型的 token、缓存命中率、花费、"1 美元能买多少 token"和每天的趋势；"明细"页能查每一次请求的缓存、用时和花费构成。
-- **省钱**：主模型负责思考，读文件、查资料交给便宜的帮手。上下文会自动压缩，提示缓存的命中率实时显示，大量文件可以批量处理打五折。
-- **安全**：只用 `.env` 里的 API key 计费，跟 Claude 桌面版的登录完全隔离。Agent 和它运行的命令都拿不到你的 key；危险命令一律拦截；每一轮都自动存档、可以撤销。
+- **Desktop app**: a chat window like DeepSeek / ChatGPT, with dark mode, chat history, drag-and-drop files, approval cards, diffs and one-click undo. Hover over any button or number to see a plain-language explanation.
+- **Usage dashboard**: modelled on OpenRouter. It shows tokens, cache hit rate and cost per model, "how many tokens one dollar buys", and daily trends. The "Requests" (明细) page breaks down every single request: cache, timing and cost.
+- **Saves money**: the main model does the thinking; reading files and looking things up go to cheaper helpers. Context is compacted automatically, the prompt-cache hit rate is shown live, and large batches of files can be processed at half price.
+- **Safe**: it bills only the API key in `.env` and is fully separated from your Claude desktop / Claude Code login. Neither the agent nor the commands it runs can get your key. Dangerous commands are always blocked. Every turn is snapshotted and can be undone.
 
-> 平时聊天和交互式写代码，用 Claude 桌面版或 Claude Code 就好，它们走订阅。这套工具专门消耗 **API 额度**，适合自动化、长任务、批量处理，以及做你自己的小工具。
-
----
-
-## 安装（约 5 分钟）
-
-**需要准备：**
-- Windows 10 或 11
-- Python 3.12、3.13 或 3.14（推荐 3.14）。注意：python.org 下载页上默认的大按钮现在给的是 3.15，锁定的依赖包还不支持它（也不支持 3.11 及以下）。装 3.14 的办法，二选一：
-  - 打开 <https://www.python.org/downloads/windows/> ，在 Python 3.14 下面点 “Download Windows installer (64-bit)”。安装界面里如果有 “Add python.exe to PATH” 这个选项就勾上（新的安装管理器里没有这个选项，不用找）。
-  - 已经装了 Python 的新“安装管理器”（install manager）的：打开命令行窗口，输入 `py install 3.14`。
-  - 电脑上已经有 3.15 也不用卸载：setup.bat 会优先用 3.14，其次 3.13、3.12；一个都没有时它会提示怎么装
-- 推荐：Git for Windows（https://git-scm.com/download/win ）。自动存档和一键撤销靠它；Agent 的命令行也优先用它自带的 Git Bash（没装的话改用 PowerShell，每次请求多约 3000 token）
-- 可选：Node.js LTS（https://nodejs.org ），装了才能用生成 Word / PPT 的工具、Office 转 PDF，以及网页操作工具
-
-**步骤：**
-1. 下载本项目，解压到一个普通文件夹（比如 `C:\Claude助手`）。不要放在 OneDrive 同步的文件夹里（Windows 11 默认会同步“桌面”）：`.env` 里的 key 和对话记录会被传到云上，OneDrive 锁文件也常让安装失败。
-2. 双击 `setup.bat`。它会自动安装所需的东西：
-   - 程序本身的 Python 环境
-   - Agent 写脚本时用的库：Excel、Word、PPT、PDF、画图、网页解析
-   - Word / PPT 生成工具和 `dsoffice`，用来把 Office 文件转成 PDF 或图片、重算 Excel 公式，不需要安装 LibreOffice
-   - 写代码用的检查工具：Python 的 ruff（查错、排版）、pytest（跑测试）；JavaScript 的 typescript（类型检查）、eslint（查错）、prettier（排版）
-   - 命令行小工具：pandoc（文档格式转换，Word 技能读 .docx 要用）、ripgrep（`rg`，快速搜文件内容）。下载后对照官方发布的校验码，对不上就不装
-   - 浏览器工具（Playwright）和它在安全沙盒里用的无界面 Chromium（约 290MB）
-   - Anthropic 官方技能包：Word、Excel、PPT、PDF、网页设计、写文档、海报设计、统一配色、自己做新技能
-   - markitdown：把 Word / PPT / Excel / PDF 转成纯文本，Agent 读文档更省 token
-3. 创建 API key：打开 <https://platform.claude.com/settings/keys>。
-   - 左上角选对组织：额度绑定在哪个组织，就选哪个。
-   - 点 **Create key**：
-     - **Scope** 选 **Default**（默认工作区），**不要选 Organization**。
-     - **Expires** 能选 Never 最省事；选了 30 天的话，到期前界面会提醒你更换。
-   - 创建后马上复制，关掉窗口就再也看不到了。
-4. 双击桌面上的 **Claude 助手**（setup 会自动创建这个快捷方式；没有的话双击 `gui.bat`）。第一次会自动弹出设置窗口，把 key 粘贴进去，点"验证并保存"（验证是免费的）。
-
-想确认一切正常，可以双击 `check.bat`。前 6 项检查免费（第 6 项检查附加工具有没有装好），第 7 项会花大约 1 美分，用真实请求测试一次。
+> For everyday chat and interactive coding, use the Claude desktop app or Claude Code; they run on your subscription. This kit is for spending **API credits**: automation, long tasks, batch jobs and your own small tools.
 
 ---
 
-## 日常使用
+## Install (about 5 minutes)
 
-### 图形界面：双击 `gui.bat`
+**You need:**
+- Windows 10 or 11
+- Python 3.12, 3.13 or 3.14 (3.14 recommended). The big default button on python.org now gives 3.15, which the pinned packages do not support yet (3.11 and older are not supported either). Two ways to get 3.14:
+  - Open <https://www.python.org/downloads/windows/> and click "Download Windows installer (64-bit)" under Python 3.14. If the installer offers "Add python.exe to PATH", tick it (the new install manager has no such option).
+  - If you already have the new Python install manager: open a terminal and run `py install 3.14`.
+  - No need to uninstall 3.15: setup.bat prefers 3.14, then 3.13, then 3.12, and tells you how to install one if none is found.
+- Recommended: Git for Windows (<https://git-scm.com/download/win>). Automatic snapshots and one-click undo need it.
+- Optional: Node.js LTS (<https://nodejs.org>). Needed for the Word / PowerPoint generators, Office-to-PDF conversion and the browser tool.
 
-| 位置 | 功能 |
+**Steps:**
+1. Download this project and unzip it into an ordinary folder (for example `C:\ClaudeHelper`). Do not put it inside a OneDrive-synced folder (Windows 11 syncs the Desktop by default): the key in `.env` and your chats would be uploaded, and OneDrive file locks often break the install.
+2. Double-click `setup.bat`. It installs:
+   - the app's own Python environment
+   - libraries the agent uses in its scripts: Excel, Word, PowerPoint, PDF, charts, HTML parsing
+   - Word / PowerPoint generators and `dsoffice`, which converts Office files to PDF or images and recalculates Excel formulas without LibreOffice
+   - code-checking tools: ruff (lint, format) and pytest for Python; typescript, eslint and prettier for JavaScript
+   - command-line tools: pandoc (document conversion; the Word skill needs it to read .docx) and ripgrep (`rg`, fast file search). Downloads are checked against the official checksums and skipped if they don't match
+   - the browser tool (Playwright) and the headless Chromium it uses inside the security sandbox (about 290 MB)
+   - Anthropic's official skills: Word, Excel, PowerPoint, PDF, web design, document co-authoring, poster design, themes, and making new skills
+   - markitdown: turns Word / PowerPoint / Excel / PDF into plain text, so reading documents costs fewer tokens
+3. Create an API key at <https://platform.claude.com/settings/keys>:
+   - Pick the right organization at the top left: the one your credits belong to.
+   - Click **Create key**. Set **Scope** to **Default** (the default workspace), **not Organization**. **Expires**: "Never" is easiest; if you choose 30 days, the app reminds you before it expires.
+   - Copy the key right away. You can't see it again after closing the dialog.
+4. Double-click **Claude 助手** on the desktop (setup creates this shortcut; otherwise double-click `gui.bat`). The settings window opens the first time. Paste the key and click "Verify and save" (验证并保存). Verification is free.
+
+To check that everything works, double-click `check.bat`. The first 6 checks are free (check 6 looks at the extra tools); check 7 sends one real request for about 1 cent.
+
+---
+
+## Daily use
+
+### Desktop app: double-click `gui.bat`
+
+| Where | What it does |
 |---|---|
-| 左侧 | 新对话（Ctrl+N）、搜索和管理历史对话（重命名、删除；点搜索框旁的“整理”能一次选好几个归档或永久删除，“选 7 天前的”一键选旧对话，归档的在列表最下面“已归档”里能找回）、本月额度用量、API key 到期提醒、深色模式开关 |
-| 右上角 | 换模型：Opus 最聪明 / Sonnet 均衡 / Haiku 最省。“上下文”点开可以切换上下文大小（100K～1M）、一键压缩、交接后开新对话、开关闲置压缩 |
-| 输入框 | Enter 发送；可以拖文件进来或直接粘贴截图（会显示缩略图）；打 `/` 选快捷指令（总结、翻译、润色……，可以自己改）；**✨ 优化**用 Haiku 把你的话改写得更清楚（约 0.005 美分，改完先给你看，可以还原）；"思考：中"可以切换思考强度；Agent 干活时也能继续发，消息会排队、做完自动发送；底部的"命令：智能判断"可以切换审批两档（智能判断 / 全部放行），马上生效 |
-| 对话中 | 工具调用和思考过程折叠成"工作过程 · N 步"，点开看细节；智能判断档下，有风险的操作会弹出审批卡片（允许 / 改成全部放行 / 拒绝并说明原因）；它向你提问时会给选项按钮；回答里出现的文件路径点一下就能打开 |
-| 每轮结束 | 显示花费（悬停能看按模型拆分）、缓存命中率和用时；列出改了哪些文件（能查看改动、打开文件）；可以一键撤销这一轮的文件改动，或者重新生成；出错时有"重试"按钮 |
-| 右上角"…" | 导出为 Markdown、重命名、置顶、删除当前对话 |
-| 文件 | 查看 Agent 做好的文件和你上传的文件，点击直接打开 |
-| 用量 | 用量面板，详见下一节 |
-| 明细 | 每一次模型请求的明细（像 OpenRouter 的 Activity），点一行看详情 |
-| 工作文件夹 | 左上角显示 Agent 在哪个文件夹干活，点开可以换成你自己的文件夹（弹出 Windows 的选择文件夹窗口，记住最近用过的）。每个文件夹有自己的历史对话；"我的偏好"和技能在哪都能用；换文件夹时程序自动重启，约 2 秒。不能选程序自己的文件夹、整个磁盘、整个用户文件夹和系统文件夹。太大的文件夹（超过 5000 个文件或 500 MB）不开自动存档，界面会提示 |
-| 设置 | 工作文件夹、更换 API key、默认模型、思考强度、命令审批方式、花费上限（单个对话、每天、每月）、外接工具（MCP）开关、"我的偏好"、快捷指令、外观（深色模式、字体大小、语言 / Language）；**更多设置**（默认收起）：核对员和深度核对员用哪个模型、帮手用的模型、主模型出错时换用哪个、提示缓存保留多久、闲置压缩、批量处理的模型和思考深度、每月额度和到账日——以前这些要手改 .env，现在都能在这里点选 |
+| Left side | New chat (Ctrl+N); search and manage chat history (rename, delete; "Tidy" (整理) next to the search box selects several chats to archive or delete for good, "Older than 7 days" (选 7 天前的) selects old ones, archived chats are at the bottom under "Archived" (已归档)); this month's credit usage; API key expiry reminder; dark mode switch |
+| Top right | Switch model: Opus is the smartest, Sonnet balanced, Haiku the cheapest. Click "Context" (上下文) to change the context size (100K–1M), open the context breakdown, compact now, hand off to a new chat, or toggle idle compaction |
+| Input box | Enter sends. Drag files in or paste screenshots (thumbnails are shown). Type `/` for shortcuts (summarize, translate, polish… editable). **✨ Optimize** (优化) has Haiku rewrite your request more clearly (about 0.005 cents; you see it first and can revert). "Thinking: medium" (思考：中) changes the effort level. You can keep sending while the agent works: messages queue and go out when it's done. "Commands: smart" (命令：智能判断) below the box switches between the two approval modes (smart / allow all), effective immediately |
+| In the chat | Tool calls and thinking fold into "Work · N steps" (工作过程 · N 步); click to see details. In smart mode, risky actions show an approval card (allow / switch to allow-all / refuse with a reason). When it asks you something it offers option buttons. File paths in answers open with one click |
+| End of each turn | Cost (hover for a per-model split), cache hit rate and time; the list of changed files (view the diff, open the file); one-click undo of this turn's file changes, or regenerate; a "Retry" (重试) button on errors |
+| Top right "…" | Export to Markdown, rename, pin, delete the current chat |
+| Files (文件) | Files the agent produced and files you uploaded; click to open |
+| Usage (用量) | The usage dashboard, see below |
+| Requests (明细) | Every model request in detail (like OpenRouter's Activity page); click a row for details |
+| Workspace folder | Top left shows which folder the agent works in. Click it to switch to your own folder (Windows folder picker; recent folders are remembered). Each folder has its own chat history; "My preferences" and skills work everywhere. Switching restarts the app in about 2 seconds. The app's own folder, whole drives, your whole user folder and system folders can't be chosen. Very large folders (over 5000 files or 500 MB) get no automatic snapshots; the app tells you |
+| Settings (设置) | Workspace folder, API key, default model, effort, approval mode, spending caps (per chat, per day, per month), external tools (MCP) switch, "My preferences", shortcuts, appearance (dark mode, font size, language). **More settings** (更多设置, collapsed by default): which models the checker and deep checker use, helper models, the fallback model, how long the prompt cache is kept, idle compaction, batch model and effort, monthly credit and the day it arrives, the security sandbox. No need to edit `.env` |
 
-- **计划清单**：Agent 干长任务时会把步骤列出来，输入框上方显示"计划 2/5 · 正在：……"，做到哪一步就打勾。默认收起，点开看全部。
-- **实时花费**：干活时顶部显示"工作中 · 1:23 · 约 $0.04"，窗口标题也显示，切到别的软件也能看到。
-- **做好的文件**：每轮结束，output 里新做的文件直接列出来，带"打开"和"在文件夹中显示"。
-- **截图提问**：点输入框下面的相机，框选屏幕上要问的地方，截图会自动加到消息里。
-- **换模型提醒**：对话做到一半换模型时，会先告诉你缓存要重建、下一轮大约多花多少，可以选择开新对话再换。
-- **草稿自动保存**：没发出去的字会保存在本机，窗口刷新或程序更新后还在。
-- **按 Esc 停止**：Agent 干活时按 Esc 立刻停下（有弹窗或菜单时先关弹窗）。
-- **对话花了多少**：顶栏的"已花 $x"是这个对话到目前为止的总花费，重新打开旧对话也会显示。
-- 鼠标停在按钮、数字或小 `?` 上，会显示一段说明。
-- 窗口不在前台时，任务做完或需要你确认，会弹出系统通知。
-- Agent 还在干活时关窗口，会先提醒你。没活的时候关掉窗口，后台服务会自己退出；**还在干活、或者还有排着的目标时关掉，后台会接着做完再退出**（最多 12 小时），干活期间电脑不会自动睡眠（屏幕照常可以关）。再双击快捷方式就能打开窗口看进度。
-- 一串排队的目标全部处理完后，最后一个对话里会贴一条汇总：每个目标是完成、卡住还是停下，各花了多少。
-- 你开始打字时，界面会提前启动 Agent 程序（不花钱），第一句回得更快。
+- **Plan checklist**: on long tasks the agent lists its steps; above the input box you see "Plan 2/5 · now: …" and steps get ticked off. Collapsed by default.
+- **Live cost**: while it works, the top shows "Working · 1:23 · ~$0.04"; the window title shows it too, so you can see it from other apps.
+- **Finished files**: at the end of each turn, new files in `output` are listed with "Open" and "Show in folder".
+- **Ask with a screenshot**: click the camera under the input box and select an area of the screen; the screenshot is added to your message.
+- **Model-switch warning**: switching models mid-chat first tells you the cache will be rebuilt and roughly how much more the next turn costs; you can start a new chat instead.
+- **Drafts are saved**: unsent text is kept locally and survives a reload or an update.
+- **Esc stops**: press Esc to stop the agent immediately (closes an open dialog or menu first).
+- **Cost of this chat**: "Spent $x" (已花) in the top bar is the total for this chat so far, also for reopened chats.
+- Hover over buttons, numbers or small `?` icons for an explanation.
+- When the window is in the background, a system notification appears when a task finishes or needs you.
+- Closing the window while the agent works asks first. With nothing running, the background service exits by itself. **If it is still working or goals are queued, it finishes them first** (up to 12 hours) and keeps the PC from sleeping meanwhile (the screen can still turn off). Double-click the shortcut again to see progress.
+- After a queue of goals is done, the last chat gets a summary: each goal done / stuck / stopped and what it cost.
+- When you start typing, the app starts the agent in advance (free), so the first answer comes faster.
 
-### /goal 和斜杠命令
+### /goal and slash commands
 
-在输入框里打 `/` 就会弹出命令菜单（和 Claude Code 一样），也可以直接输入：
+Type `/` in the input box for the command menu (like Claude Code), or type a command directly:
 
-| 命令 | 作用 |
+| Command | What it does |
 |---|---|
-| `/goal 目标` | **目标模式**：Agent 会一直干到目标真正完成。它每次想停下来时，最便宜的 Haiku 会当验收员检查一遍，每次约 0.05 美分。只认证据，嘴上说"做完了"但没验证的不算。没完成就告诉它还差什么，让它接着干；目标卡片上显示的是验收员写给你的一句大白话（比如“还没看到报告文件，让它再确认一下”），细的理由只给模型看。以下情况会停下：最多继续 10 次；花到目标预算（默认 $10，在设置里改；到 90% 不再继续，到 100% 立刻停）；连续 3 次都卡在同一件事上。停下后点"继续目标"，会再给一份预算和次数。缺少只有你能提供的信息时，它会停下来问你，你回答后自动继续。顶部目标条会显示进度和已花多少钱。**正在干活时也能发 /goal**：会排进队里，做完一个，在新对话里接着做下一个（各管各的，不背着上一个的上下文，省钱）；到了每日或每月花费上限就不再开始新的（没做的会列出名字，方便重新发），所以可以睡前排好几个、醒来看结果。想省钱可以在设置里让 /goal 单独用 Sonnet：目标开始时自动换过去，做完换回来。**验收通过后自动核对**（默认开，设置里可关）：主模型同时派三个核对员（默认 Haiku，全新的上下文，只拿到成品的路径，不知道原来是怎么想的，三个各自核对全部条目；实测 4 份报告、38 处已知错误，Haiku 全抓中 10 处、Sonnet 4 处，钱只要十分之一；同一个 Haiku 核对员每次抓到的错差别很大，三个合起来在两份有标准答案的报告上抓到的和一个 Opus 核对员差不多或更多，钱只要它的五分之一。设置 → 更多设置里可以把标准核对换回 Sonnet，那时只派一个）对照原始代码、数据和网页逐条核对；哪个核对员标出来的条目，主模型都先自己打开原文看一眼再改（核对员也会说错），再按结果改成品：错的改正或删掉，只对一半的改准，拿不准的标“存疑”，开头写明各几条。**较大的代码改动**（做了新功能、新建了文件、改了三个以上文件）会请核对员审一遍这次的改动，找出真 bug 再改（2026-11-28 实测：一个五合一的界面新功能，Agent 自己在浏览器里测过，独立审查十几分钟仍找出两个高危 bug：换世界后大事提示全哑、默认窗口下日期被挤没）。11-29 第二个大功能（语言与方言）上实测这一步：深度核对员审出 12 处、Agent 确认后改了 7 处（花 $1.79，约占这个目标的三分之一）；之后再请人独立审查，没有崩溃、存档的问题，但仍补出 2 个中等问题，其中一个是按核对意见修改时新带进来的。所以审过一遍会好很多，但不是全对，重要的功能还是要自己玩一玩。做表格、改一两处代码这类没有事实性结论要核对的，它会自己跳过，目标卡片上写“不用另外核对”，不再用一句“这次不需要核对”把真正的汇报顶下去（2026-11-25 实测三个改 bug 的目标：都一次改对、隐藏测试全过，每个 $0.40–0.72，核对都自己跳过）。实测 10 份审查报告（2 份 Opus、8 份 Sonnet，当时核对员用 Sonnet）：核对一般比写报告本身多花一半左右（15%–100%，中间值约 50%）；换成一个 Haiku 核对员后，核对员本身只要 $0.01–0.12，实测 4 份报告核对共多花两到五成（$0.12–0.32），大头是主模型按结果改报告的钱；改成三个 Haiku 核对员后，三个一共 $0.13，主模型逐条看被标出来的条目更费一点，实测一份报告核对共 $0.34；核对员每份都改准几条说重了、说错的（例如把“宗主 100% 参战”改成 60%，撤回一条不成立的）。但核对过的报告再请另一个模型逐条复查，119 条里仍有 43 条要部分更正（多是漏了例外、数字偏了）、2 条不成立，核对员偶尔还会自己加进新的错。所以核对是减少错误，不是保证全对，重要的结论还是要自己看一眼。Haiku 写一张表，核对自己跳过，只多花 $0.0005。核对的花费（包括核对员花的）算在目标预算里（花到预算就停下核对）；**默认是深度核对**（派深度核对员，见 /review 深度）：2026-11-20 四个功能各跑两遍对比，核对后另派模型复查，深度核对（当时深度核对员用 Opus）78 条里 9 条还要改（12%），标准核对 69 条里 21 条（30%），四组每组都是深度更准。2026-11-21、22 又把四个功能各跑两遍，深度核对员一遍 Opus、一遍 Sonnet：Sonnet 74 条里 11 条还要改（15%），Opus 98 条里 16 条（16%），差不多，核对员的钱 Sonnet 不到一半（$0.60–1.12 对 $1.47–2.01），所以深度核对员默认用 Sonnet，整段核对一份约 $0.7–1.3（设置 → 更多设置里可以换回 Opus，一份约 $1.6–2.2）。设置里“核对方式”可以改成标准（三个 Haiku，一份约 $0.3）省钱。剩的钱不够深度核对（Sonnet 要剩 $1.5，Opus 要剩 $2.5）时自动改用标准核对，连标准核对一次的钱都不够（核对员用 Haiku 时剩 $0.5，Sonnet $1，Opus $1.5）才不核对（再少多半核到一半就停）；核对员给的新数字、行号，主模型写进成品前会自己再看一眼；核对时顶部有“停止核对”按钮（只停核对，排着的目标照常做）；核对到一半被停止或到了上限，目标照样算完成，会提示核对没做完，卡片上有“补上核对”按钮；要是核对员已经查完、只是改成品时停下的，按钮是“接着改”，点一下就按核对结果改完，不用重新核对、再花一遍核对员的钱（实测 Opus 深度核对员查完花了 $1.65，接着改只要 $0.23）。验收员看的“目标期间新建或改动的文件”清单里，目标和汇报里提到的文件排在最前面（实测一个目标写了二十多个实验脚本，报告被挤出清单，验收员连着三次判“没完成”）。**开工前估一下钱够不够**：按这个模型最近做过的目标一般花多少（中间值，至少 3 个才估），今天或这个月剩的额度不够时先问你一句“仍然开始吗”；排队的目标没人看着，直接先不开始、列出名字留到明天，免得做到一半停下白花钱。花到上限停下的目标标成“花到上限停下”，并列出已经写出的文件（成品可能已经差不多了，只是没来得及验收）|
-| `/review` | **核对成品**：派核对员（另一个模型、全新的上下文）对照原始代码和资料，逐条核对刚才那份报告或文档里的结论；错的改正，拿不准的标成存疑，在开头写明各几条、改了哪几条。目标关掉自动核对时，或者普通对话里写的报告，用它补核对。**`/review 深度`**：这一份改派深度核对员（默认 Sonnet、高思考档，照“逐条细查”的要求，每条都追到所有相关代码、每个数字都重算），实测在两份有标准答案的报告上，Opus 当深度核对员全抓中 12 处已知错误里的 8 处、Sonnet 6 处，普通核对员 4 处、三个 Haiku 合起来 5 处；重要的成品用它。2026-11-20 四个功能各跑两遍对比（目标里自动核对、/review、/review 深度都用上了）：深度核对后还要改的条目 12%，标准核对 30%，每组都是深度更准，所以目标验收后的自动核对默认改成深度。**审代码改动的报告**，深度核对员还会自己逐段过一遍改动，专找三类漏审：改法和注释、说明对不上（同一处改动里另一个条件把要修的情况又挡住了）；新加进单子的东西别的表里没加；改了行为的函数有调用的地方没跟上（2026-11-26/27 在三份审 CivSandbox 真实改动的报告上实测：加上这几条后补回 1 个漏掉的真 bug，原来的要求一个也没补回，钱差不多；漏得最多的是“改了 A 功能、B 功能跟着出事”这种跨功能连锁，深度核对也很难补全，重要的改动最好再跑一遍游戏自己的测试） |
-| `/audit 要审什么`（也可以打 `/审代码`） | **分头审代码**：和 /goal 一样一直做到验收通过（排队、验收后的核对都一样；预算用单独的“/audit 预算”，默认 $15，在 设置 → 花费上限 里改，因为实测一次要 $10–11，用一般目标的 $10 常常审到最后被停下），只是做法换成分头审：主模型先摸清代码结构，分成 3–5 个角度（至少一个角度专门顺着流程跨文件追：界面、命令行、批量、重试、换一天这些入口是不是一致），同时派几个审查员（默认 Sonnet、高思考档，在 设置 → 更多设置 里可换 Opus）各审一块，它们会写小脚本真去试，不只读代码；交回后再派一个审查员专门推翻所有“查过、没问题”的说法；最后主模型自己打开每条引用的代码确认、合并去重，写成一份报告。为什么这样做：2026-11-30、12-01 让助手一个人从头审自己旧版代码，已知问题 21 个只完整找到 6 个，但报出来的 31 条一条没错——准，但漏，漏的多半写在“查过没问题”里，或是跨几个文件的连锁问题；12-01 晚上按方面分给 4 个同时审，找出的真问题明显多。比 /goal 贵几倍；开工前估钱只跟以前的 /audit 比。**2026-12-03 实测**（同样两道有标准答案的题：审旧版代码的安全、花钱，同一个盲评员按同一把尺子打分）：安全 10 个已知问题完整找到 5 个、部分 3 个（一个人审 3 + 1），花钱 11 个完整找到 6 个、部分 1 个（一个人审 5 + 1）；两份报告共 50 条，逐条对照代码核实没有一条是错的（9 条说重了或细节不准）；答案以外还找出了现在这一版里还在的真问题（存档用的 git 能被沙盒里的 Agent 借来跑程序、账本被 Excel 改坏后花费上限失效等，已修）。代价：每道约 $10、半小时，是一个人审的 3 倍钱、2 倍时间。两边都漏了 6 个，所以重要的代码仍然别只靠它 |
-| `/plan 任务` | **先出方案**：Agent 只读文件、不改任何东西，写好方案（步骤、会动哪些文件、风险、怎么验证）交给你。点"批准并开始"才动手，并自动进入目标模式（做完由验收员检查）；也可以点"我要修改"写意见，或者取消。大任务先看方案，方向不对不白花钱 |
-| `/new` `/compact` `/handoff` | 新对话 / 压缩上下文 / 交接后开新对话 |
-| `/model opus\|sonnet\|haiku` | 换模型 |
-| `/effort 低\|中\|高\|很高\|最高` | 换思考强度 |
-| `/retry` `/undo` `/stop` | 重新生成 / 撤销最近一轮的文件改动 / 停止 |
-| `/export` `/cost` `/files` `/settings` `/shortcuts` `/help` | 导出 / 用量面板 / 文件 / 设置 / 管理快捷指令 / 全部命令 |
+| `/goal <goal>` | **Goal mode**: the agent keeps working until the goal is really done. See the details below the table |
+| `/review` | **Check the deliverable**: sends a checker (another model, fresh context) to verify every claim of the report or document just written against the original code and sources. Wrong claims are fixed, uncertain ones marked doubtful, and a count is written at the top. Use it when automatic checking is off or for reports written in a normal chat. **`/review 深度`** (deep) uses the deep checker instead (Sonnet by default, high effort, follows every claim into all related code and recomputes every number) |
+| `/audit <what to review>` (or `/审代码`) | **Split code review**: runs like `/goal` until accepted, but the main model first maps the code, splits it into 3–5 angles (at least one follows flows across files), sends several reviewers in parallel (Sonnet, high effort by default; Opus in More settings) who write small scripts to actually try things, then one more reviewer whose only job is to disprove every "checked, no problem" claim. Finally the main model opens every cited line itself, merges and de-duplicates. Own budget, "/audit budget", default $15 (Settings → spending caps), because one run costs about $10–11 |
+| `/plan <task>` | **Plan first**: the agent only reads, changes nothing, and hands you a plan (steps, files it will touch, risks, how to verify). It starts only after you click "Approve and start" (批准并开始), then switches to goal mode; you can also send change requests or cancel |
+| `/new` `/compact` `/handoff` | New chat / compact the context / hand off and start a new chat |
+| `/model opus\|sonnet\|haiku` | Switch model |
+| `/effort 低\|中\|高\|很高\|最高` | Effort: low / medium / high / very high / max |
+| `/retry` `/undo` `/stop` | Regenerate / undo the last turn's file changes / stop |
+| `/export` `/cost` `/files` `/settings` `/shortcuts` `/help` | Export / usage dashboard / files / settings / manage shortcuts / all commands |
 
-例子：`/goal 把 uploads 里的三张销售表合并成一份 Excel，按月汇总，加一张柱状图，存到 output`
+Example: `/goal Merge the three sales sheets in uploads into one Excel file, summarize by month, add a bar chart, save it to output`
 
-### 用量面板
+**How goal mode works**
 
-- **最上面一句大白话**：这个周期花了多少、还剩多少、照现在的速度到下次到账够不够用（不够会说大约几天后用完、怎么省），钱主要花在哪个模型
-- **本账单周期**：已用多少、剩多少、几天后到账新额度、按当前速度预计花多少
-- **每天的花费**：按模型分颜色的柱状图
-- **按模型**：调用次数，输入 / 输出 / 缓存读 / 缓存写的 token 数，命中率，花费，占比，实际每百万 token 的均价
-- **价格和换算**：每个模型的官方价格，1 美元能买多少 token，以及"同样的用量全用这个模型要花多少"
-- **调用记录**：每次调用、每个模型单独一行
-- **省钱小贴士**：根据你的用量自动给出
-- **每一轮的请求明细**（对话里每轮末尾点“请求明细”）：这一轮发了几次模型请求，每次是主模型还是帮手、用的哪个模型、输入 / 缓存读 / 缓存写 / 输出各多少、缓存命中率、多久出第一个字、每秒多少 token、花了多少；还有钱花在哪（输入、缓存写、缓存读、输出各占几成）和缓存帮你省了多少。缓存写按真实档位算（保留 1 小时是输入价 2 倍，5 分钟 1.25 倍）
+- Every time the agent wants to stop, the cheapest model, Haiku, acts as the **judge** (about 0.05 cents each time). It only accepts evidence; "I'm done" without proof doesn't count. If something is missing, the agent is told what and continues. The goal card shows the judge's one-line note to you (for example "No report file yet, asking it to check"); the detailed reasons go only to the model.
+- It stops after at most 10 continuations; at the goal budget (default $10, set in Settings: no new continuation at 90%, immediate stop at 100%); or after 3 stalls in a row on the same thing. Click "Continue goal" (继续目标) for another round of budget and continuations. If it needs information only you have, it asks and continues after your answer. The goal bar at the top shows progress and spend.
+- **You can send /goal while it is busy**: goals queue up, and each one runs in a fresh chat (no leftover context, cheaper). At the daily or monthly cap no new goal starts (the skipped ones are listed by name), so you can queue several before bed and read the results in the morning. To save money, let /goal use Sonnet in Settings: it switches at the start and switches back afterwards.
+- **Automatic check after acceptance** (on by default): the main model sends checkers who get only the deliverable's path, not the reasoning behind it, and verify each claim against code, data and web pages. Every flagged item the main model first opens itself (checkers are wrong sometimes too), then fixes: wrong claims corrected or removed, half-right ones made precise, uncertain ones marked doubtful, with counts at the top.
+  - **Default is the deep check** (one deep checker, Sonnet). Standard check = three parallel Haiku checkers (about $0.3 per report). In paired runs on 4 features (2026-11-20), after a deep check 12% of items still needed fixing (9 of 78) versus 30% after a standard check (21 of 69); deep was better in every pair. Sonnet and Opus as deep checker were about equal (15% vs 16%) and Sonnet costs less than half, so Sonnet is the default (a full check is about $0.7–1.3; Opus about $1.6–2.2).
+  - If there isn't enough budget for a deep check (Sonnet needs $1.5 left, Opus $2.5), it falls back to the standard check; with less than that ($0.5 with Haiku checkers) it skips checking.
+  - **Large code changes** (a new feature, new files, or three or more files changed) get a checker review of the change itself. Measured: on a big UI feature it still missed two serious bugs before this step existed; with the step, the deep checker found 12 issues and 7 were fixed (about a third of that goal's cost), and an independent review afterwards still found 2 medium issues. So checking helps a lot but is not a guarantee.
+  - Tasks without factual claims (a table, a one-line code fix) skip checking by themselves.
+  - Checking reduces errors; it does not make a report error-free. In one recheck, 43 of 119 already-checked items still needed partial correction. Check important conclusions yourself.
+  - Checking cost counts toward the goal budget. A "Stop checking" button only stops the check. If checking was cut short, the goal still counts as done and the card offers "Finish the check" (补上核对) or, if the checkers already finished, "Continue fixing" (接着改), which doesn't pay for the checkers again.
+- **Cost estimate before starting**: based on what this model's recent goals usually cost (median, needs at least 3), it asks "start anyway?" when today's or this month's remaining credit is lower. Queued goals nobody is watching are held for tomorrow instead of stopping halfway. A goal stopped by a cap is labelled so and lists the files it already wrote.
 
-数字是本机按官方价格估算的，只统计这套程序的用量。实际扣费以 [Console 账单](https://platform.claude.com/cost) 为准；对不上时，在用量面板点“按网页余额校准”，填上网页显示的剩余额度，之后显示和花费上限都按真实的算。左下角的花费会跟着账本自动刷新（命令行版、批量处理花的也算）。
+**Why /audit splits the work**: on 2026-11-30 / 12-01 the assistant reviewed an old version of its own code alone and fully found only 6 of 21 known problems, though none of its 31 reported items was wrong: precise, but it misses things, mostly hidden in "checked, no problem" sections or in chains across files. In a scored test on 2026-12-03 (same two answer keys), /audit fully found 5 of 10 security problems (3 partly; one reviewer alone: 3 + 1) and 6 of 11 money problems (1 partly; alone: 5 + 1). None of its 50 items was false. It costs about $10 and half an hour per review, three times the money and twice the time of a single reviewer, and both missed 6, so don't rely on it alone for important code.
 
-> Console 首页的“本月花费 / 余额”基本是实时的；Cost 分析页写着“Data as of …”，是隔一段时间汇总的报表，会落后一两个小时。校准要用余额。
+### Usage dashboard
 
-### 请求明细（左下角“明细”，参考 OpenRouter 的 Activity 页）
+- **A plain sentence at the top**: what this billing cycle cost, what's left, whether it lasts until the next credit arrives at the current pace (if not: about when it runs out and how to save), and which model the money goes to
+- **This billing cycle**: spent, remaining, days until new credit, projected spend
+- **Daily spend**: a bar chart coloured by model
+- **By model**: calls, input / output / cache-read / cache-write tokens, hit rate, cost, share, real average price per million tokens
+- **Prices**: each model's official price, how many tokens $1 buys, and "what the same usage would cost on this model"
+- **Call log**: every call, one row per model
+- **Saving tips** based on your usage
+- **Per-turn request details** ("Request details" (请求明细) at the end of each turn): how many requests the turn made, main model or helper, which model, input / cache read / cache write / output, hit rate, time to first token, tokens per second, cost; where the money went and how much the cache saved. Cache writes are priced by their real tier (1-hour = 2× input price, 5-minute = 1.25×)
 
-每一次发给模型的请求一行，所有对话、主对话和帮手的都在，数据来自 Claude 程序自己保存的对话记录（只读）：
+Numbers are estimated locally from official prices and only cover this app. Your [Console bill](https://platform.claude.com/cost) is what counts. If they differ, click "Calibrate from the web balance" (按网页余额校准) in the dashboard and enter the remaining balance shown on the web; from then on the display and the caps use the real figure. The spend at the bottom left refreshes with the ledger (the command-line version and batch jobs count too).
 
-- **筛选**：今天 / 近 7 天 / 近 30 天 / 本账单周期 / 全部；按模型、主对话还是帮手、哪个对话；只看出错重试
-- **汇总**：请求次数、花费和缓存省了多少、缓存命中率、平均和最大上下文、用时中位数和 90% 用时、每秒 token
-- **钱花在哪**：缓存读、缓存写（1 小时 / 5 分钟分开）、新输入、输出（含思考）、联网搜索各花多少
-- **只看一个对话时**：一张“每次请求花多少”的柱状图。柱子慢慢变高 = 对话变长、每次重读的更多；突然很高的一根 = 缓存过期或换了模型、整段重写
-- **点一行看详情**：时间、对话（可以直接打开）、模型和思考强度、为什么停下、第一段内容和总用时、每类 token 的数量 × 单价 = 花费、请求编号（找客服用）
-- 每轮末尾的“请求明细”里有“在请求明细里看这个对话的全部请求”的链接
+> The Console home page's "spent this month / balance" is nearly real-time; the Cost page says "Data as of …" and lags an hour or two. Calibrate with the balance.
 
-- **压缩也列出来**：每次压缩一行（自动 / 手动或闲置、压缩前后多少 token、用了多久）。压缩总结的那次请求 Claude 程序不写进对话记录，没法逐条算钱；顶上的花费会写成“逐条列出的 + 没逐条记录的约 $x”，后者按 Claude 程序自己记的每个对话累计花费减去逐条列出的推算（实测和账本对得上）
+### Requests (明细, bottom left; modelled on OpenRouter's Activity page)
 
-目标验收、自动起标题、优化提示词这些直接调用不经过对话记录，不在这里（在“用量”里）。
+One row per model request, from all chats, main model and helpers alike. The data comes from the transcripts the Claude program saves (read-only):
 
-### 上下文大小和压缩
+- **Filters**: today / 7 days / 30 days / this billing cycle / all; by model, main chat or helper, which chat; errors and retries only
+- **Totals**: request count, cost and cache savings, hit rate, average and largest context, median and 90th-percentile time, tokens per second
+- **Where the money went**: cache read, cache write (1-hour and 5-minute separately), new input, output (incl. thinking), web search
+- **For a single chat**: a bar chart of cost per request. Bars slowly growing = the chat gets longer and each request re-reads more; one sudden tall bar = the cache expired or the model changed and everything was rewritten
+- **Click a row**: time, chat (opens directly), model and effort, why it stopped, first output and total time, each token type × unit price = cost, request ID (for support)
+- **Compactions are listed too**: one row each (automatic / manual or idle, tokens before and after, duration). The Claude program doesn't write the summary request into the transcript, so it can't be itemized; the total at the top reads "itemized + about $x not itemized", estimated from the program's own cumulative cost per chat (matched the ledger in tests)
 
-右上角“上下文 45K / 400K”点开可以切换（像 Cursor）：
+Goal judging, auto titles and prompt optimizing are direct calls outside the transcripts; they appear under Usage, not here.
 
-| 档位 | 适合 | 用满时每次请求光重读要多少（Opus） |
+### Context size and compaction
+
+Click "Context 45K / 400K" (上下文) at the top right to switch (like Cursor):
+
+| Size | Good for | Re-reading cost per request when full (Opus) |
 |---|---|---|
-| 100K 精简 | 最省，压缩得勤 | 约 $0.02 |
-| 200K 标准 | 日常，更省一点 | 约 $0.04 |
-| 400K 大（默认） | 和 Claude Code 现在的默认一样；长任务、大文件 | 约 $0.08 |
-| 1M 最大 | 整个代码库、整本书 | 约 $0.20 |
+| 100K compact | Cheapest, compacts often | about $0.02 |
+| 200K standard | Everyday, a bit cheaper | about $0.04 |
+| 400K large (default) | Same as Claude Code's current default; long tasks, big files | about $0.08 |
+| 1M max | Whole codebases, whole books | about $0.20 |
 
-Opus / Sonnet / Fable 用满 100 万也不加价（官方价格页）；Haiku 一次请求超过 10 万 token 整次按 5 倍价，菜单里会提示。快到上限时 Claude 程序会自动压缩（像 Codex 的 auto compact）：它留约 33K 的余量写总结，所以实际在上限减 33K 时压缩（2026-12-10 实测：400K 档在 367K、200K 档在 167K、100K 档在 67K），鼠标停在“上下文”上能看到这个数。也可以随时手动压缩。默认 400K，和 Claude Code 现在的默认（auto）一样（以前是 200K）。
+Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku charges 5× for a whole request over 100K tokens, and the menu says so. Near the limit the Claude program compacts automatically (like Codex's auto compact). It keeps about 33K for writing the summary, so compaction happens at the limit minus 33K (measured 2026-12-10: 367K at 400K, 167K at 200K, 67K at 100K); hover over "Context" to see the number. You can also compact manually at any time.
 
-**压缩之后看得到前面的内容**（2026-12-10）：压缩过的对话重新打开，从头到尾都在（以前只剩压缩之后的部分），压缩的地方有一条虚线分界线，写着自动 / 手动 / 闲置压缩、压缩前后多少 token；点开“压缩时写的总结”能看到压缩后模型还记得什么（以前这段总结当成你发的一大段英文显示）。正在聊的时候自动压缩，同样加一条分界线，这一轮结束后把总结补上。
+**Earlier messages stay visible after compaction** (2026-12-10): reopened compacted chats show everything from the start (before, only the part after the compaction was left). A dashed divider marks each compaction with automatic / manual / idle and the token counts before and after. "Summary written at compaction" (压缩时写的总结) opens what the model still remembers (before, this summary showed up as a long English message from you). An automatic compaction during a chat adds the same divider, and the summary is filled in at the end of the turn.
 
-**自动压缩也按中文要求总结**（2026-12-10）：以前只有手动压缩带着“目标 / 偏好 / 决定 / 文件 / 进度”的总结要求，自动压缩用 Claude 程序默认的英文总结；现在通过 Claude 程序的压缩前钩子（PreCompact）带上同一段要求（实测：自动压缩写出的总结按这几部分分好，过时的标“已作废”、没核实的标“未核实”）。
+**Automatic compaction follows the same summary instructions** (2026-12-10): before, only manual compaction used the "goal / preferences / decisions / files / progress" structure; automatic compaction used the Claude program's default summary. Now the program's PreCompact hook supplies the same instructions (measured: the automatic summary used these sections and marked outdated conclusions "void" and unverified ones "unverified").
 
-**上下文明细**（2026-12-10，像 Claude Code 的 /context）：右上角“上下文”→“上下文明细”，一条按上限画的长条：对话内容、系统提示和工具、技能和偏好各占多少，自动压缩在哪个位置；下面列出对话内容由什么组成（工具结果、Agent 的回答、你的消息、附加信息）、最占地方的工具、每次都带着的固定部分，再给一句建议（比如工具结果太大时怎么办）。数字是 Claude 程序自己报的，不花钱。
+**Context breakdown** (上下文明细, 2026-12-10, like Claude Code's `/context`): "Context" → "Context breakdown" shows a bar scaled to the limit: how much is conversation, system prompt and tools, skills and preferences, and where automatic compaction will happen. Below: what the conversation consists of (tool results, agent answers, your messages, attachments), the tools taking the most space, the fixed part sent every time, and one suggestion (for example what to do when tool results are too big). The numbers come from the Claude program itself; it costs nothing.
 
-**闲置压缩**（默认开）：对话放着快 1 小时、缓存快过期时，趁缓存还在先压缩（重读按约 5% 价）。回来接着聊时，就不用按 2 倍价把整段内容重新写进缓存。只在窗口开着时起作用；对话内容不到 5 万 token 时不压（重写也不贵，压缩反而亏）。压完会说明花了多少、回来时大约省多少。Claude 程序自带的闲置压缩只在终端、VS Code 和 Claude 桌面版里有，通过 SDK 调用时没有，所以这里自己做了一个，规则和官方一致（1 小时缓存、离开约 1 小时、缓存过期前压缩）。
+**Idle compaction** (on by default): when a chat has been idle for almost an hour and the cache is about to expire, it compacts while the cache is still warm (re-reading at about 5% of the price). When you come back, the whole chat doesn't have to be written into the cache again at 2×. Works only while the window is open; chats under 50K tokens aren't compacted (rewriting them is cheap, compacting would cost more). Afterwards it tells you what it cost and roughly what you save. The Claude program's own idle compaction exists only in the terminal, VS Code and the Claude desktop app, not through the SDK, so this app has its own with the same rules (1-hour cache, about an hour away, compact before the cache expires).
 
-**为什么“长对话贵”和“命中率高省钱”不矛盾**：每次请求都要把整个对话重发一遍。缓存让重复的部分只收约 5%，但 5% 乘的是整段长度。15 万 token 的对话，每次请求光重读就要约 $0.03（Opus），2 万 token 的只要 $0.004。所以：同一件事接着做，留在原对话；换一件事，开新对话。
+**Why "long chats are expensive" and "a high hit rate saves money" are both true**: every request resends the whole chat. The cache charges about 5% for the repeated part, but 5% of the whole length. A 150K-token chat costs about $0.03 per request just for re-reading (Opus); a 20K one costs $0.004. So: keep working on the same thing in the same chat; for something new, start a new chat.
 
-### 其他入口
+### Other entry points
 
-| 文件 | 作用 |
+| File | What it does |
 |---|---|
-| `chat.bat` / `resume.bat` | 命令行版对话（和界面同一套配置）/ 接着上次的对话。命令行版按 Ctrl+C 会退出整个程序（没法只停这一轮），下次双击 `resume.bat` 接着做 |
-| `batch.bat` | 批量处理，打五折：把文件放进 `batch/input/`，要求写在 `batch/prompt.txt` 里，结果在 `batch/output/`。`batch/input/` 里自带一个示例文件（示例-省钱小贴士.txt），处理自己的文件前先删掉它；某个文件没处理成功时，结果里会写原因 |
-| `check.bat` | 检查环境 |
-| `test.bat` | 自检：几百项检查（安全规则、花费上限、存档撤销、报错提示、界面后台……），不连 Anthropic、不花钱，约 15 秒，也不会在你的对话历史和日志里留下东西。改过代码或升级之后跑一下 |
-| `setup.bat` | 安装或修复（可以重复运行） |
+| `chat.bat` / `resume.bat` | Command-line chat (same settings as the app) / continue the last chat. Ctrl+C in the command-line version exits the whole program (it can't stop just one turn); double-click `resume.bat` to continue |
+| `batch.bat` | Batch processing at half price: put files into `batch/input/`, write the instructions in `batch/prompt.txt`, results go to `batch/output/`. `batch/input/` contains one sample file (示例-省钱小贴士.txt); delete it before processing your own files. Failed files get a reason in the results |
+| `check.bat` | Check the environment |
+| `test.bat` | Self-test: hundreds of checks (security rules, spending caps, snapshots and undo, error messages, the app backend…). It doesn't contact Anthropic, costs nothing, and leaves nothing in your chat history or logs. Run it after changing code or updating |
+| `setup.bat` | Install or repair (safe to rerun) |
 
 ---
 
-## 这套配置怎么省钱
+## How this setup saves money
 
-| 设计 | 效果 |
+| Design | Effect |
 |---|---|
-| 分工：主 agent（默认 Opus 5.5）负责思考和检查；读大量文件交给 Haiku 5.5；查资料、执行交给 Sonnet 5.5 | Haiku 比 Opus 便宜 40 倍 |
-| 帮手只交回简短结论（150~300 字），不交回整个过程 | 主对话的上下文不会膨胀 |
-| 上下文默认 40 万（到约 36.7 万自动压缩，右上角可切换 10 万～100 万、看明细）；超过 12 万提醒你换件事时开新对话；可以一键手动压缩，按"目标 / 偏好 / 决定 / 文件 / 进度"的结构总结（自动压缩也是） | 长对话每次请求不会越来越贵 |
-| 闲置压缩：对话放着快 1 小时、缓存快过期时先压缩（实测能跑通，压完说明花了多少、省了多少） | 隔一阵回来接着聊，不用按 2 倍价把整段内容重写进缓存 |
-| 系统提示和工具列表保持稳定，每轮显示缓存命中率 | 重复内容只按约 5% 的价格计费 |
-| 去掉用不到的 Claude Code 自带编程技能、git 提交说明和自动记忆 | 实测每次请求少带约 3,800 token（-19%） |
-| 只留一个命令行工具（Bash）：PowerShell 工具的说明有 3000 token，是 Bash 的三倍多，用得反而更少；要用 PowerShell 时在 Bash 里调用 | 实测每次请求再少约 3,100 token（16,360 → 13,256，-19%）；中文文件名、Excel、转 PDF、Word 技能照常 |
-| 提示缓存保留 1 小时（默认 5 分钟） | 看一看、想一想再回复，缓存还在；一小时内开新对话也能复用 |
-| 但排队的目标里，后面还排着下一个的，缓存只保留 5 分钟 | 它做完马上换新对话做下一个，这个对话的缓存用不上了，写缓存按 1.25 倍而不是 2 倍收（实测：自动跑的审查每轮省 $0.4～0.6）。最后一个目标、你自己发的话照样 1 小时。目标做完不再弹“上下文很长、建议开新对话”的提示（下一个目标本来就在新对话里） |
-| 但帮手和压缩总结这类一次性请求的缓存只保留 5 分钟 | 它们不会隔几分钟再接着用，写缓存按 1.25 倍而不是 2 倍收（实测） |
-| 外接工具（浏览器、查文档）按需加载 | 平时不占 token，用到时才调出来 |
-| 读文档先用 markitdown 转成纯文本 | 比直接读 Word / PDF 省很多 token |
-| 命令输出最多读回 15000 字符 | 大段日志不会塞满上下文 |
-| 帮手不能再派帮手，同时最多 5 个；禁止复制整段对话的 fork | 防止一个问题膨胀成很贵的 agent 树 |
-| 单个对话有花费上限（默认 $20，由 Claude 程序自己执行，帮手的花费也算在内，实测到点就停）；到了上限再发消息会直接拦下，不再多花一次请求 | 一个对话最多花 $20 出头（参考：Opus 做一次中等的代码审查约 $1.7） |
-| /goal 目标预算（默认 $10，不能超过单个对话上限）：花到 90% 不再继续，到 100% 立刻停；最多继续 10 次，连续 3 次卡在同一处就停 | 目标不会自己没完没了地跑 |
-| 每月花费上限（默认等于每月额度）：整个程序这个月花到这个数，就不再发新消息；用到额度的 80% 时提醒 | 额度用完以后不会刷到 Console 里绑定的银行卡 |
-| 每日花费上限（默认 $20，填 0 不限）：今天花到这个数，就不再发新消息，正在做的目标停下，排队的目标不再开始；第二天自动恢复。左下角显示今天用了多少 | 一天之内不会把整月额度用掉一大块 |
-| 自动起标题、环境检查都用 Haiku | 每次不到 0.01 美分 |
-| 批量处理接口 | 五折 |
-| 换思考强度前先提醒要多花多少（实测：Opus 换档会让对话部分的缓存重写一次，Haiku 不会） | 不会不知不觉多花钱；刚开新对话或刚压缩完换档最省 |
-| Haiku 一次输入超过 10 万 token 时按高一档价格估算 | 实时花费和目标预算更准 |
+| Division of labour: the main agent (Opus 5.5 by default) thinks and checks; reading lots of files goes to Haiku 5.5; research and execution to Sonnet 5.5 | Haiku is 40× cheaper than Opus |
+| Helpers return short conclusions (150–300 characters), not their whole process | The main chat's context doesn't balloon |
+| Context 400K by default (auto-compacts at about 367K; switch 100K–1M at the top right, with a breakdown); a reminder above 120K to start a new chat for a new topic; one-click manual compaction with a "goal / preferences / decisions / files / progress" summary (automatic compaction too) | Requests in long chats don't keep getting more expensive |
+| Idle compaction: compact before the cache expires when a chat sits for almost an hour (tested; reports cost and savings) | Coming back later doesn't rewrite the whole chat into the cache at 2× |
+| Stable system prompt and tool list; cache hit rate shown every turn | Repeated content is billed at about 5% |
+| Claude Code's built-in coding skills, git commit instructions and auto memory are turned off | Measured: about 3,800 fewer tokens per request (−19%) |
+| Only one shell tool (Bash): the PowerShell tool's description is 3,000 tokens, three times Bash's, and it was used less; PowerShell is called from Bash when needed | Measured: another ~3,100 fewer tokens per request (16,360 → 13,256, −19%); Chinese file names, Excel, PDF conversion and the Word skill still work |
+| Prompt cache kept for 1 hour (default is 5 minutes) | You can read and think before replying and the cache is still there; new chats within the hour reuse it too |
+| But queued goals that have another goal behind them keep the cache only 5 minutes | The next goal starts in a new chat anyway, so the cache wouldn't be reused; writes cost 1.25× instead of 2× (measured: $0.4–0.6 saved per automatic review). The last goal and your own messages keep 1 hour |
+| One-off requests such as helpers and compaction summaries keep the cache 5 minutes | They aren't continued minutes later; writes cost 1.25× instead of 2× (measured) |
+| External tools (browser, docs) load on demand | No tokens until used |
+| Documents are converted with markitdown first | Much cheaper than reading Word / PDF directly |
+| Command output is read back up to 15,000 characters | Huge logs don't fill the context |
+| Helpers can't start helpers; at most 5 at once; forks that copy the whole chat are disabled | One question can't grow into an expensive agent tree |
+| Per-chat spending cap (default $20, enforced by the Claude program itself, helper spend included, stops on the spot in tests); messages after the cap are refused without another request | A chat costs at most a little over $20 (for reference: one medium code review with Opus is about $1.7) |
+| /goal budget (default $10, at most the per-chat cap): no continuation at 90%, immediate stop at 100%; at most 10 continuations, stop after 3 stalls in a row | Goals can't run forever |
+| Monthly cap (defaults to the monthly credit): once the app has spent this much this month, no new messages; a reminder at 80% | Spending doesn't spill onto the bank card linked in the Console |
+| Daily cap (default $20, 0 = no limit): at today's cap no new messages, the running goal stops, queued goals don't start; resets the next day. Today's spend is shown at the bottom left | One day can't eat a big part of the month |
+| Auto titles and environment checks use Haiku | Under 0.01 cents each |
+| Message Batches API | Half price |
+| A warning with the extra cost before changing effort (measured: on Opus it rewrites the conversation part of the cache once; on Haiku it doesn't) | No surprise costs; cheapest right after starting a new chat or compacting |
+| Haiku inputs over 100K tokens are estimated at the higher tier | Live cost and goal budgets are more accurate |
 
-## 针对 Claude 模型和 API 的细节
+## Details specific to Claude models and the API
 
-记账上实测出来、已经处理好的几个坑：
+Accounting pitfalls found by measurement and handled:
 
-- **接着旧对话时，Claude 程序会恢复这个对话的累计花费**（重新连接、换模型 / 思考强度 / 上下文大小、从历史里打开都会这样），之后报告的累计数从那里接着加。以前当成从 0 开始，会把之前的花费再记一遍；现在以对话记录里最后一条累计数为起点，只记新增的。
-- **点停止时被打断的那次请求，Claude 程序自己的累计花费不算**，但 API 照样收已经处理的部分。现在按实时数据补记：输入和缓存按请求开始时报告的算，输出按已经流出来的字数估。
-- **结论里的数字要算出来**：主模型的规则里写了“造价、概率、要多少年这类数字能算就写个小脚本按代码或数据算，推算的频率写明是估算”。来由：用它只读审查一个游戏项目 13 次、每条结论再逐行核对（114 条：属实 63、部分属实 41、不属实 10），错的主要是心算的数字和没实测就说“几乎不会发生”。验收员只看汇报和文件清单，查不出这类错，所以加了验收后的自动核对（核对员同样要求用一行 python 重算每个数字）。
-- **目标的花费记在 logs/goals.jsonl**：每个目标结束时记一行（模型、结果、花了多少、核对没有），开工前按它估钱够不够。第一次用时，会从以前的对话记录里把第一句是“目标：……”的对话补记进来（不知道当时做没做完，花费按整个对话算，只是大概）。
-- **重新连接本身不丢缓存**（实测 Haiku、Opus：换上下文大小后，之前的内容照样从缓存读）。只有命令行版“问一句就退出、下次 /resume”时，Claude 程序会重建第一条消息附带的环境信息，第一句之后的内容要重写一次缓存。
-- **压缩总结的请求不写进对话记录**：请求明细里按累计花费推算这部分（见上面）。压缩前刚自动清理过旧的工具结果、或者刚重新连接过时，压缩可能接不上缓存，要按全价重读一遍。
+- **When a chat is resumed, the Claude program restores its cumulative cost** (on reconnects, model / effort / context changes, opening from history) and keeps counting from there. Treating it as starting from 0 would count earlier spend twice; the app now starts from the last cumulative value in the transcript and records only the increase.
+- **The request interrupted by Stop is not in the Claude program's cumulative cost**, but the API still charges for what was processed. The app records it from live data: input and cache as reported at the start, output estimated from the streamed text.
+- **Numbers in conclusions must be computed**: the main model's rules say to compute costs, probabilities and durations with a small script from the code or data, and to label estimated frequencies as estimates. Why: in 13 read-only reviews of a game project with every claim checked line by line (114 claims: 63 true, 41 partly true, 10 false), the errors were mostly mental arithmetic and untested "almost never happens" claims. The judge only sees the report and the file list and can't catch these, hence the automatic check after acceptance (checkers also recompute every number with a line of Python).
+- **Goal costs are logged in `logs/goals.jsonl`**: one line per finished goal (model, result, cost, checked or not), used for the cost estimate before starting. On first use, past chats whose first message starts with "目标：" ("Goal:") are back-filled (outcome unknown; cost is the whole chat, so it's approximate).
+- **Reconnecting doesn't lose the cache** (measured on Haiku and Opus: after a context-size change, earlier content is still read from cache). Only in the command-line version's "ask once, exit, /resume later" does the Claude program rebuild the environment info attached to the first message, so everything after it is written to the cache again.
+- **Compaction summary requests aren't in the transcript**: the Requests page estimates them from the cumulative cost (see above). If old tool results were just cleared or the program just reconnected, compaction may miss the cache and re-read at full price.
+- **Thinking summaries are visible**: from Opus 4.7 on, thinking content isn't returned by default (measured: 32 of 39 thinking blocks were empty), leaving only "thought for N seconds". The app requests the official thinking summaries, so you can open them and see what it was thinking. Summaries are often in English and cost nothing extra.
+- **Fable 5.2 is available**: currently the strongest model, twice the price of Opus, for problems Opus can't solve; the default stays Opus 5.5.
+- **Server trouble is explained**: on overload (529), rate limits (429) or network drops the Claude program retries; the app shows "Server busy, retry N in X seconds" and "Recovered" afterwards, instead of just spinning.
+- **Long tasks report progress** (from Anthropic's prompting guide for Opus 5.5): after 5 tool calls without a word to you, it is quietly reminded to say in a sentence or two where it is, at most 3 times per turn. Measured: no extra cost; Anthropic measured about half as many silent stretches.
+- **Abnormal endings are explained**: stopped by the safety system (refusal), cut off for length, or context full — each gets a plain sentence and what to do next.
+- **More reliable /goal judging**: the judge uses structured output (guaranteed valid JSON) and also sees the files the app found created or changed during the goal. Measured: 5/5 goals that delivered files judged done, 3/3 that only claimed to be done judged not done.
 
-- **看得到思考摘要**：Opus 4.7 起默认不返回思考内容（实测 39 个思考块里 32 个是空的），界面上只剩"思考了 N 秒"。这里请求官方的思考摘要，点开就能看到它这一步在想什么。摘要常是英文，不额外收钱。
-- **可选 Fable 5.2**：目前最强的模型，价格是 Opus 的两倍，留给 Opus 搞不定的难题；默认仍是 Opus 5.5。
-- **服务器繁忙时说清楚**：Anthropic 服务器过载（529）、限流（429）或网络断了，Claude 程序会自动重试；界面上显示"服务器繁忙，N 秒后第几次重试"，恢复后改成"已恢复"，不会只是干转圈。
-- **长任务会主动报进度**（来自 Anthropic 的 Opus 5.5 提示指南）：连着调了 5 次工具还没跟你说话，就悄悄提醒它用一两句中文说说做到哪了，每轮最多 3 次。实测不多花钱，Anthropic 的测量是沉默的时段少了约一半。
-- **回答没正常结束时告诉你**：被安全机制中止（refusal）、写得太长被截断、上下文装满，各给一句大白话和下一步怎么办。
-- **/goal 验收更可靠**：验收员用结构化输出（保证返回合法 JSON），还能看到程序自己查到的"目标期间新建或改动的文件"。实测：交付了文件的 5/5 判完成，只是嘴上说做完了的 3/3 判没完成。
+## Security design
 
-## 安全设计
+- **Windows security sandbox (on by default, added 2026-12-02)**: the Claude program and every command the agent runs run at Windows "low integrity level" (the same mechanism browsers use for their sandbox; no admin rights needed):
+  - `.env` and the app's token file carry a "low-integrity processes may not read" label, and the app's memory can't be opened either. **Whatever the spelling or program, Windows simply refuses** (measured: string-built paths, full paths, copying, reading memory, reading the token — all denied). Before, only the command text was checked, and new spellings always got through.
+  - The Claude program doesn't get the real key either: the real key stays in the app backend; the Claude program gets a stand-in token, and requests go through a local proxy that swaps in the real key. The proxy only accepts the Claude program the app started; the agent using the stand-in itself is refused.
+  - It can only change things in the workspace folder (and the Claude program's own transcript folder); the program folder and tool environments are read-only to it; Python packages have to go into the workspace.
+  - Costs: commands use PowerShell (Git Bash can't start at low integrity); inside the sandbox the browser tool uses Playwright's headless Chromium (Edge can't start at low integrity) — it can open pages, click and take screenshots, there's just no visible window (since 2026-12-10; before, the sandbox had no browser). Switching to your own folder adds a "sandbox may write" label to it (affects only low-integrity programs).
+  - **No start if it isn't ready** (2026-12-10): if the sandbox is on but not ready (for example the workspace is on a drive that doesn't support the labels), the agent doesn't start; the chat explains why, with "Open settings" (打开设置) and "Retry" (重试) buttons. The command-line version refuses too. Before, it silently ran without the sandbox and only showed a note. To use it anyway, turn the sandbox off in Settings → More settings (then it runs the old way: dangerous actions are blocked only by checking command text).
+  - Other places on your PC that hold secrets get the same label: `~/.claude` (Claude Code's login and file backups), `~/.claude.json`, `~/.ssh`, `~/.aws` (skipped if missing; labelled on the next start if they appear later). Your own programs are unaffected; only sandboxed ones can't read them.
+- **Billed only through the API key**: the app uses its own config directory `.claude-home`, can't see your Claude desktop / Claude Code login, and never uses your subscription.
+- **Two approval modes** (like Claude Code's auto and bypass permissions): smart (default: safe actions go ahead, risky ones ask you) / allow all (never asks). Switch below the input box at any time, effective immediately. Both keep the baseline: dangerous commands, reading secrets and changing the app's own files are blocked in every form the checks recognize (see "Command rules" and "API key protection" below — these checks look at command text and can't stop programs the agent writes itself). Questions and plans still wait for you.
+- **Smart mode is the Claude program's own** (the auto-mode classifier): reading files and editing inside the workspace go ahead; commands are judged by it. Measured: 0 false blocks in 24 everyday actions (making folders, installing libraries, deleting named files, downloading pages, bulk cleanup, running scripts); on the first-party API the server does this review, with no separate classifier charge. When it occasionally blocks a step, the app explains in plain words what was blocked and why, and for allowed cases offers "Allow this step and let it retry" (允许这一步，让它重试) (the official approach: naming the step yourself counts as explicit consent; red lines such as sending data out can't be allowed). Blocks are logged to `logs/blocked.log`.
+- **Command rules** (inspired by Codex Rules, active in both modes):
+  - Simple read-only commands are allowed automatically: listing files, viewing content, `git status`, version checks. Anything with `&`, `$`, brackets, wildcards, `..` or absolute paths doesn't count as simple.
+  - Dangerous commands are always blocked: deleting whole drives / user folders / system folders / the app's own files, formatting, registry edits, startup tasks, downloading and running scripts, reading the API key.
+- **API key protection**: the key is given only to the Claude program itself (through `app/key_helper.py`), not put into environment variables, so the agent's commands can't inherit it. The agent's read, write and search tools and its commands can't touch the app's own folder (`.env`, transcripts, logs) or secret folders like `.ssh`, and commands mentioning those places are blocked. To be clear: these checks look at paths and command text and can't stop a program the agent writes, so what really stops key reading is the sandbox above. With the sandbox off, programs the agent writes have your account's permissions and can read your files. Don't use "allow all" on untrusted web pages or files; preferably link the key only to credits, not a bank card, so a leak is limited; you can revoke it in the Console at any time.
+- **Opening files**: documents, spreadsheets, images and web pages open directly; files that run when double-clicked (`.bat`, `.vbs`, `.py`, `.exe`…) are only selected in their folder, and you decide.
+- **Protected snapshots**: the snapshot git repositories live in `.claude-home/snapshots`, which the sandboxed agent can neither read nor change. The app's own snapshot commands use only the app's git settings, run no hooks, and don't look into git repositories nested inside the workspace (found 2026-12-03: when snapshots lived in `workspace/.git`, the sandboxed agent could replace it with a repository containing a "filter" program that the app would then run outside the sandbox).
+- **Different path spellings are recognized**: `~/…`, Git Bash `/c/…`, Windows short names (`CLAUDE~1`), `?` / `*` standing for characters, a leading space — reads, searches and commands aimed at the program folder or key files are blocked; searches can't cover the whole user folder or AppData (found in the 2026-11-26 full audit, all covered by tests).
+- **Unescape the bash way first** (found in the 2026-12-02 review): commands run in Git Bash, where `.\.` is `..` and `.e\nv` is `.env`. Before checking, escapes, `$'..'`, simple variables, `$((arithmetic))` and `{a,b}` are expanded; relative paths with `..` are resolved; commands with escapes outside quotes are no longer allowed automatically.
+- **Skills can't be a back door**: `` !`command` `` in skill or custom-command bodies is disabled (`disableSkillShellExecution`); skill files can't be written with `hooks` or `allowed-tools`, and commands can't write into `.claude/skills` or `.claude/commands` (none of these pass this app's checks). Ordinary skills (instructions + scripts) still work.
+- **Folders with their own Claude settings or skills ask first**: switching to a folder containing `.claude/settings.json`, `.mcp.json`, or anything in `.claude/skills`, `commands` or `agents` warns you first (hooks and skill commands in there run directly, without this app's checks); it switches only after you confirm.
+- **Local URLs open in the system browser**: links to 127.0.0.1 / localhost in answers (short forms like `127.1` or `2130706433` included) don't open inside the app window, so the window's token can't leak to a local service the agent started; the browser tool can't open local files via `file://`.
+- **Automatic snapshots**: every turn takes a local git snapshot of the workspace — one-click undo, no tokens. Snapshots live in `.claude-home/snapshots`; nothing is put into your folder and its own git is left alone (old `workspace/.git` snapshots are moved there automatically on first start, and undo and history keep working).
+- **Hardened local server**: listens only on 127.0.0.1, checks Host and Origin (for the API and the live connection), the API requires a token; the page has a Content Security Policy, and remote images in model answers don't load automatically.
+- **Code reviews**: the backend and frontend were reviewed independently; dependencies were checked with pip-audit / npm audit with no known vulnerabilities. Further rounds: a full audit on 2026-11-26 (security, money and accounting, goal flow, UI, install docs: 58 unique findings, 54 fixed after verification); the assistant reviewing its current version on 2026-12-02; `/audit` reviews of an old version on 2026-12-03 and of the goal flow and UI on 2026-12-05 (63 items, 0 found wrong by checking), plus a scheduled review every other day. Everything still present was fixed. The review reports stayed on the author's machine and are not in this repository.
 
-- **Windows 安全沙盒（默认开，2026-12-02 加）**：Claude 程序和 Agent 跑的所有命令都在 Windows 的“低完整性级别”下运行（浏览器沙盒用的同一个机制，不用管理员权限）：
-  - `.env`、界面口令文件打了“低级别程序不准读”的标记，助手后台的内存它也打不开。**不管换什么写法、自己写什么程序，Windows 都直接拒绝**（实测拼字符串读、用完整路径读、复制、读内存、读口令全部被拒）。以前只靠检查命令文字，总有新写法能绕过。
-  - Claude 程序也不拿真 key：真 key 只在助手后台，Claude 程序拿一个替身口令，请求经本机转发换上真 key；转发只认助手启动的那个 Claude 程序，Agent 拿替身口令自己去用会被拒。
-  - 它只能改工作文件夹（和 Claude 程序自己的对话记录文件夹）里的东西，程序文件夹、工具环境改不了；装 Python 包要装到工作文件夹里。
-  - 代价：命令改用 PowerShell（Git Bash 在低级别下起不来）；浏览器工具在沙盒里用 Playwright 自带的无界面 Chromium（Edge 在低级别下起不来），能打开网页、点按钮、截图，只是看不到窗口（2026-12-10 起；以前沙盒里没有浏览器）。换到你自己的文件夹时，会给它加一个“沙盒可写”的权限标记（只影响低级别的程序）。
-  - **没准备好就不启动**（2026-12-10）：沙盒开着却没准备好（比如工作文件夹在不支持权限标记的磁盘上），Agent 不启动，对话里说明原因，带“打开设置”和“重试”两个按钮；命令行版同样不启动。以前会悄悄退回不进沙盒的方式接着跑，只提示一句。要先用起来，可以在 设置 → 更多设置 里把沙盒关掉（就按原来的方式跑：只靠检查命令文字拦危险操作）。
-  - 你电脑上别的存密钥的地方也加了同样的标记：`~/.claude`（Claude Code 的登录信息和文件备份）、`~/.claude.json`、`~/.ssh`、`~/.aws`（不存在的跳过，以后出现了下次启动时标上）。你自己用的程序不受影响，只有沙盒里的读不到。
-- **只用 API key 计费**：程序使用独立的配置目录 `.claude-home`，看不到 Claude 桌面版 / Claude Code 的登录，不会动用订阅额度。
-- **命令审批两档**（对应 Claude Code 的 auto 和 bypass permissions）：智能判断（默认：安全的直接做，有风险的才问你）/ 全部放行（不再问你），输入框下面随时切换，马上生效。两档都保留底线：危险命令、读密钥、改程序自己的文件，能认出来的写法一律拦下（见下面的“命令规则”和“API key 保护”：检查看的是命令文字，挡不住 Agent 自己写程序去绕），它向你提问和提交方案时照样等你。
-- **智能判断是 Claude 程序自带的**（auto mode 判断器）：读文件、在工作文件夹里改文件直接放行，命令交给它判断。实测 24 次日常操作（建文件夹、装库、删指定文件、下载网页、批量清理、跑脚本）一次都没误拦；在官方 API 上由服务器顺带审查，账单里没有单独的判断器费用。它偶尔拦下一步时，界面会用大白话说清楚拦了什么、为什么，能放行的给一个"允许这一步，让它重试"按钮（官方做法：你亲口点名这一步就算明确同意；"把数据发到外面"这类红线不能放行），并记到 `logs/blocked.log`，以后同类拦截多了再针对性地调教它。
-- **命令规则**（借鉴 Codex Rules，不管哪一档都生效）：
-  - 简单的只读命令自动放行：列文件、看内容、`git status`、查版本等。带 `&`、`$`、括号、通配符、`..`、绝对路径的不算简单。
-  - 危险命令一律拦下：删除整个磁盘 / 用户目录 / 系统目录 / 程序自己的文件、格式化、改注册表、建开机任务、下载脚本直接运行、读取 API key。
-- **API key 保护**：key 只交给 Claude 程序本身（通过 `app/key_helper.py`），不放进环境变量，Agent 运行的命令继承不到；Agent 的读写、搜索工具和命令都不能碰程序自己的文件夹（`.env`、对话记录、日志）和 `.ssh` 这类存密钥的文件夹，提到这些地方的命令也会被拦下。要说清楚的一点：这些检查看的是路径和命令文字，挡不住 Agent 自己写的程序，所以真正挡住读 key 的是上面的安全沙盒；关掉沙盒时，Agent 自己写的程序和你的账号权限一样，能读到你电脑上的文件。对来路不明的网页、文件，别开"全部放行"；key 最好只绑额度、不绑银行卡，万一泄露损失也有限，在 Console 里随时可以作废。
-- **打开文件**：文档、表格、图片、网页可以直接打开；`.bat`、`.vbs`、`.py`、`.exe` 这类双击会运行的文件只在文件夹里选中，由你决定。
-- **保护存档**：自动存档的 git 仓库放在 `.claude-home/snapshots`，安全沙盒里的 Agent 读不到也改不了；程序自己存档时只用程序自己的 git 设置，不运行钩子，也不进到工作文件夹里套着的别的 git 仓库里看（2026-12-03 发现：以前默认文件夹的存档在 `workspace/.git`，沙盒里的 Agent 能把它换成自己建的、带“过滤程序”的仓库，程序下一轮存档时就替它在沙盒外面运行了这个程序）。
-- **换路径写法也认得出**：`~/…`、Git Bash 的 `/c/…`、Windows 短文件名（`CLAUDE~1`）、用 `?` `*` 代替几个字、前面多个空格，指向程序文件夹或密钥文件的读、搜、命令都拦；搜索范围不能是整个用户文件夹或 AppData（2026-11-26 全盘审查时找到这些绕法，都补上了测试）。
-- **按 bash 的规矩先还原再查**（2026-12-02 审查找到）：命令在 Git Bash 里跑，`.\.` 就是 `..`、`.e\nv` 就是 `.env`。现在检查前先把转义、`$'..'`、简单变量、`$((算式))`、`{a,b}` 都还原一遍；带 `..` 的相对路径也算出真实位置；引号外面用了转义的命令不再自动放行。
-- **技能文件不能当后门**：技能、自定义命令正文里的 `` !`命令` `` 关掉不运行（设置 `disableSkillShellExecution`）；写技能文件时不能带 `hooks`、`allowed-tools`，也不能用命令往 `.claude/skills`、`.claude/commands` 里写（这些都不经过本程序的检查）。普通技能（说明 + 脚本）照常能写、能用。
-- **自带 Claude 设置或技能的文件夹先问你**：换到一个里面有 `.claude/settings.json`、`.mcp.json`，或者 `.claude/skills`、`commands`、`agents` 里有东西的文件夹时会先提醒（里面的钩子、技能命令会直接运行，不经过本程序的检查），你确认了才换。
-- **本机网址用系统浏览器打开**：回答里指向 127.0.0.1 / localhost 的链接（`127.1`、`2130706433` 这类简写也认）不在助手窗口里打开，免得窗口里的口令被带到 Agent 起的本机服务上；浏览器工具也不能用 `file://` 打开本机文件。
-- **自动存档**：每轮都用本地 git 给工作文件夹拍快照，一键撤销，不花 token。存档放在 `.claude-home/snapshots`，不往工作文件夹里放任何东西，也不碰你文件夹原来的 git（默认文件夹以前的存档在 `workspace/.git`，新版第一次启动时自动搬过去，撤销和历史接着用）。
-- **本机服务加固**：只监听 127.0.0.1，检查 Host 和 Origin（接口和实时连接都查），接口必须带口令；页面有内容安全策略（CSP），模型回答里的网络图片不会自动加载。
-- **代码审查**（下面提到的审查报告都留在作者本机的 workspace 里，没有放进仓库）：后台和前台都做过独立审查，依赖包用 pip-audit / npm audit 检查过，没有已知漏洞。2026-11-26 又做了一次全盘审查（安全、花钱记账、目标流程、界面、安装文档五块，去重后 58 条，核实后修了 54 条，详见 `workspace/output/Claude助手全盘审查-1126.md`）。2026-12-02 让助手自己审现在这一版（目标流程、安全、界面、命令行和安装四块，`workspace/output/审助手现版-*.md`），核实后把现在还在的问题修了。2026-12-03 用 /audit 分头审旧版代码（`workspace/output/审助手-安全-分头审.md`、`审助手-花钱-分头审.md`），对照现在这一版又修了一批：存档的 git 仓库挪到沙盒碰不到的地方；账本被清空、被 Excel 改了时间写法、另存成别的编码、读不了时，花费上限按“已经到了”处理并说清楚怎么恢复（以前算成 $0，上限静默失效）；几个程序同时记账不再丢行；点 `//主机/共享` 链接不再卡住后台；命令行版每句话前重新读花费上限等。2026-12-05 用 /audit 审现在这一版的目标流程和界面（`workspace/output/审助手-1205-目标流程.md`、`审助手-1205-界面.md`，两份共 63 条、核对 0 条错），修了现在还在的：换模型那几秒里点“停止目标”拦不住、重试时没先占住会同时跑两轮、撤销期间排进来的话一直不发、交接时停下的目标被丢掉、方案模式里发 /goal 什么都改不了、/audit 用一般目标的预算常被截断；切换对话、正在停止时发的话退回输入框（以前悄悄丢了）；一个窗口删了对话、别的窗口跟着刷新；报错说人话、键盘能点到的地方补全等。
+## Open-source projects that inspired it
 
-## 借鉴了哪些开源项目
-
-| 来源 | 借鉴的点 |
+| Source | What was borrowed |
 |---|---|
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 稳定前缀保证缓存命中、上下文占用条、每轮列出改动的文件、带选项的提问卡片、自动起标题、本地网页界面 |
-| [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype) | 尽量少打扰：状态用大白话、平时安静、只在需要你决定时提醒；帮手的回报要短 |
-| [@deepseek-ai/libreoffice-kit](https://github.com/deepseek-harness/libreoffice-kit) | `dsoffice`：不装 LibreOffice 也能把 Office 文件转成 PDF 或图片、重算公式 |
-| Codex 的思考摘要（`model_reasoning_summary`）、Anthropic 的 Opus 5.5 提示指南 | 界面上看得到思考摘要；长任务中途主动报进度 |
-| Claude Code 的 `/goal` | 目标模式：用 Agent SDK 的 Stop 钩子实现，加一个便宜的验收员，没完成就让它继续 |
-| Codex、xAI Grok Build | 目标预算、卡住就停、停下后可以继续 |
-| Google Antigravity、Claude Cowork、Codex | 实时计划清单（但默认收起，不学 Cowork 那种自己弹开的进度面板） |
-| GitHub Copilot CLI、Grok Build、Antigravity、豆包 | `/plan` 先出方案、批准后再动手 |
-| GitHub Copilot CLI、DeepSeek Harness、Cherry Studio | 运行中实时显示用时和花费，窗口标题显示状态 |
-| 腾讯 WorkBuddy、DeepSeek Harness | 每轮列出做好的文件，一键打开或在文件夹中显示 |
-| Kimi、腾讯 WorkBuddy | 中途换模型前提醒缓存重建要多花多少 |
-| 豆包、Kimi | 截图提问 |
-| [OpenAI Codex](https://github.com/openai/codex) | 命令规则、审批方式、长期偏好文件（AGENTS.md → `workspace/CLAUDE.md`）、改动对比、任务完成通知、在输入框旁边切换思考强度 |
-| [OpenAI Agents SDK](https://github.com/openai/openai-agents-python) / Cookbook | 结构化压缩总结、按模型统计用量、先跑廉价规则再询问用户 |
-| [OpenRouter](https://openrouter.ai) Activity 页 | 用量面板：按模型统计 token、缓存命中和花费 |
-| Aider / Cline / OpenCode / OpenHands | 自动 git 存档和撤销、交接文件 PROGRESS.md、控制上下文长度 |
-| DeepSeek 桌面客户端（dsh-desktop 等） | 单实例、关窗口后台自动退出、拖放文件 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Stable prefix for cache hits, context usage bar, changed files listed per turn, question cards with options, auto titles, local web UI |
+| [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype) | Interrupt as little as possible: plain-language status, quiet by default, alerts only when you must decide; short helper reports |
+| [@deepseek-ai/libreoffice-kit](https://github.com/deepseek-harness/libreoffice-kit) | `dsoffice`: Office to PDF or images and formula recalculation without LibreOffice |
+| Codex thinking summaries (`model_reasoning_summary`), Anthropic's Opus 5.5 prompting guide | Visible thinking summaries; progress updates during long tasks |
+| Claude Code's `/goal` | Goal mode: built on the Agent SDK's Stop hook, with a cheap judge that sends it back to work |
+| Codex, xAI Grok Build | Goal budget, stop when stuck, continue after stopping |
+| Google Antigravity, Claude Cowork, Codex | Live plan checklist (collapsed by default, unlike Cowork's self-opening progress panel) |
+| GitHub Copilot CLI, Grok Build, Antigravity, Doubao | `/plan`: plan first, act after approval |
+| GitHub Copilot CLI, DeepSeek Harness, Cherry Studio | Live time and cost while running, status in the window title |
+| Tencent WorkBuddy, DeepSeek Harness | Finished files listed per turn, open or show in folder |
+| Kimi, Tencent WorkBuddy | Warning about cache rebuild cost before switching models |
+| Doubao, Kimi | Ask with a screenshot |
+| [OpenAI Codex](https://github.com/openai/codex) | Command rules, approval modes, long-term preferences file (AGENTS.md → `workspace/CLAUDE.md`), diffs, completion notifications, effort switch next to the input box |
+| [OpenAI Agents SDK](https://github.com/openai/openai-agents-python) / Cookbook | Structured compaction summaries, usage per model, cheap rules before asking the user |
+| [OpenRouter](https://openrouter.ai) Activity page | Usage dashboard: tokens, cache hits and cost per model |
+| Aider / Cline / OpenCode / OpenHands | Automatic git snapshots and undo, PROGRESS.md handoff file, context length control |
+| DeepSeek desktop clients (dsh-desktop etc.) | Single instance, background exits when the window closes, drag and drop |
 
-### 刻意没学的
+### Deliberately left out
 
-- **多个 Agent 同时干、Agent 集群**（Kimi、Antigravity）：出错时像黑盒，看不到原因，花钱也难控制。
-- **没有底线的全自动**（Antigravity "Always Proceed"）：有用户报告过 Agent 把整个盘清空。这里就算切到"全部放行"，删整个盘、读密钥、改程序文件这类危险操作也一律拦截，每一轮都能撤销。
-- **用百分比、额度圈表示用量**（Claude Desktop、Kimi）：看不出花了多少钱。这里一律直接显示美元。
-- **技能 / 插件市场、几千个技能可选**（WorkBuddy、社区客户端）：新手挑不过来，也有安全隐患。这里只装了 9 个官方技能。
-- **强制捆绑安装、换肤、桌面宠物**（豆包浏览器、社区 DeepSeek 客户端）：纯属负担。
-- **几十个斜杠命令**（Grok Build 有约 40 个）：这里只留常用的十几个，打 `/` 就有说明。
-- **虚拟桌面 / 操控鼠标、全局划词工具条、语音、定时任务、角色助手、云端执行**：你用不到，就不做。
+- **Many agents at once, agent swarms** (Kimi, Antigravity): a black box when things go wrong, and hard to keep costs under control.
+- **Fully automatic with no baseline** (Antigravity "Always Proceed"): users have reported an agent wiping a whole drive. Here, even in "allow all", wiping drives, reading secrets and changing the app's files are always blocked, and every turn can be undone.
+- **Usage as percentages or quota rings** (Claude Desktop, Kimi): you can't see what it cost. Here it's always dollars.
+- **Skill / plugin marketplaces with thousands of skills** (WorkBuddy, community clients): too much choice for beginners, and a security risk. Only 9 official skills are installed.
+- **Bundled installs, skins, desktop pets** (Doubao browser, community DeepSeek clients): pure baggage.
+- **Dozens of slash commands** (Grok Build has about 40): only the dozen or so common ones, with descriptions when you type `/`.
+- **Virtual desktop / mouse control, global selection toolbar, voice, scheduled tasks, personas, cloud execution**: not needed, so not built.
 
-### 试过、没用的（2026-11-19、20 实测，用有标准答案的报告打分）
+### Tried, didn't help (measured 2026-11-19/20, scored against reports with known answers)
 
-- **给核对员加“把每个变量的所有调用处都追一遍”**：一份报告变好、一份变差，没有稳定的好处。
-- **Opus 照普通要求当核对员**：没比 Haiku 准，贵二十倍。（照“逐条细查”的要求、开高思考档才明显变准，这就是深度核对。）
-- **Haiku 核对员开高思考档**：和普通档差不多，贵 1.5–2.5 倍。
-- **给主模型加写结论的规矩**（说“永远、只有、一定”前先全项目搜一遍、引用文档前先打开、行号写前再看一眼）：两个功能各写两遍初稿对比，加了规矩的 33 条里 10 条要改，没加的 34 条里 11 条，几乎一样，规矩专门针对的“话说太死”一条也没少，写稿反而多花六成。初稿的准确度靠多加一条规矩改不动，靠的是写完以后的核对。
+- **Telling checkers to "trace every use of every variable"**: one report got better, one worse — no consistent gain.
+- **Opus as a checker with the normal instructions**: no more accurate than Haiku, 20× the price. (Only with the "check every claim in depth" instructions and high effort did it get clearly better — that became the deep check.)
+- **Haiku checkers at high effort**: about the same as normal, 1.5–2.5× the price.
+- **Writing rules for the main model** (search the whole project before saying "always / only / never", open a document before citing it, look again before writing a line number): two features drafted twice each; with the rules 10 of 33 items needed fixing, without 11 of 34 — practically the same; the "too absolute" errors the rules targeted didn't drop, and drafting cost 60% more. First-draft accuracy doesn't move with another rule; checking afterwards is what helps.
 
 ---
 
-## 常见问题
+## FAQ
 
-**提示"额度不足 / Credit balance too low"**
-去 <https://platform.claude.com/settings/billing> 看额度有没有到账，并确认 key 是在绑定额度的那个组织里创建的。
+**"Credit balance too low"**
+Check at <https://platform.claude.com/settings/billing> whether the credits have arrived, and make sure the key was created in the organization the credits belong to.
 
-**提示"API key 无效或已过期"**
-在界面的"设置"里粘贴一个新 key。
+**"API key invalid or expired"**
+Paste a new key in Settings.
 
-**提示"key 没绑定工作区"**
-创建 key 时 Scope 选成了 Organization。重新创建一个、Scope 选 Default 即可；或者在 设置 → 更多设置 里填工作区 ID（在 <https://platform.claude.com/settings/workspaces> 的 ID 列）。
+**"Key isn't bound to a workspace"**
+The key was created with Scope "Organization". Create a new one with Scope "Default", or enter the workspace ID in Settings → More settings (the ID column at <https://platform.claude.com/settings/workspaces>).
 
-**点了创建 key 一直转圈，最后没出来**
-刷新 key 列表页看一眼。如果新 key 已经出现在列表里，说明建好了但没显示出来，它的完整内容再也看不到了，删掉重建。还不行就换个浏览器或开无痕窗口，并暂时关掉翻译、广告拦截插件。
+**Creating a key spins forever and nothing appears**
+Refresh the key list. If the new key is listed, it was created but not shown, and its full value can't be seen anymore: delete it and create another. If that doesn't help, try another browser or a private window and temporarily disable translation and ad-blocking extensions.
 
-**本机统计的花费和 Console 不一样**
-以 Console 为准。本机只统计这套程序的用量（同一个 key 在别处用的看不到），而且是估算。在用量面板点“按网页余额校准”，填上 Console Billing 页显示的剩余额度，差多少就自动补记多少（多了也会往回减），每月上限随后按真实花费算。补记的是整个周期的差额，不算进“今天花了多少”，不会把每日上限顶满。
+**Local spend differs from the Console**
+The Console is right. The app only counts its own usage (the same key used elsewhere is invisible to it), and it estimates. Click "Calibrate from the web balance" in the dashboard and enter the remaining balance from the Console Billing page; the difference is recorded automatically (also downwards), and the monthly cap uses the real spend from then on. The correction covers the whole cycle and doesn't count toward "spent today", so it can't fill up the daily cap.
 
-**想更省钱 / 想更聪明**
-右上角换模型，输入框旁边调思考强度；默认值在"设置"里改。
+**Cheaper / smarter**
+Switch models at the top right and the effort next to the input box; change the defaults in Settings.
 
-一组实测可以参考：用 /goal 只读审查一个中型代码模块（几百行），结论都逐条对照代码核实过。
+One set of measurements for reference: read-only `/goal` reviews of a medium code module (a few hundred lines), every conclusion verified against the code:
 
-| 设置 | 每份花费 | 结果 |
+| Setting | Cost per review | Result |
 |---|---|---|
-| Opus · 中（默认） | $1.0–1.7 | 查得最细，确定的问题和存疑都最多；自己逐段读代码 |
-| Sonnet · 中 | $0.14–0.52 | 核实下来同样准确，报告短一些；会把通读交给便宜的帮手 |
-| Opus · 低 | 约 $0.27 | 会派帮手，最便宜之一，但查得明显浅 |
+| Opus · medium (default) | $1.0–1.7 | Most thorough, most confirmed and doubtful findings; reads the code itself |
+| Sonnet · medium | $0.14–0.52 | Just as accurate when verified, shorter reports; hands the reading to cheap helpers |
+| Opus · low | about $0.27 | Uses helpers, one of the cheapest, but clearly shallower |
 
-要求高、只跑一次的，用 Opus；量大、反复跑的，用 Sonnet 更划算。
+For demanding one-off work use Opus; for large or repeated runs Sonnet is better value.
 
-**"✨ 优化"值得每次都用吗？**
-不用。它省下的主要不是你那几十个字：每一轮本来就要带上几万 token 的说明和历史，你的话只占很小一部分。它的价值在于把含糊的要求说清楚，让 Agent 一次做对、少走弯路、少返工，这才是真正省钱的地方。适合长的、口语化的、要求比较多的任务；"5 的平方是多少"这种就直接发。
+**Is "✨ Optimize" worth using every time?**
+No. It doesn't save money on your few words: every turn already carries tens of thousands of tokens of instructions and history, and your message is a tiny part. Its value is making vague requests clear so the agent gets it right the first time, with fewer detours and less rework — that's where the real saving is. Use it for long, casual requests with many requirements; send "what is 5 squared" directly.
 
-**窗口打不开**
-看 `logs/gui.log`；或者先双击 `check.bat` 检查环境。
+**The window doesn't open**
+Look at `logs/gui.log`, or run `check.bat` first.
 
 ---
 
-## 文件夹说明
+## Folder layout
 
 ```
-gui.bat                 图形界面（推荐）
-chat.bat / resume.bat   命令行对话 / 接着上次的对话
-batch.bat               批量处理（五折）
-check.bat / setup.bat   检查环境 / 安装或修复
-test.bat                自检（不花钱）：确认改动没有弄坏安全规则和花费上限
-tests/                  自检用的测试
-.env                    你的设置和 API key（不要发给别人，不会提交到 git）
-app/                    程序代码：gui.py 后台、gui/ 界面、common.py 配置、ledger.py 记账、snapshots.py 存档
-app/install_extras.py   安装附加工具（setup.bat 会调用）
-app/i18n/ app/gui/i18n/  各语言的对照表（键是中文原文，没翻的句子显示英文）
-.venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   附加工具：Agent 用的 Python 库、Node 库、沙盒里的浏览器、命令行小工具（setup.bat 装，不提交到 git）
-workspace/              Agent 干活的地方（运行后生成，不提交到 git）
-  output/               Agent 交付的文件
-  uploads/              你在界面里上传的文件
-  CLAUDE.md             我的偏好（长期记忆）
-  .claude/skills/       技能包
-batch/                  批量处理的输入、要求和结果
-logs/usage.csv          每次调用的用量记录（可以用 Excel 打开看；另存时选“CSV UTF-8”，改坏了花费上限会先按到了处理）
-.claude-home/           Agent 的独立配置和对话记录，和 Claude 桌面版完全隔离
+gui.bat                 Desktop app (recommended)
+chat.bat / resume.bat   Command-line chat / continue the last chat
+batch.bat               Batch processing (half price)
+check.bat / setup.bat   Check the environment / install or repair
+test.bat                Self-test (free): makes sure changes didn't break security rules and spending caps
+tests/                  The self-tests
+.env                    Your settings and API key (never share it; not committed to git)
+app/                    Code: gui.py backend, gui/ frontend, common.py config, ledger.py accounting, snapshots.py snapshots
+app/install_extras.py   Installs the extra tools (called by setup.bat)
+app/i18n/ app/gui/i18n/  Dictionaries for each language (keys are the Chinese source text; untranslated lines show in English)
+.venv-tools/ .tools-node/ .tools-browser/ .tools-bin/   Extra tools: Python and Node libraries for the agent, the sandbox browser, command-line tools (installed by setup.bat, not committed)
+workspace/              Where the agent works (created at first run, not committed)
+  output/               Files the agent delivers
+  uploads/              Files you upload in the app
+  CLAUDE.md             My preferences (long-term memory)
+  .claude/skills/       Skills
+batch/                  Batch input, instructions and results
+logs/usage.csv          Usage log of every call (opens in Excel; save as "CSV UTF-8" — if it gets damaged, the spending caps treat themselves as reached)
+.claude-home/           The agent's own config and transcripts, fully separate from the Claude desktop app
 ```
 
-## 进阶
+## Advanced
 
-- **教它新技能**：在 `workspace/.claude/skills/技能名/SKILL.md` 里写说明；或者直接对它说"帮我做一个技能"，它会用 skill-creator。技能只在用到时才加载，平时不占上下文。
-- **加帮手或改帮手**：修改 `app/common.py` 里的 `build_agents`。
-- **改命令规则**：修改 `app/common.py` 里的 `SAFE_COMMANDS` 和 `FORBIDDEN`。
+- **Teach it a new skill**: write instructions in `workspace/.claude/skills/<skill name>/SKILL.md`, or just tell it "make me a skill" and it uses skill-creator. Skills load only when used and take no context otherwise.
+- **Add or change helpers**: edit `build_agents` in `app/common.py`.
+- **Change the command rules**: edit `SAFE_COMMANDS` and `FORBIDDEN` in `app/common.py`.
 
-## 第三方组件
+## Third-party components
 
-运行时由 `setup.bat` 安装，不包含在本仓库里：
+Installed by `setup.bat` at runtime, not included in this repository:
 
-- [claude-agent-sdk](https://github.com/anthropics/claude-agent-sdk-python)、[anthropic](https://github.com/anthropics/anthropic-sdk-python)（MIT；SDK 里自带的 Claude 程序 `claude.exe` 按 Anthropic 的使用条款提供，不是 MIT）
-- [aiohttp](https://github.com/aio-libs/aiohttp)（Apache-2.0）、[markdown-it-py](https://github.com/executablebooks/markdown-it-py)（MIT）、[python-dotenv](https://github.com/theskumar/python-dotenv)（BSD-3）、[Pygments](https://pygments.org)（BSD-2）、[Pillow](https://python-pillow.org)（MIT-CMU）
-- [anthropics/skills](https://github.com/anthropics/skills) 中的 9 个技能：docx、xlsx、pptx、pdf、frontend-design、skill-creator、doc-coauthoring、canvas-design、theme-factory（各自的许可证见技能文件夹；安装在 workspace 里，不随本仓库分发）
-- [@deepseek-ai/libreoffice-kit](https://www.npmjs.com/package/@deepseek-ai/libreoffice-kit)（MPL-2.0）、[docx](https://www.npmjs.com/package/docx)（MIT）、[pptxgenjs](https://www.npmjs.com/package/pptxgenjs)（MIT）
-- 写代码用：[ruff](https://github.com/astral-sh/ruff)（MIT）、[pytest](https://pytest.org)（MIT）、[PyYAML](https://pyyaml.org)（MIT）、[TypeScript](https://www.typescriptlang.org)（Apache-2.0）、[ESLint](https://eslint.org)（MIT）、[Prettier](https://prettier.io)（MIT）
-- 命令行：[pandoc](https://pandoc.org)（GPL-2.0 及以后版本；单独的程序，Agent 用命令调用）、[ripgrep](https://github.com/BurntSushi/ripgrep)（MIT / Unlicense）；Playwright 自带的 [Chromium](https://www.chromium.org)（BSD 等，见它文件夹里的说明）
-- MCP：[Context7](https://github.com/upstash/context7)、[微软文档 Microsoft Learn](https://learn.microsoft.com/training/support/mcp)、[DeepWiki](https://deepwiki.com)（都是远程服务，免费、不用 key；你的查询，比如库名和问题，会发给这几个服务，不发你的文件，可在设置里一起关掉）、[Playwright MCP](https://github.com/microsoft/playwright-mcp)（Apache-2.0，可选；能执行代码、上传本地文件、读写 cookie 的工具已禁用）
+- [claude-agent-sdk](https://github.com/anthropics/claude-agent-sdk-python), [anthropic](https://github.com/anthropics/anthropic-sdk-python) (MIT; the Claude program `claude.exe` bundled with the SDK is provided under Anthropic's terms of use, not MIT)
+- [aiohttp](https://github.com/aio-libs/aiohttp) (Apache-2.0), [markdown-it-py](https://github.com/executablebooks/markdown-it-py) (MIT), [python-dotenv](https://github.com/theskumar/python-dotenv) (BSD-3), [Pygments](https://pygments.org) (BSD-2), [Pillow](https://python-pillow.org) (MIT-CMU)
+- 9 skills from [anthropics/skills](https://github.com/anthropics/skills): docx, xlsx, pptx, pdf, frontend-design, skill-creator, doc-coauthoring, canvas-design, theme-factory (licenses in each skill folder; installed into the workspace, not distributed with this repository)
+- [@deepseek-ai/libreoffice-kit](https://www.npmjs.com/package/@deepseek-ai/libreoffice-kit) (MPL-2.0), [docx](https://www.npmjs.com/package/docx) (MIT), [pptxgenjs](https://www.npmjs.com/package/pptxgenjs) (MIT)
+- For coding: [ruff](https://github.com/astral-sh/ruff) (MIT), [pytest](https://pytest.org) (MIT), [PyYAML](https://pyyaml.org) (MIT), [TypeScript](https://www.typescriptlang.org) (Apache-2.0), [ESLint](https://eslint.org) (MIT), [Prettier](https://prettier.io) (MIT)
+- Command line: [pandoc](https://pandoc.org) (GPL-2.0-or-later; a separate program the agent calls), [ripgrep](https://github.com/BurntSushi/ripgrep) (MIT / Unlicense); Playwright's bundled [Chromium](https://www.chromium.org) (BSD and others, see its folder)
+- MCP: [Context7](https://github.com/upstash/context7), [Microsoft Learn](https://learn.microsoft.com/training/support/mcp), [DeepWiki](https://deepwiki.com) (remote services, free, no key; your queries such as library names and questions are sent to them, not your files; can be turned off together in Settings), [Playwright MCP](https://github.com/microsoft/playwright-mcp) (Apache-2.0, optional; tools that run code, upload local files or read/write cookies are disabled)
 
-## 许可证
+## License
 
-[MIT](LICENSE)：可以自由使用、修改、分发，包括商用，只需保留版权声明。上面列出的第三方组件按各自的许可证使用。
+[MIT](LICENSE): free to use, modify and distribute, including commercially; just keep the copyright notice. The third-party components above are used under their own licenses.
