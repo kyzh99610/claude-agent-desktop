@@ -180,7 +180,7 @@ class Chat(cli_base.ChatCase):
                 mock.patch.object(chat.asyncio, "run", run), \
                 mock.patch.object(ledger, "restored_cost", lambda sid, projects=None: (1.5, {})), \
                 mock.patch.object(ledger, "backfill_missing",
-                                  lambda tool, sid, base, model="": filled.append((sid, base)) or 1.5), \
+                                  lambda tool, sid, base, model="", *rest: filled.append((sid, base)) or 1.5), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             with self.assertRaises(SystemExit):
                 chat.main()

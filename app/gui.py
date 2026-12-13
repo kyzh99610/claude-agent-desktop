@@ -1008,7 +1008,8 @@ class Runner:
         # 新进程从 0 开始，on_result 里“累计数变小就当成从 0 开始”的规则照样算对
         self.model_prev = {}
         if base:
-            missing = await asyncio.to_thread(ledger.backfill_missing, "gui", self.session_id, base[0], self.model or "")
+            missing = await asyncio.to_thread(ledger.backfill_missing, "gui", self.session_id, base[0], self.model or "",
+                                            float(s.get("budget") or 0))     # 最多按单个对话的上限补（2026-12-13 定时审查发现）
             if missing:
                 log(f"backfill {self.session_id}: ${missing:.4f}")
                 old_total = max(old_total, ledger.session_cost(self.session_id))
@@ -3304,11 +3305,21 @@ async def api_open(request):
 LOCAL_URL = re.compile(r"^https?://(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)(?=[:/?#]|$)", re.IGNORECASE)
 
 
+def _local_host(url: str) -> bool:
+    """按浏览器的理解取主机名再看一遍：http://127.0.0.1:80@别的网站/ 前半截像本机，实际去的是 @ 后面的网站
+    （2026-12-13 定时审查发现）"""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return bool(re.fullmatch(r"127\.\d+\.\d+\.\d+|localhost|::1|0\.0\.0\.0", host))
+
+
 async def api_open_url(request):
     """回答里指向本机（127.0.0.1、localhost）的网址：用系统默认浏览器打开，不在助手窗口里打开。
     助手窗口里存着页面口令的 cookie，cookie 不分端口：Agent 在本机另起一个服务、让你点开它的预览链接，口令就会被带过去"""
     url = str((await jbody(request)).get("url", "")).strip()
-    if not LOCAL_URL.match(url) or len(url) > 2000 or any(c in url for c in "\r\n\t \"<>"):
+    if not LOCAL_URL.match(url) or len(url) > 2000 or any(c in url for c in "\r\n\t \"<>") or not _local_host(url):
         return fail(_t("只能打开本机的网页地址"))
     webbrowser.open(url)
     return ok()

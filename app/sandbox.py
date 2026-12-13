@@ -16,6 +16,7 @@ Git Bash（msys）在低级别下起不来，所以沙盒里改用 PowerShell �
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -201,20 +202,50 @@ def bundled_cli() -> Path:
     return Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude.exe"
 
 
+_HASHES: dict = {}
+
+
+def _sha256(p: Path, cache: bool = False) -> str:
+    """文件内容的 sha256。cache：程序自带的那份按（路径、大小、修改时间）记住，不用每次都算（三百多 MB）"""
+    st = p.stat()
+    key = (str(p), st.st_size, st.st_mtime_ns)
+    if cache and key in _HASHES:
+        return _HASHES[key]
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if cache:
+        _HASHES[key] = h.hexdigest()
+    return h.hexdigest()
+
+
 def agent_cli(home: Path) -> Path:
     """Claude 程序的一份副本，文件上打“低级别”标记：助手照常启动它，Windows 自动让它（和它跑的所有命令）在低级别运行。"""
     src, dst = bundled_cli(), home / "agent-bin" / "claude.exe"
-    st = src.stat()
-    if not dst.exists() or (dst.stat().st_size, int(dst.stat().st_mtime)) != (st.st_size, int(st.st_mtime)):
+    # 比内容（sha256），不只比大小和修改时间：agent-bin 在沙盒能写的地方，Agent 能换成一个大小、时间都一样的假程序，
+    # 下次启动时助手就把它当 Claude 程序跑、key 转发也认它（2026-12-13 定时审查发现）
+    if not dst.exists() or _sha256(dst) != _sha256(src, cache=True):
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name("claude.exe.new")
-        shutil.copy2(src, tmp)         # copy2 连修改时间一起复制：下次比较大小和时间就知道要不要更新
+        shutil.copy2(src, tmp)
         try:
             os.replace(tmp, dst)
         except OSError:
-            if not dst.exists():       # 旧的正在用、换不掉：先用旧的，下次再换
+            # 旧的正在用、盖不掉：以前先接着用旧的，可旧的可能就是被换过的假程序。正在运行的程序能改名：
+            # 先把它挪开再放新的；还不行就报错（沙盒没准备好，不启动），不用一个对不上的程序（2026-12-13 定时审查发现）
+            old = dst.with_name(f"claude.exe.old-{os.getpid()}-{int.from_bytes(os.urandom(4), 'big')}")
+            try:
+                os.replace(dst, old)
+                os.replace(tmp, dst)
+            except OSError:
+                tmp.unlink(missing_ok=True)
                 raise
-            tmp.unlink(missing_ok=True)
+        for stale in dst.parent.glob("claude.exe.old-*"):
+            try:
+                stale.unlink()             # 以前挪开的旧副本：不在运行了就删掉
+            except OSError:
+                pass
     set_label(dst, LOW_FILE)
     return dst
 

@@ -99,7 +99,8 @@ LIVE_PORTS = {GUI_PORT}                 # 18765 被占用时界面会换一个�
 def _port_hit(text: str) -> bool:
     """命令、网址里有没有界面的端口：前面补 0（:018765）、中间夹反斜杠（1876\\5，bash 会把 \\5 当成 5）也算
     （2026-11-30 助手审自己旧代码时找到的写法）"""
-    t = re.sub(r"[\\'\"`^]", "", str(text))
+    # 制表符、换行也去掉：浏览器会把网址里的 \t \r \n 删掉（网址标准），1876<TAB>5 实际访问的就是界面端口（2026-12-13 定时审查发现）
+    t = re.sub(r"[\\'\"`^\t\r\n]", "", str(text))
     return any(re.search(rf"(?<!\d)0*{p}(?!\d)", t) for p in LIVE_PORTS)
 # 自动存档（撤销）只给不太大的文件夹开：太大的话第一次存档很慢，还会在程序文件夹里复制一大份
 SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_BYTES = 5000, 500 * 1024 * 1024
@@ -549,6 +550,9 @@ SAFE_SUBCOMMANDS = {
 VERSION_PROGRAMS = {"python", "python3", "py", "node", "npm", "npx", "pip", "pip3", "git", "dsoffice"}
 VERSION_FLAGS = {"--version", "-v", "-V", "version"}
 DELETE_VERBS = {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri"}
+# 套在删除命令前面、不改变它干什么的词（command rm -rf ~ 照样是删用户文件夹）
+DELETE_WRAPPERS = {"command", "builtin", "exec", "env", "time", "nohup", "nice", "sudo", "xargs", "cmd", "/bin/env",
+                   "/usr/bin/env"}
 
 FORBIDDEN = [
     # format 只拦“格式化磁盘”（format C:），不拦 PowerShell 的 Format-Table / Format-List 和 git log --format
@@ -562,7 +566,8 @@ FORBIDDEN = [
     # .env.local、.env.bak 这些副本也算（以前只认 .env 本身，cat .env.local 直接放行，2026-12-03 /audit 实测）；
     # 示例配置 .env.example 这类不放密钥，照样能看
     (r"(^|[\s\\/'\"=(,:])\.env(?![\w])(?!\.(example|sample|template|dist)\b)", _t("读取或修改 .env（里面存着你的 API key）")),
-    (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b", _t("读取 API key 或 Agent 自己的配置和对话记录")),
+    # .claude-private（口令、窗口配置）以前不在这里：沙盒关着时经目录联接就能 cat 到口令文件（2026-12-13 定时审查发现）
+    (r"anthropic_api_key|sk-ant|key_helper|\.claude-home\b|\.claude-private\b|gui-token\b|gui-server\.json", _t("读取 API key 或 Agent 自己的配置和对话记录")),
     # Agent 自己的权限设置：改了就能给自己开权限、加开机自动运行的钩子（cd .claude && cat > settings.json 这种分开写的也算）
     (r"\.claude[\\/]+settings[\w.-]*\.json|\.mcp\.json|\.claude\b[^\n]*\bsettings[\w.-]*\.json"
      r"|\bsettings[\w.-]*\.json[^\n]*\.claude\b|\.claude[\\/]+agents\b", _t("修改 Agent 自己的权限设置")),
@@ -656,6 +661,14 @@ def _bash_unquote(cmd: str) -> tuple[str, bool]:
 
 def _calc(expr: str) -> str:
     """$((18000+765)) 这种算式算出结果（只认数字、括号和加减乘除）"""
+    # 十六进制 0x…、16#… 这种写法先换成十进制：以前 $((0x…)) 算不出来，拼出的界面端口查不到（2026-12-13 定时审查发现）
+    def based(m):
+        try:
+            return str(int(m.group(2), int(m.group(1))))
+        except ValueError:
+            return m.group(0)
+    expr = re.sub(r"(?<![\w#])0[xX]([0-9a-fA-F]+)", lambda m: str(int(m.group(1), 16)), expr)
+    expr = re.sub(r"(?<![\w#])(\d{1,2})#([0-9a-zA-Z]+)", based, expr)
     if "**" in expr or not re.fullmatch(r"[\d\s+\-*/%()]+", expr):
         return expr
     try:
@@ -675,6 +688,7 @@ def _shell_forms(cmd: str) -> tuple[list[str], bool]:
         new = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)",
                      lambda m: subs.get(m.group(1) or m.group(2), m.group(0)), text)
         new = re.sub(r"\$\(\(([^()]*(?:\([^()]*\)[^()]*)*)\)\)", lambda m: _calc(m.group(1)), new)   # $((18000+765))
+        new = re.sub(r"\$\[([^\[\]]*)\]", lambda m: _calc(m.group(1)), new)   # $[18000+765]：bash 的旧写法，同上
         if new == text:
             break
         text = new
@@ -691,6 +705,9 @@ def _dangerous_delete_target(token: str) -> bool:
     if not t or t.startswith("-") or re.fullmatch(r"/[a-z?]+", token.strip()):
         return False   # 参数，比如 -Recurse、/s、/q
     t = t.rstrip("\\*")
+    # ${HOME}、$USERPROFILE、/c/Users 这些写法换成认得的样子再判断（2026-12-13 定时审查发现）
+    t = re.sub(r"^\$\{(home|userprofile)\}|^\$userprofile\b", "$home", t)
+    t = re.sub(r"^\\([a-z])(?=\\|$)", r"\1:", t)
     if t in ("", "~", "$home", "$env:userprofile", "%userprofile%", "$env:systemroot", "%systemroot%"):
         return True
     if t.startswith(".."):
@@ -745,8 +762,19 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
         return "ask", ""        # 先 cd 到工作文件夹外面再干活：不自动放行（以前 cd 回用户文件夹再 cat .aws/credentials 会直接放行）
     for text in (cmd, *forms):
         for part in (p for p in re.split(r"&&|\|\||;|\||&|\n", text) if p.strip()):
-            words = part.strip().split()
-            verb = words[0].lower().strip("'\"").removesuffix(".exe")
+            # 前面套一层的也拆开看：command rm、env rm、time rm、nohup rm、( rm …、/bin/rm（2026-12-13 定时审查发现，
+            # 以前只看第一个词，这些写法在全部放行档下直接删掉了用户文件夹）
+            words, wrapped = part.strip().lstrip("( ").split(), False
+            while words:
+                w = words[0].lower().strip("'\"")
+                if w.removesuffix(".exe") in DELETE_WRAPPERS:
+                    wrapped = True
+                elif not (wrapped and re.fullmatch(r"-\S+|/[ck]", w) or re.fullmatch(r"[a-z_]\w*=\S*", w)):
+                    break
+                words = words[1:]
+            if not words:
+                continue
+            verb = re.split(r"[\\/]", words[0].lower().strip("'\""))[-1].removesuffix(".exe")
             if verb in DELETE_VERBS and any(_dangerous_delete_target(w) for w in words[1:]):
                 return "forbid", _t("删除整个磁盘、用户目录、系统目录，或者工作文件夹外面的东西")
     if escaped:
@@ -754,7 +782,9 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
     # 下面这些写法可能藏着别的命令、变量或工作文件夹外的路径：不自动放行
     # （/c/Users/… 这种 Git Bash 写法的绝对路径也算：以前被当成工作文件夹里的相对路径，cat /c/Users/你/.ssh/… 会直接放行）
     if not cmd or re.search(r"[<>$`(){}@%*?]|(?<!&)&(?!&)|\.\.|--output|(^|\s)-o(\s|$)|(^|\s|['\"])[a-z]:[\\/]|(^|\s)~"
-                            r"|(^|[\s'\"=])/[\w.-]+/|(^|[\s'\"=])\\\\", low) \
+                            # //主机/共享 也是网络共享：以前只认 \\主机，cat //主机/x 直接放行，Windows 会把登录凭据（NTLM）发过去
+                            # （2026-12-13 定时审查发现）
+                            r"|(^|[\s'\"=])/[\w.-]+/|(^|[\s'\"=])\\\\|(^|[\s'\"=])//", low) \
             or re.search(r"\b(invoke-expression|iex|start-process)\b", low):
         return "ask", ""
     for part in parts:
@@ -1006,13 +1036,16 @@ async def guard_paths(input_data, tool_use_id, context):
             if why:
                 return _deny(why)
         content = str(ti.get("content") or ti.get("new_string") or ti.get("new_source") or "")
+        edits = [e for e in (ti.get("edits") or []) if isinstance(e, dict)] if isinstance(ti.get("edits"), list) else []
+        if edits:       # MultiEdit 的内容在 edits 里：以前不看，写进去的内容一律没查（2026-12-13 定时审查时发现）
+            content = "\n".join([content, *(str(e.get("new_string") or "") for e in edits)]).strip("\n")
         # 路径里夹 ./ 的（.././.env）先收拢再查：以前写进 CLAUDE.md 的 @.././.env 导入能过（只是辅助检查，挡不住自己拼路径的程序）
         if name != "Read" and content and (SECRET_REF.search(content)
                                            or SECRET_REF.search(re.sub(r"(?<=[\\/])\.[\\/]+", "", content))):
             return _deny(_t("这段内容在读取程序自己的密钥、配置或控制台，不允许写入。"))
         if name != "Read" and content and any(
                 a.lower() == ".claude" and b.lower() in ("skills", "commands") for p in cands for a, b in zip(p.parts, p.parts[1:])) \
-                and re.search(r"(?m)^\s*(hooks|allowed[-_]tools)\s*:|!`", content):
+                and (_skill_danger(content) or _skill_danger(_after_edit(cands, ti, edits))):
             # 技能文件头里的 hooks（调用后整段对话都生效）、allowed-tools（给工具开免审批）、正文里的 !`命令`：
             # 都不经过本程序的安全检查（2026-12-02 审查发现）。普通技能（说明 + 脚本）照常能写
             return _deny(_t("技能和自定义命令文件里不能带 hooks、allowed-tools 或 !`命令`（它们不经过安全检查）。"))
@@ -1023,11 +1056,49 @@ async def guard_paths(input_data, tool_use_id, context):
             if name != "Read" and any(part != part.rstrip(". ") for part in p.parts[1:]):
                 return _deny(_t("文件名、文件夹名结尾不能是点或空格（Windows 会悄悄去掉，实际写到的不是这个名字）。"))
             parent = p.parent.name.lower()
+            # .claude/agents 下面的子文件夹也算（以前只认 agents 这一层，agents/sub/a.md 能写，2026-12-13 定时审查发现）
             if name != "Read" and (re.fullmatch(r"settings[\w.-]*\.json", p.name.lower()) and parent == ".claude"
                                    or p.name.lower() == ".mcp.json"
-                                   or parent == "agents" and p.parent.parent.name.lower() == ".claude"):
+                                   or any(a.lower() == ".claude" and b.lower() == "agents"
+                                          for a, b in zip(p.parts, p.parts[1:-1]))):
                 return _deny(_t("这是 Agent 自己的权限设置文件，改了就能给自己开权限，不允许修改。"))
     return {}
+
+
+def _skill_danger(text: str, keys: str = r"hooks|allowed[-_]tools", body: bool = True) -> bool:
+    """技能、命令文件里有没有不经过安全检查就生效的东西：文件头里的 hooks / allowed-tools、正文里的 !`命令`。
+    文件头按 YAML 的各种写法认：加引号的 "hooks":、{name: x, hooks: …} 这种一行写法、\\x68ooks 这种转义
+    （以前只认顶格的 hooks:，换个写法就能过；2026-12-13 定时审查发现）。正文里的“React hooks: …”这类普通文字不算。"""
+    if not text:
+        return False
+    if body and "!`" in text:
+        return True
+    if re.search(rf"(?mi)^\s*({keys})\s*:", text):
+        return True
+    m = re.match(r"﻿?\s*---[ \t]*\r?\n(.*?)(?:\r?\n---|\Z)", text, re.S)
+    if not m:
+        return False
+    head = re.sub(r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})",
+                  lambda x: chr(int(x.group(1) or x.group(2) or x.group(3), 16)), m.group(1))
+    # 键的位置：行首（前面可以有空格、"? "、"- "），或者一行写法里 { 、逗号后面；值里的文字（description: "React hooks: …"）不算
+    return bool(re.search(rf"(?mi)(^|[{{,])[ \t]*(?:[?-][ \t]+)?[\"']?({keys})[\"']?[ \t]*:", head))
+
+
+def _after_edit(cands: list[Path], ti: dict, edits: list[dict]) -> str:
+    """Edit / MultiEdit 改完以后整个文件的样子：分两次改、把 hooks 和冒号分开写进去也认得出来。读不到就返回空"""
+    if "old_string" not in ti and not edits:
+        return ""
+    for p in cands:
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for e in ([ti] if "old_string" in ti else []) + edits:
+            old, new = str(e.get("old_string") or ""), str(e.get("new_string") or "")
+            if old:
+                text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        return text
+    return ""
 
 
 def _scope_problem(scope: Path) -> str | None:
@@ -1383,7 +1454,10 @@ SANDBOX_APP_DATA = [
 
 
 # 项目设置里会自己运行命令、改 key 去向的项：沙盒关着时 Claude 程序在普通级别下照着做，不经过本程序的检查和审批
-RISKY_SETTINGS = ("hooks", "env", "apiKeyHelper", "statusLine", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper")
+RISKY_SETTINGS = ("hooks", "env", "apiKeyHelper", "statusLine", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper",
+                  # 2026-12-13 定时审查发现：这几项会自动接上项目里的 MCP 服务、插件（插件能带钩子），或者每次补全时运行命令
+                  "enableAllProjectMcpServers", "enabledMcpjsonServers", "enabledPlugins", "extraKnownMarketplaces",
+                  "fileSuggestion")
 
 
 class UnsafeProjectSettings(RuntimeError):
@@ -1409,19 +1483,23 @@ def project_hazards(folders) -> list[str]:
                 continue
             try:
                 d = json.loads(f.read_text(encoding="utf-8-sig"))
-                risky = not isinstance(d, dict) or any(k in d for k in RISKY_SETTINGS)
+                perms = d.get("permissions") if isinstance(d, dict) else None
+                # 权限里设成“全部放行”、或者额外放开工作文件夹外面的目录，也算（2026-12-13 定时审查发现）
+                risky = not isinstance(d, dict) or any(k in d for k in RISKY_SETTINGS) or isinstance(perms, dict) and (
+                    perms.get("defaultMode") == "bypassPermissions" or bool(perms.get("additionalDirectories")))
             except (OSError, ValueError):
                 risky = True        # 读不懂的也算：Claude 程序可能读得懂
             if risky:
                 found.append(str(f))
-        for sub, pattern in (("skills", "*/SKILL.md"), ("agents", "*.md"), ("commands", "**/*.md")):
+        # agents 也查子文件夹；文件头里加引号、一行写法的 hooks 也认（2026-12-13 定时审查发现）
+        for sub, pattern in (("skills", "*/SKILL.md"), ("agents", "**/*.md"), ("commands", "**/*.md")):
             for f in (base / sub).glob(pattern) if (base / sub).is_dir() else []:
                 try:
                     head = f.read_text(encoding="utf-8", errors="replace")[:20000]
                 except OSError:
                     continue
                 m = re.match(r"\ufeff?---\s*\n(.*?)\n---", head, re.S)
-                if m and re.search(r"(?m)^\s*hooks\s*:", m.group(1)):
+                if m and _skill_danger(f"---\n{m.group(1)}\n---", keys="hooks", body=False):
                     found.append(str(f))
     return found
 

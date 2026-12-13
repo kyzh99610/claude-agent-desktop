@@ -9,6 +9,7 @@ Agent 就算看到替身口令（它在 Claude 程序的环境变量里），自
 from __future__ import annotations
 
 import ctypes
+import re
 import secrets
 import socket
 from ctypes import wintypes
@@ -20,6 +21,9 @@ UPSTREAM = "https://api.anthropic.com"
 # Claude 程序要用到的只有这几种；别的（文件、批量、管理接口……）一律不转
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens")}
 ALLOWED_PREFIX = {("GET", "/v1/models")}
+# 模型列表只认 /v1/models 和 /v1/models/<模型名>：以前按开头比对，/v1/models/../files 转出去被规整成 /v1/files
+# （2026-12-13 定时审查发现）
+MODELS_PATH = re.compile(r"/v1/models(/[A-Za-z0-9][A-Za-z0-9._:@-]*)?")
 DROP_REQ = {"host", "x-api-key", "authorization", "content-length", "accept-encoding", "connection", "transfer-encoding"}
 DROP_RESP = {"content-length", "transfer-encoding", "content-encoding", "connection", "keep-alive"}
 
@@ -54,6 +58,35 @@ def owner_pid(client_port: int, server_port: int) -> int | None:
     return None
 
 
+def process_start(pid: int) -> int | None:
+    """进程的启动时间（Windows 的 FILETIME 数）。进程号会被重复用：同一个号、启动时间不同就是另一个进程。查不到返回 None"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    except OSError:
+        return None
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(wintypes.HANDLE(h), *(ctypes.byref(x) for x in t)):
+            return None
+        return (t[0].dwHighDateTime << 32) | t[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(wintypes.HANDLE(h))
+
+
+def path_allowed(method: str, path: str, raw_path: str) -> bool:
+    """这个请求转不转。raw_path 是没解码的原样路径：里面有 ..、%2e、%2f、; 这些会被规整成别的路径的，一律不转"""
+    if re.search(r"\.\.|%2e|%2f|%5c|;|\\", raw_path, re.IGNORECASE):
+        return False
+    if (method, path) in ALLOWED:
+        return True
+    return method == "GET" and bool(MODELS_PATH.fullmatch(path))
+
+
 def _error(status: int, message: str) -> web.Response:
     return web.json_response({"type": "error", "error": {"type": "permission_error" if status == 403 else "authentication_error",
                                                          "message": message}}, status=status)
@@ -63,7 +96,7 @@ class KeyProxy:
     def __init__(self, get_key, log=print, check_pid: bool = True):
         self.get_key, self.log, self.check_pid = get_key, log, check_pid
         self.token = "sk-ant-sandbox-" + secrets.token_urlsafe(32)
-        self.pids: set[int] = set()
+        self.pids: dict[int, int | None] = {}      # 进程号 → 启动时间（核对时用：进程号会被别的进程重复用）
         self.url, self.port = "", 0
         self.refused = 0
         self._runner = None
@@ -95,7 +128,7 @@ class KeyProxy:
     def allow(self, pid) -> None:
         """助手刚启动的 Claude 程序：只有它的连接才转发。"""
         if pid:
-            self.pids.add(int(pid))
+            self.pids[int(pid)] = process_start(int(pid))
 
     def refuse(self, why: str, status: int = 403) -> web.Response:
         self.refused += 1
@@ -105,13 +138,17 @@ class KeyProxy:
     async def handle(self, request: web.Request) -> web.StreamResponse:
         if not secrets.compare_digest(request.headers.get("x-api-key", ""), self.token):
             return self.refuse(_t("口令不对"), 401)
-        if (request.method, request.path) not in ALLOWED and not any(
-                request.method == m and request.path.startswith(p) for m, p in ALLOWED_PREFIX):
+        if not path_allowed(request.method, request.path, request.raw_path.split("?", 1)[0]):
             return self.refuse(_t('不转发 {0} {1}', request.method, request.path))
         if self.check_pid:
             peer = request.transport.get_extra_info("peername") if request.transport else None
             pid = owner_pid(peer[1], self.port) if peer else None
             if pid is None or pid not in self.pids:
+                return self.refuse(_t('连接来自进程 {0}，不是助手启动的 Claude 程序', pid))
+            # 以前记下的进程号永远有效：Claude 程序退出后这个号被沙盒里新开的程序拿到，就能借真 key 发请求、不进账本
+            # （2026-12-13 定时审查发现）。现在还要启动时间对得上
+            if self.pids[pid] is not None and process_start(pid) != self.pids[pid]:
+                self.pids.pop(pid, None)
                 return self.refuse(_t('连接来自进程 {0}，不是助手启动的 Claude 程序', pid))
         key = self.get_key() or ""
         if not key:

@@ -418,7 +418,8 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
         if base:
             STATE.cost_seen = base[0]
             ledger.model_deltas(STATE.model_prev, base[1])
-            missing = ledger.backfill_missing("chat", resume, base[0], S.get("main_model", ""))
+            missing = ledger.backfill_missing("chat", resume, base[0], S.get("main_model", ""),
+                                             float(S.get("budget") or 0))   # 最多按单个对话的上限补（2026-12-13 定时审查发现）
             if missing:      # 上次按 Ctrl+C 停下的那一轮没记上：补上（每月、每日上限才算得准）
                 print(_t('{0}  补记了上次中断那一轮没记上的 ${1:.4f}。{2}', GRAY, missing, RESET))
         STATE.session_id = resume
@@ -652,7 +653,8 @@ def backfill_note() -> str:
     try:
         sid = STATE.session_id
         base = ledger.restored_cost(sid) if sid else None
-        missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", "")) if base else 0.0
+        missing = ledger.backfill_missing("chat", sid, base[0], S.get("main_model", ""),
+                                          float(S.get("budget") or 0)) if base else 0.0
         if missing:
             return _t('补记了这一轮没记上的 ${0:.4f}。', missing)
     except Exception:  # noqa: BLE001

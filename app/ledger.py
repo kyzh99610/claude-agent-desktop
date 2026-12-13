@@ -310,17 +310,30 @@ def restored_cost(session_id: str | None, projects=None) -> tuple[float, dict] |
                         if isinstance(d, dict) and d.get("type") == "cost-state":
                             last = d
             if last:
-                return float(last.get("totalCostUSD") or 0), dict(last.get("modelUsage") or {})
+                # 对话记录在沙盒能写的地方：Agent 写一条 1e300、负数、inf 的假记录，以前照记进账本，
+                # 每月上限从此一直是满的（2026-12-13 定时审查发现）。不是正常数字的当成 0
+                try:
+                    total = float(last.get("totalCostUSD") or 0)
+                except (TypeError, ValueError):
+                    total = 0.0
+                if not math.isfinite(total) or total < 0:
+                    total = 0.0
+                usage = last.get("modelUsage")
+                return total, dict(usage) if isinstance(usage, dict) else {}
         except (OSError, ValueError):
             continue
     return None
 
 
-def backfill_missing(tool: str, session_id: str, restored: float, model: str = "") -> float:
+def backfill_missing(tool: str, session_id: str, restored: float, model: str = "", limit: float = 0.0) -> float:
     """接着旧对话时：对话记录里 Claude 程序算的累计花费比本机账本里这个对话记的还多，差额就是没记上的钱
     （命令行版按 Ctrl+C 停下、界面后台被强行结束、断电，那一轮的结算没等到）。补记一行，返回补了多少。
     账本里这个对话还包括起标题、验收这些 Claude 程序之外的花费，平时只会比它多，不会误补。"""
     missing = round(restored - session_cost(session_id), 6)
+    # limit：单个对话的花费上限。Claude 程序到了上限就停，正常补记不会超过它；超过的是对话记录被改过，
+    # 最多按上限补（2026-12-13 定时审查发现：以前 Agent 写一条假记录就能让每月上限一直满着）
+    if limit > 0:
+        missing = min(missing, round(limit, 6))
     if missing > 0.01:
         record(tool, session_id, missing, {}, model)
         return missing
