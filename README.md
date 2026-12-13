@@ -356,6 +356,7 @@ workspace/              Where the agent works (created at first run, not committ
 batch/                  Batch input, instructions and results
 logs/usage.csv          Usage log of every call (opens in Excel; save as "CSV UTF-8" — if it gets damaged, the spending caps treat themselves as reached)
 .claude-home/           The agent's own config and transcripts, fully separate from the Claude desktop app
+.claude-private/        The window's password and browser profile; the sandboxed agent can't read or change it (not committed)
 ```
 
 ## Advanced

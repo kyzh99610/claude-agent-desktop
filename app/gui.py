@@ -80,8 +80,10 @@ from markdown_it import MarkdownIt  # noqa: E402
 
 GUI_DIR = Path(__file__).resolve().parent / "gui"
 UPLOADS = WORKSPACE / "uploads"
-SERVER_FILE = CLAUDE_HOME / "gui-server.json"
-WINDOW_PROFILE = CLAUDE_HOME / "gui-window"
+sandbox.private_dir(common.PRIVATE)
+SERVER_FILE = common.PRIVATE / "gui-server.json"
+WINDOW_PROFILE = common.PRIVATE / "gui-window"
+TOKEN_FILE = common.PRIVATE / "gui-token"
 GUI_LOG = LOGS / "gui.log"
 STDERR_LOG = LOGS / "cli-stderr.log"
 PREFERRED_PORT = 18765
@@ -364,9 +366,22 @@ DEFAULT_SHORTCUTS = [
     {"name": _t("写邮件"), "text": _t("帮我写一封邮件。收件人：\n目的：\n语气：礼貌正式\n要点：\n")},
 ]
 
+def retire_old_private() -> None:
+    """以前放在 .claude-home 里的口令、后台地址、窗口的浏览器配置（沙盒能改的地方）：删掉，换新的位置重新建。
+    旧的浏览器配置不搬：可能被改过（比如加了代理）。窗口的主题、缩放会恢复默认一次"""
+    for name in ("gui-token", "gui-server.json"):
+        try:
+            (CLAUDE_HOME / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    if (CLAUDE_HOME / "gui-window").is_dir():
+        shutil.rmtree(CLAUDE_HOME / "gui-window", ignore_errors=True)
+
+
 def load_token() -> str:
     """接口口令。保存在本机，这样后台重启后，已经开着的窗口能自动重新连上。"""
-    f = CLAUDE_HOME / "gui-token"
+    retire_old_private()
+    f = TOKEN_FILE
     try:
         t = f.read_text(encoding="utf-8").strip()
         if len(t) >= 20:
@@ -404,7 +419,7 @@ def prepare_sandbox() -> dict:
     """打好安全沙盒要的标记（sandbox.prepare）：存密钥的文件不让沙盒读，工作文件夹和 Claude 程序的配置文件夹让它写。"""
     return sandbox.prepare(root=ROOT, home=CLAUDE_HOME,
                            workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
-                           secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", SERVER_FILE],
+                           secrets=[ENV_FILE, common.PRIVATE],
                            user_secrets=SANDBOX_USER_SECRETS, log=log)
 PORT = 0
 STARTED = str(int(time.time()))
@@ -482,6 +497,8 @@ class SandboxNotReady(RuntimeError):
 
 
 def explain_exception(e: Exception) -> str:
+    if isinstance(e, common.UnsafeProjectSettings):
+        return str(e)
     if isinstance(e, SandboxNotReady):
         return str(e)
     if isinstance(e, CLINotFoundError):
@@ -722,6 +739,8 @@ def clean_user_text(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 class Runner:
+    job = None      # 沙盒里的 Claude 程序所在的“作业”（sandbox.contain）
+
     def __init__(self) -> None:
         self.s = load_settings()
         self.model = self.s["main_model"]
@@ -949,6 +968,8 @@ class Runner:
         s = dict(self.s, cache_1h=False) if self.short_cache else self.s
         if s.get("sandbox", True):
             await self.wait_sandbox()
+            # 别的程序重写过的密钥文件会丢掉标记（比如 Claude Code 重写 ~/.claude.json，2026-12-13 安全测试发现）：每次连之前再标一遍（很快）
+            await asyncio.to_thread(sandbox.protect_user_secrets, SANDBOX_USER_SECRETS, log)
         opts = build_options(s, can_use_tool=self.can_use_tool, resume=self.session_id, stderr=log_stderr)
         # 单个对话的花费上限按整个对话算：重新连接时只给剩下的额度；也不超过这个月、今天剩下的额度
         # （一个 /goal 会在一轮里接着干好几次，中间不经过“发消息前检查”，这里兜底）
@@ -971,6 +992,14 @@ class Runner:
         if opts.cli_path and keyproxy.ACTIVE is not None:
             # 本机 key 转发只认这个进程的连接：Agent 自己拿替身口令去用会被拒
             keyproxy.ACTIVE.allow(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
+        if opts.cli_path:
+            # 放进“作业”：Agent 启动的程序在对话结束时一起结束，也读不了剪贴板（sandbox.contain）
+            sandbox.release(self.job)
+            try:
+                self.job = sandbox.contain(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
+            except OSError as e:
+                self.job = None
+                log(f"sandbox job: {e!r}")
         self.client = client
         self.client_params = params
         # 接着旧对话时，新进程会从对话记录里恢复这个对话的累计花费，报告的累计数从那里接着加（实测）：
@@ -1020,6 +1049,8 @@ class Runner:
                 await asyncio.wait_for(client.disconnect(), 15)
             except Exception as e:  # noqa: BLE001
                 log(f"disconnect: {e!r}")
+        job, self.job = self.job, None
+        sandbox.release(job)         # Agent 留在后台的程序（沙盒里的）一起结束
 
     # ---- 页面发来的操作 ----
     # 换对话的过程中要等好几步（关掉旧的 Claude 程序、读历史）：这段时间标记“正在切换”，
@@ -3093,7 +3124,9 @@ async def index(request: web.Request) -> web.Response:
     langs = [] if common.UI_LANG == "zh" else ["en"] if common.UI_LANG == "en" else ["en", common.UI_LANG]
     html = html.replace("<!--I18N-->", "".join(f'<script src="/static/i18n/{c}.js?v={STARTED}"></script>' for c in langs))
     # 页面只加载自己的东西：模型回答里就算混进了网络图片或外部脚本，浏览器也不会去请求
-    csp = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+    csp = ("default-src 'self'; img-src 'self' data: blob:; "
+           # 只允许写在标签上的 style=""，不允许 <style> 块：混进页面的 <style> 改不了按钮上的字、盖不住确认卡片（2026-12-13 安全测试）
+           "style-src 'self'; style-src-attr 'unsafe-inline'; "
            "script-src 'self'; "    # 不允许任何内联脚本、onclick= 和 javascript: 链接：混进页面的东西也执行不了
            f"connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; "
            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -3608,11 +3641,25 @@ async def api_pin(request):
     return ok()
 
 
+def clean_shortcuts(items: list) -> list[dict]:
+    """快捷指令只留名字、内容都是文字的（最多 60 条）。读文件时也过一遍：文件在 Agent 能写的文件夹里，
+    以前原样交给页面，名字写成数字之类，打 / 的菜单就坏了（2026-12-13 安全测试）"""
+    clean = []
+    for x in items[:60]:
+        if not isinstance(x, dict) or not isinstance(x.get("name"), str) or not isinstance(x.get("text"), str):
+            continue
+        name = " ".join(x["name"].split())[:20]
+        text = x["text"][:4000]
+        if name and text.strip():
+            clean.append({"name": name, "text": text})
+    return clean
+
+
 def load_shortcuts() -> list[dict]:
     try:
         data = json.loads(SHORTCUTS_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list):
-            return data
+            return clean_shortcuts(data)
     except (OSError, ValueError):
         pass
     return DEFAULT_SHORTCUTS
@@ -3626,12 +3673,7 @@ async def api_save_shortcuts(request):
     items = (await jbody(request)).get("items")
     if not isinstance(items, list) or len(items) > 60:
         return fail(_t("最多 60 条快捷指令"))
-    clean = []
-    for x in items:
-        name = " ".join(str(x.get("name", "")).split())[:20]
-        text = str(x.get("text", ""))[:4000]
-        if name and text.strip():
-            clean.append({"name": name, "text": text})
+    clean = clean_shortcuts(items)
     SHORTCUTS_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=1), encoding="utf-8")
     return ok(items=clean)
 
@@ -4122,7 +4164,8 @@ def open_window(port: int, code: str | None = None):
         try:
             return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={WINDOW_PROFILE}",
                                      "--window-size=1320,880", "--no-first-run", "--no-default-browser-check",
-                                     "--disable-features=Translate", "--lang=zh-CN"])
+                                     # 不同步：新的窗口配置会自动登录你的微软账号、把这个窗口的浏览记录同步上去（2026-12-13 实测弹出同步页）
+                                     "--disable-sync", "--disable-features=Translate", "--lang=zh-CN"])
         except OSError as e:
             log(f"open window: {e!r}")
     webbrowser.open(url)

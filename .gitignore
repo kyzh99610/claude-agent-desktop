@@ -2,6 +2,7 @@
 .env*
 !.env.example
 .claude-home/
+.claude-private/
 logs/
 workspace/
 batch/state.json

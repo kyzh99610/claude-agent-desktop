@@ -345,6 +345,7 @@ workspace/              Agent 干活的地方（运行后生成，不提交到 g
 batch/                  批量处理的输入、要求和结果
 logs/usage.csv          每次调用的用量记录（可以用 Excel 打开看；另存时选“CSV UTF-8”，改坏了花费上限会先按到了处理）
 .claude-home/           Agent 的独立配置和对话记录，和 Claude 桌面版完全隔离
+.claude-private/        窗口的口令和浏览器配置：沙盒里的 Agent 读不到也改不了（不提交）
 ```
 
 ## 进阶

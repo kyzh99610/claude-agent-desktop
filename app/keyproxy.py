@@ -120,7 +120,9 @@ class KeyProxy:
         headers["x-api-key"] = key
         body = await request.read()
         try:
-            up_cm = self._session.request(request.method, UPSTREAM + request.path_qs, headers=headers, data=body)
+            # 不跟着跳转走：跳到别的网站时 aiohttp 会把带 key 的请求头一起带过去（2026-12-13 安全测试实测）
+            up_cm = self._session.request(request.method, UPSTREAM + request.path_qs, headers=headers, data=body,
+                                          allow_redirects=False)
             up = await up_cm.__aenter__()
         except Exception as e:  # noqa: BLE001  连不上 Anthropic：照常给 Claude 程序一个它认得的错误，它会重试
             return web.json_response({"type": "error", "error": {"type": "api_error", "message": f"Connection error: {e}"}},

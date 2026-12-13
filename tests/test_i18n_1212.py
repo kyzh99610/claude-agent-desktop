@@ -38,6 +38,15 @@ SIMPLIFIED_ONLY = re.compile(r"[这们设个时对话实说动认读开关选项
 TAG = re.compile(r"</?(?:b|i|a|br|p|em|strong|small|code|kbd|pre|span|div|h\d|button|input|label|select|option|ul|ol|li|details|summary|svg|path|table|thead|tbody|tr|td|th|img|textarea|section)\b")
 
 
+FULL_TAG = re.compile(r"<[^<>]*>?")
+TR_ATTR = re.compile(r'\b(title|placeholder|aria-label|alt|data-tip)="[^"]*"')
+
+
+def tag_shapes(s: str) -> list[str]:
+    """一句话里的完整标签（带属性），可翻译的属性值清空：和 app.js 的 SHAPES 一样"""
+    return sorted(TR_ATTR.sub(r'\1=""', t) for t in FULL_TAG.findall(s))
+
+
 def fields(s: str) -> list[tuple]:
     """格式串里的占位符（编号、!r、:g），排好序：译文可以换顺序，但每个都要在、写法要一样。"""
     out = []
@@ -171,6 +180,10 @@ class EveryLanguage(unittest.TestCase):
                     self.assertEqual(sorted(re.findall(r"\{\d+\}", v)), sorted(re.findall(r"\{\d+\}", k)), v)
                 # HTML 标签一个不少（页面上的句子有的带 <b>、<code>）
                 self.assertEqual(sorted(TAG.findall(v)), sorted(TAG.findall(k)), v)
+                if brace == "js":
+                    # 页面的译文：每个标签连属性都要和原文一样（只有 title、提示这些属性里的字可以翻）。
+                    # 对照表别人也能改，混进 style、data-c 之类就能盖住或冒充“允许”按钮（2026-12-13 安全测试）；页面遇到也不用这一句
+                    self.assertEqual(tag_shapes(v), tag_shapes(k), v)
                 rest = ALLOWED_ZH.sub("", v)
                 if cjk:
                     self.assertFalse(SIMPLIFIED_ONLY.search(rest), f"像是简体中文：{v[:60]}")

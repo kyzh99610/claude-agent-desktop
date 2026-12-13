@@ -99,6 +99,7 @@
  "Claude 助手启动失败：\n{0}\n\n详细信息在 logs\\gui.log": "O Claude Helper não conseguiu iniciar:\n{0}\n\nOs detalhes estão em logs\\gui.log",
  "Claude 程序这会儿没回明细，等它做完这一步再看。": "O programa Claude não enviou o detalhamento agora; veja de novo depois que ele terminar esta etapa.",
  "Claude 程序（SDK 自带）": "O programa Claude (incluído no SDK)",
+ "Windows 安全沙盒关着，而工作文件夹里有会自己运行命令的 Claude 设置：{0}。这些文件可能是 Agent 以前写进去的（沙盒开着时它只能在沙盒里运行，关着时就在沙盒外面运行）。为了安全，这次没有启动 Agent：在 设置 → 更多设置 里打开“Windows 安全沙盒”，或者先看看、删掉这些文件。": "O sandbox de segurança do Windows está desligado, e a pasta de trabalho tem configurações do Claude que executam comandos sozinhas: {0}. O agente pode ter escrito esses arquivos antes (com o sandbox ligado eles só rodam dentro dele; desligado, rodam fora). Por segurança, o agente não foi iniciado desta vez. Ligue \"Sandbox de segurança do Windows\" em Configurações → Mais configurações, ou confira e apague esses arquivos primeiro.",
  "[1/6] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…": "[1/6] Instalando as bibliotecas Python do agente (a primeira vez leva cerca de 1 a 3 minutos)…",
  "[2/6] 安装 Word/PPT 生成库、dsoffice、写代码用的工具和浏览器工具（约 260MB）…": "[2/6] Instalando as bibliotecas para gerar Word/PPT, dsoffice, as ferramentas para escrever código e as ferramentas de navegador (cerca de 260MB)…",
  "[3/6] 下载浏览器工具在安全沙盒里用的 Chromium（装好约 290MB）…": "[3/6] Baixando o Chromium que as ferramentas de navegador usam no sandbox de segurança (cerca de 290MB depois de instalado)…",

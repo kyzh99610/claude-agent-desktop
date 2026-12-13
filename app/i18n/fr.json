@@ -99,6 +99,7 @@
  "Claude 助手启动失败：\n{0}\n\n详细信息在 logs\\gui.log": "Échec du démarrage de Claude Helper :\n{0}\n\nLes détails sont dans logs\\gui.log",
  "Claude 程序这会儿没回明细，等它做完这一步再看。": "Le programme Claude n’a pas renvoyé de détail pour l’instant, attendez qu’il ait terminé cette étape pour regarder.",
  "Claude 程序（SDK 自带）": "Programme Claude (fourni avec le SDK)",
+ "Windows 安全沙盒关着，而工作文件夹里有会自己运行命令的 Claude 设置：{0}。这些文件可能是 Agent 以前写进去的（沙盒开着时它只能在沙盒里运行，关着时就在沙盒外面运行）。为了安全，这次没有启动 Agent：在 设置 → 更多设置 里打开“Windows 安全沙盒”，或者先看看、删掉这些文件。": "Le bac à sable de sécurité Windows est désactivé, et le dossier de travail contient des paramètres Claude qui lancent des commandes tout seuls : {0}. L’agent les a peut-être écrits plus tôt (bac à sable activé, ils ne tournent qu’à l’intérieur ; désactivé, ils tournent dehors). Par sécurité, l’agent n’a pas été lancé cette fois. Activez « Bac à sable de sécurité Windows » dans Paramètres → Autres paramètres, ou vérifiez et supprimez d’abord ces fichiers.",
  "[1/6] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…": "[1/6] Installation des bibliothèques Python de l’agent (environ 1 à 3 minutes la première fois)…",
  "[2/6] 安装 Word/PPT 生成库、dsoffice、写代码用的工具和浏览器工具（约 260MB）…": "[2/6] Installation de la bibliothèque de génération Word/PPT, de dsoffice, des outils d’écriture de code et de l’outil de navigation (environ 260 Mo)…",
  "[3/6] 下载浏览器工具在安全沙盒里用的 Chromium（装好约 290MB）…": "[3/6] Téléchargement de Chromium pour l’outil de navigation dans le bac à sable de sécurité (environ 290 Mo une fois installé)…",

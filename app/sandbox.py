@@ -98,21 +98,102 @@ def get_label(path) -> str:
 
 
 def protect(path) -> None:
-    """低级别的程序（沙盒里的 Agent）不准读写这个文件。不支持（不是 Windows）、文件不在时什么也不做。"""
+    """低级别的程序（沙盒里的 Agent）不准读写这个文件（文件夹连里面的一起）。不支持（不是 Windows）、不在时什么也不做。"""
     if supported() and Path(path).exists():
-        set_label(path, PROTECT)
+        set_label(path, PROTECT_TREE if Path(path).is_dir() else PROTECT)
+
+
+def private_dir(path) -> Path:
+    """建一个沙盒里的程序读不到、写不了、删不掉也改不了名的文件夹（放口令、窗口的浏览器配置）。
+    它的上一层必须是普通级别（程序文件夹）：放在沙盒能写的文件夹里，里面的文件照样能被删掉换掉（2026-12-13 实测）。"""
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    if supported():
+        set_label(path, PROTECT_TREE)
+    return path
 
 
 def write_protected(path, text: str) -> None:
     """写一个存密钥的文件，从头到尾都不让低级别的程序读到：先建空文件、打上标记，再写内容、换过去。
     （以前 .env 先写临时文件再改名，新文件不带标记，沙盒里就能读到）"""
     path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(b"")
+    # 临时文件每次随机起名、必须是新建的：以前固定叫 xxx.tmp，有人先建好它并开着，就能在写进内容后读到（2026-12-13 安全测试）
+    tmp = path.with_name(f"{path.name}.{os.urandom(6).hex()}.tmp")
+    with open(tmp, "xb"):
+        pass
     if supported():
         set_label(tmp, PROTECT)
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)          # 改名时文件的安全标记跟着走
+
+
+class _BasicLimit(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+
+class _ExtendedLimit(ctypes.Structure):
+    _fields_ = [("BasicLimitInformation", _BasicLimit), ("IoInfo", ctypes.c_uint64 * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+KILL_ON_JOB_CLOSE = 0x2000
+# 不准读、写剪贴板，不准改系统设置、显示设置，不准切换桌面、注销关机
+UI_LIMITS = 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x80
+
+
+def _k32_jobs():
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k32
+
+
+def contain(pid) -> int | None:
+    """把沙盒里的 Claude 程序放进一个“作业”（Windows job object）：它以后启动的所有程序都在里面，
+    关掉这个作业（release，对话结束、换对话、助手退出时）就全部结束，Agent 留在后台的程序不会一直跑下去；
+    里面的程序也读不了、改不了剪贴板（以前沙盒里能读到剪贴板：你复制 key 准备粘贴到设置里时，留在后台的程序能截走，
+    2026-12-13 安全测试实测）。放不进去时返回 None（照常运行，只是少了这一层）。"""
+    if not supported() or not pid:
+        return None
+    k32 = _k32_jobs()
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    try:
+        ext = _ExtendedLimit()
+        ext.BasicLimitInformation.LimitFlags = KILL_ON_JOB_CLOSE
+        ui = wintypes.DWORD(UI_LIMITS)
+        if not (k32.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext))
+                and k32.SetInformationJobObject(job, 4, ctypes.byref(ui), ctypes.sizeof(ui))):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject")
+        proc = k32.OpenProcess(0x0100 | 0x0001, False, int(pid))     # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not proc:
+            raise OSError(ctypes.get_last_error(), "OpenProcess")
+        try:
+            if not k32.AssignProcessToJobObject(job, proc):
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject")
+        finally:
+            k32.CloseHandle(proc)
+        return job
+    except OSError:
+        k32.CloseHandle(job)
+        raise
+
+
+def release(job) -> None:
+    """关掉 contain 建的作业：里面还在跑的程序（Agent 留在后台的）全部结束。"""
+    if job:
+        _k32_jobs().CloseHandle(job)
 
 
 def bundled_cli() -> Path:

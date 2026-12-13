@@ -22,6 +22,10 @@ ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"                    # 花费记录、错误日志
 CLAUDE_HOME = ROOT / ".claude-home"     # SDK 专用的配置目录（与你的 Claude Code 隔离）
 ENV_FILE = ROOT / ".env"
+# 界面口令、后台地址、助手窗口的浏览器配置：放在沙盒里的程序读不到也改不了的文件夹（sandbox.private_dir 打标记）。
+# 以前放在 .claude-home 里，那里沙盒能写：Agent 能删掉口令换成自己的、往窗口的浏览器配置里加代理，偷看窗口和后台之间的口令
+# 和 key（2026-12-13 安全测试实测）
+PRIVATE = ROOT / ".claude-private"
 
 
 # ---------------------------------------------------------------- 界面语言（2026-12-12，多语言）
@@ -828,7 +832,7 @@ def _root_parts() -> list[set[str]]:
 
 ROOT_PARTS = _root_parts()
 # 命令里拿通配符拼出来的密钥文件名（.e?v、key_h*.py、.claude-h*、gui-t*）：开头至少两个字照抄、其余用通配符的，都算
-SECRET_NAMES = (".env", ".claude-home", "key_helper.py", "gui-token", "gui-server.json")
+SECRET_NAMES = (".env", ".claude-home", ".claude-private", "key_helper.py", "gui-token", "gui-server.json")
 
 
 def _path_tokens(cmd: str) -> list[str]:
@@ -1342,7 +1346,54 @@ SANDBOX_NO_BROWSER = ("这次沙盒里没有浏览器工具（mcp__browser__*）
 
 
 # 你电脑上别的存密钥的地方：安全沙盒里的程序也不准读（用户 2026-12-02 同意）。~/.claude 里有 Claude Code 的登录信息
-SANDBOX_USER_SECRETS = [Path.home() / ".ssh", Path.home() / ".aws", USER_CLAUDE, Path.home() / ".claude.json"]
+SANDBOX_USER_SECRETS = [Path.home() / ".ssh", Path.home() / ".aws", USER_CLAUDE, Path.home() / ".claude.json",
+                        # 2026-12-13 安全测试加：PowerShell 的命令历史、GitHub 命令行的登录、git 存的密码、Docker 的登录
+                        Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Microsoft" / "Windows" / "PowerShell" / "PSReadLine",
+                        Path.home() / ".config" / "gh", Path.home() / ".git-credentials", Path.home() / ".docker"]
+
+
+# 项目设置里会自己运行命令、改 key 去向的项：沙盒关着时 Claude 程序在普通级别下照着做，不经过本程序的检查和审批
+RISKY_SETTINGS = ("hooks", "env", "apiKeyHelper", "statusLine", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper")
+
+
+class UnsafeProjectSettings(RuntimeError):
+    """沙盒关着，工作文件夹里却有会自己运行命令的 Claude 设置：这次不启动 Agent。"""
+
+    def __str__(self) -> str:
+        return _t("Windows 安全沙盒关着，而工作文件夹里有会自己运行命令的 Claude 设置：{0}。"
+                  "这些文件可能是 Agent 以前写进去的（沙盒开着时它只能在沙盒里运行，关着时就在沙盒外面运行）。"
+                  "为了安全，这次没有启动 Agent：在 设置 → 更多设置 里打开“Windows 安全沙盒”，或者先看看、删掉这些文件。",
+                  "、".join(self.args[0][:5]))
+
+
+def project_hazards(folders) -> list[str]:
+    """工作文件夹里会自己运行命令的 Claude 设置（钩子、环境变量、apiKeyHelper……，技能、帮手、命令文件头里的 hooks）。
+    沙盒开着时 Agent 能往 .claude 里写这些（文件夹改个名再建一个就行，打标记挡不住，2026-12-13 安全测试实测），
+    沙盒关掉以后它们会在沙盒外面运行：这时先查一遍。"""
+    found = []
+    for ws in folders:
+        base = Path(ws) / ".claude"
+        for n in ("settings.json", "settings.local.json"):
+            f = base / n
+            if not f.is_file():
+                continue
+            try:
+                d = json.loads(f.read_text(encoding="utf-8-sig"))
+                risky = not isinstance(d, dict) or any(k in d for k in RISKY_SETTINGS)
+            except (OSError, ValueError):
+                risky = True        # 读不懂的也算：Claude 程序可能读得懂
+            if risky:
+                found.append(str(f))
+        for sub, pattern in (("skills", "*/SKILL.md"), ("agents", "*.md"), ("commands", "**/*.md")):
+            for f in (base / sub).glob(pattern) if (base / sub).is_dir() else []:
+                try:
+                    head = f.read_text(encoding="utf-8", errors="replace")[:20000]
+                except OSError:
+                    continue
+                m = re.match(r"\ufeff?---\s*\n(.*?)\n---", head, re.S)
+                if m and re.search(r"(?m)^\s*hooks\s*:", m.group(1)):
+                    found.append(str(f))
+    return found
 
 
 def sandbox_cli() -> str:
@@ -1394,6 +1445,10 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
     # 读不到 .env、界面口令，也读不了助手后台的内存；它也不拿真 key，只拿一个替身口令，请求经本机转发换上真 key。
     # Git Bash 在低级别下起不来，命令改用 PowerShell
     proxy = sandbox_active(s)
+    if not proxy:
+        hazards = project_hazards([WORKSPACE, HOME_WS] if CUSTOM_WS else [WORKSPACE])
+        if hazards:
+            raise UnsafeProjectSettings(hazards)
     # 浏览器工具：沙盒里用无界面 Chromium，跟着 Claude 程序一起在低级别下跑（不放到沙盒外面：那等于开了个口子，
     # Agent 能直接调它的“上传本地文件”“执行代码”）；没装那份 Chromium 时沙盒里就不提供
     mcp = {**(browser_mcp(sandbox_tmp() if proxy else None) if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}

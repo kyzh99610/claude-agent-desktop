@@ -13,7 +13,23 @@
   const DICTS = LANG === 'zh' ? [] : LANG === 'en' ? [I18N.en || {}] : [I18N[LANG] || {}, I18N.en || {}];
   const EN_DICT = I18N.en || {};
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-  const pick = (k) => { for (const d of DICTS) if (hasOwn(d, k) && d[k]) return d; return null; };
+  // 译文里的标签只能是中文原文里有的（title、提示这些属性里的字可以翻）：对照表是别人也能改的文件（比如提交翻译修改），
+  // 混进按钮、样式、跳转这类东西时不用这一句，退回下一种语言（2026-12-13 安全测试）
+  const SHAPES = (s) => (s.match(/<[^<>]*>?/g) || []).map((t) => t.replace(/\b(title|placeholder|aria-label|alt|data-tip)="[^"]*"/g, '$1=""'));
+  const FITS = DICTS.map(() => new Map());
+  function fits(i, k) {
+    const v = DICTS[i][k];
+    if (typeof v !== 'string' || !v) return false;
+    if (!v.includes('<')) return true;
+    let ok = FITS[i].get(k);
+    if (ok === undefined) {
+      const have = SHAPES(k);
+      ok = SHAPES(v).every((t) => { const j = have.indexOf(t); if (j < 0) return false; have.splice(j, 1); return true; });
+      FITS[i].set(k, ok);
+    }
+    return ok;
+  }
+  const pick = (k) => { for (let i = 0; i < DICTS.length; i++) if (hasOwn(DICTS[i], k) && fits(i, k)) return DICTS[i]; return null; };
   // 同一个中文在别的语言里要不同说法时：按编号查（@xxx），中文界面和查不到时用 zh
   const TX = (id, zh) => { const d = pick(id); return d ? d[id] : zh; };
   // 日期、数字按各语言的习惯写（Intl）；中文界面还是原来的写法（万、亿、12月3日）
@@ -629,7 +645,7 @@
     const sec = (v) => (v === null || v === undefined ? '—' : L`${v.toFixed(1)} 秒`);
     const rows = R.rows.map((r, k) => `<tr><td>${R.count - R.rows.length + k + 1}</td><td>${r.who === 'helper' ? T('帮手') : T('主模型')}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
-      <td>${fmtTok(r.in)}</td><td>${fmtTok(r.cr)}</td><td title="${r.w1h !== null && r.w1h !== undefined ? L`其中保留 1 小时的 ${fmtTok(r.w1h)}` : ''}">${fmtTok(r.cw)}</td>
+      <td>${fmtTok(r.in)}</td><td>${fmtTok(r.cr)}</td><td title="${r.w1h !== null && r.w1h !== undefined ? esc(L`其中保留 1 小时的 ${fmtTok(r.w1h)}`) : ''}">${fmtTok(r.cw)}</td>
       <td>${fmtTok(r.out)}</td><td>${r.hit === null ? '—' : Math.round(r.hit * 100) + '%'}</td><td>${sec(r.ttft)}</td>
       <td>${r.tps === null ? '—' : Math.round(r.tps)}</td><td><b>${money(r.cost, 4)}</b></td></tr>`).join('');
     const el = h(L`<div class="req-panel">
@@ -746,16 +762,27 @@
     });
   }
 
+  // 确认卡片上显示命令：看不见的字（改文字方向、零宽、控制字符）换成看得见的 ⟨U+202E⟩，一长串空行缩成一行说明。
+  // 只改显示，运行的还是原命令。以前塞几十个空行或反向字符，危险的后半截就不出现在卡片上（2026-12-13 安全测试）
+  const INVIS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+  function showCmd(s) {
+    const mark = (t) => `<mark class="invis">${t}</mark>`;
+    return esc(s)
+      .replace(INVIS, (c) => mark(`⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`))
+      .replace(/\r?\n(?:[ \t\r]*\n){3,}/g, (m) => `\n${mark(L`（中间空了 ${m.split('\n').length - 2} 行）`)}\n`);
+  }
+
   function renderApproval(it) {
     if (it.status !== 'pending') {
       const no = it.status === 'denied';
       const txt = no ? L`已拒绝${it.reason ? PUNCT.colon + esc(it.reason) : ''}` : it.status === 'allowed_bypass' ? T('已允许，命令审批改成了“全部放行”') : it.status === 'allowed_all' ? T('已允许（这次对话后面的命令不再询问）') : T('已允许');
-      return h(`<div class="decided ${no ? 'no' : 'yes'}">${icon(no ? 'x' : 'check')}<span>${it.is_cmd ? T('命令') : esc(it.tool)}</span><code>${esc(short(it.command || it.target, 100))}</code><span>${txt}</span></div>`);
+      return h(`<div class="decided ${no ? 'no' : 'yes'}">${icon(no ? 'x' : 'check')}<span>${it.is_cmd ? T('命令') : esc(it.tool)}</span><code>${showCmd(short(it.command || it.target, 100))}</code><span>${txt}</span></div>`);
     }
     const el = h(L`<div class="card approval">
       <div class="card-head">${icon('shield')}${it.is_cmd ? T('Agent 想运行一条命令，需要你同意') : L`Agent 想使用 ${esc(it.tool)}，需要你同意`}</div>
       ${it.purpose ? L`<div class="purpose">用途：${esc(it.purpose)}</div>` : ''}
-      <pre class="cmd">${esc(it.is_cmd ? it.command : it.target)}</pre>
+      ${String((it.is_cmd ? it.command : it.target) || '').split('\n').length > 12 ? L`<div class="card-tip">这条命令有 ${String((it.is_cmd ? it.command : it.target) || '').split('\n').length} 行，往下滚动看完再决定。</div>` : ''}
+      <pre class="cmd">${showCmd(it.is_cmd ? it.command : it.target)}</pre>
       <div class="card-actions">
         <button class="btn primary" data-c="yes">${icon('check')}允许</button>
         <button class="btn" data-c="bypass" data-tip="bypass_btn">改成全部放行</button>
@@ -765,10 +792,11 @@
       <div class="card-tip">看不懂这条命令？可以点“拒绝”，写上“先解释一下这条命令是干什么的”。</div>
     </div>`);
     const decide = (choice, reason = '') => send({ type: 'approve', id: it.id, choice, reason });
-    $('[data-c=yes]', el).onclick = () => decide('yes');
-    $('[data-c=bypass]', el).onclick = () => decide('bypass');
-    $('[data-c=no]', el).onclick = () => { $('.deny-row', el).hidden = false; $('.deny-row input', el).focus(); };
-    $('[data-c=no2]', el).onclick = () => decide('no', $('.deny-row input', el).value);
+    // 只认卡片自己按钮行里的按钮（:scope >）：卡片标题等地方就算混进了带 data-c 的东西，也接不到“允许”（2026-12-13 安全测试）
+    $(':scope > .card-actions > [data-c=yes]', el).onclick = () => decide('yes');
+    $(':scope > .card-actions > [data-c=bypass]', el).onclick = () => decide('bypass');
+    $(':scope > .card-actions > [data-c=no]', el).onclick = () => { $('.deny-row', el).hidden = false; $('.deny-row input', el).focus(); };
+    $(':scope > .deny-row > [data-c=no2]', el).onclick = () => decide('no', $('.deny-row input', el).value);
     $('.deny-row input', el).onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) decide('no', e.target.value); };
     return el;
   }
@@ -796,11 +824,11 @@
     $('.plan-md', el).innerHTML = it.html;
     enhanceMarkdown($('.plan-md', el));
     const decide = (choice, reason = '') => send({ type: 'approve', id: it.id, choice, reason });
-    $('[data-c=approve]', el).onclick = () => decide('approve');
-    $('[data-c=cancel]', el).onclick = () => decide('cancel');
-    $('[data-c=revise]', el).onclick = () => { $('.deny-row', el).hidden = false; $('.deny-row input', el).focus(); };
+    $(':scope > .card-actions > [data-c=approve]', el).onclick = () => decide('approve');
+    $(':scope > .card-actions > [data-c=cancel]', el).onclick = () => decide('cancel');
+    $(':scope > .card-actions > [data-c=revise]', el).onclick = () => { $('.deny-row', el).hidden = false; $('.deny-row input', el).focus(); };
     const sendRevise = () => { const v = $('.deny-row input', el).value.trim(); if (!v) return toast(T('写一下想怎么改'), 'error'); decide('revise', v); };
-    $('[data-c=revise2]', el).onclick = sendRevise;
+    $(':scope > .deny-row > [data-c=revise2]', el).onclick = sendRevise;
     $('.deny-row input', el).onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) sendRevise(); };
     return el;
   }
@@ -829,7 +857,7 @@
       });
       $('.qs', el).appendChild(block);
     });
-    $('[data-a=submit]', el).onclick = () => {
+    $(':scope > .card-actions > [data-a=submit]', el).onclick = () => {
       const answers = {};
       let missing = false;
       qs.forEach((q, qi) => {
@@ -842,7 +870,7 @@
       if (missing) { toast(T('还有问题没回答，或者点“跳过”'), 'error'); return; }
       send({ type: 'answer', id: it.id, answers });
     };
-    $('[data-a=skip]', el).onclick = () => send({ type: 'answer', id: it.id, answers: null });
+    $(':scope > .card-actions > [data-a=skip]', el).onclick = () => send({ type: 'answer', id: it.id, answers: null });
     return el;
   }
 
@@ -1191,7 +1219,7 @@
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
       // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
       const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
-        ${tidy || showArchived ? '' : L`<span class="sess-acts"><button data-a="pin" title="${s.pinned ? T('取消置顶') : T('置顶')}" aria-label="${s.pinned ? T('取消置顶') : T('置顶')}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
+        ${tidy || showArchived ? '' : L`<span class="sess-acts"><button data-a="pin" title="${esc(s.pinned ? T('取消置顶') : T('置顶'))}" aria-label="${esc(s.pinned ? T('取消置顶') : T('置顶'))}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
       el.onclick = async (e) => {
         if (tidy) {                       // 整理时点一行 = 选中 / 取消
           if (tidy.has(s.id)) tidy.delete(s.id); else tidy.add(s.id);
@@ -2345,7 +2373,7 @@
     }
     if (r.kind === 'error') {
       return `<tr class="err" data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
-        <td class="err-msg" colspan="6">${icon('alert')} ${esc(short(r.msg, 90))}${r.retry ? L`（第 ${r.retry}${r.max_retries ? '/' + r.max_retries : ''} 次自动重试）` : ''}</td></tr>`;
+        <td class="err-msg" colspan="6">${icon('alert')} ${esc(short(r.msg, 90))}${r.retry ? L`（第 ${esc(r.retry)}${r.max_retries ? '/' + esc(r.max_retries) : ''} 次自动重试）` : ''}</td></tr>`;
     }
     return `<tr data-k="${k}" tabindex="0"><td>${actTime(r.t)}</td><td class="title-cell" title="${title}">${title}</td><td>${whoName(r.who)}</td>
       <td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(modelName(r.model))}</td>
@@ -2382,7 +2410,7 @@
       $('#act-d-title').textContent = T('出错记录');
       html = L`<div class="kv"><span>时间</span><span>${actTime(r.t, true)}</span><span>对话</span>${convo}<span>谁</span><span>${whoName(r.who)}</span>
         <span>错误</span><span>${esc(r.msg)}</span>${r.status ? L`<span>状态码</span><span>${esc(r.status)}</span>` : ''}
-        <span>${TX('@kv.retry', '重试')}</span><span>${r.retry ? L`第 ${r.retry} 次${r.max_retries ? L`（最多 ${r.max_retries} 次）` : ''}，${r.retry_ms ? L`等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
+        <span>${TX('@kv.retry', '重试')}</span><span>${r.retry ? L`第 ${esc(r.retry)} 次${r.max_retries ? L`（最多 ${esc(r.max_retries)} 次）` : ''}，${r.retry_ms ? L`等 ${(r.retry_ms / 1000).toFixed(1)} 秒后` : ''}自动重试` : '—'}</span></div>
         <p class="d-note">Claude 程序遇到网络断开、服务繁忙这类问题会自己重试。重试成功就不影响结果，也不收钱；连续失败才会在对话里报错。</p>`;
     } else {
       $('#act-d-title').textContent = T('请求详情');

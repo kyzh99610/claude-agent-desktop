@@ -441,9 +441,17 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
     options = dataclasses.replace(options, max_budget_usd=STATE.given)
 
     async with ClaudeSDKClient(options=options) as client:
+        pid = getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None)
         if options.cli_path and keyproxy.ACTIVE is not None:
             # 本机 key 转发只认这个 Claude 程序的连接（和图形界面一样）
-            keyproxy.ACTIVE.allow(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
+            keyproxy.ACTIVE.allow(pid)
+        if options.cli_path:
+            # 和图形界面一样放进“作业”：Agent 启动的程序跟着结束（重新连接时结束上一个的，退出时 Windows 自动结束），读不了剪贴板
+            sandbox.release(AGENT_JOB[0])
+            try:
+                AGENT_JOB[0] = sandbox.contain(pid)
+            except OSError:
+                AGENT_JOB[0] = None
         if resume:
             print(_t('{0}  已接上次的对话。{1}', GRAY, RESET))
         if first_prompt:
@@ -543,15 +551,18 @@ def banner() -> None:
     print(line)
 
 
+AGENT_JOB = [None]      # 沙盒里的 Claude 程序所在的“作业”（sandbox.contain）
+
+
 async def start_sandbox():
     """Windows 安全沙盒（和图形界面同一套，见 sandbox.py）：打标记、开本机 key 转发。
     返回 key 转发；沙盒关着（或这台电脑用不了）返回 None；开着却没准备好返回 False：不启动（以前照原来的方式跑，只提示一句）。"""
     if not (sandbox.supported() and S.get("sandbox", True)):
         return None
-    from common import ENV_FILE, HOME_WS, SANDBOX_USER_SECRETS
+    from common import ENV_FILE, HOME_WS, PRIVATE, SANDBOX_USER_SECRETS
     st = await asyncio.to_thread(sandbox.prepare, root=Path(__file__).resolve().parent.parent, home=CLAUDE_HOME,
                                  workspaces=sorted({WORKSPACE.resolve(), HOME_WS.resolve()}, key=str),
-                                 secrets=[ENV_FILE, CLAUDE_HOME / "gui-token", CLAUDE_HOME / "gui-server.json"],
+                                 secrets=[ENV_FILE, PRIVATE],
                                  user_secrets=SANDBOX_USER_SECRETS, log=lambda m: None)
     if not st.get("ok"):
         print(_t('{0}  {1}。为了安全，这次没有启动 Agent：不进沙盒的话，它跑的命令有可能读到你的 API key。{2}', RED, st.get('problem') or _t('安全沙盒没准备好'), RESET))

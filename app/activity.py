@@ -101,16 +101,16 @@ def parse_file(path: Path) -> tuple[list[dict], list[dict], tuple[str, float] | 
                 "kind": "error", "t": _epoch(d.get("timestamp")), "sid": d.get("sessionId") or "",
                 "who": "agent" if d.get("isSidechain") else "main",
                 "msg": str(e.get("formatted") or e.get("message") or _t("出错"))[:300],
-                "status": e.get("status"), "retry": d.get("retryAttempt"), "max_retries": d.get("maxRetries"),
-                "retry_ms": d.get("retryInMs"),
+                "status": _num(e.get("status")), "retry": _num(d.get("retryAttempt")),
+                "max_retries": _num(d.get("maxRetries")), "retry_ms": _num(d.get("retryInMs")),
             })
         elif kind == "compact" and d.get("type") == "system" and d.get("subtype") == "compact_boundary":
             cm = d.get("compactMetadata") or d.get("compact_metadata") or {}
             errors.append({
                 "kind": "compact", "t": _epoch(d.get("timestamp")), "sid": d.get("sessionId") or "",
                 "who": "agent" if d.get("isSidechain") else "main", "trigger": cm.get("trigger") or "",
-                "pre": cm.get("preTokens") or cm.get("pre_tokens"), "post": cm.get("postTokens") or cm.get("post_tokens"),
-                "ms": cm.get("durationMs"),
+                "pre": _num(cm.get("preTokens") or cm.get("pre_tokens")),
+                "post": _num(cm.get("postTokens") or cm.get("post_tokens")), "ms": _num(cm.get("durationMs")),
             })
         elif kind == "cost" and d.get("type") == "cost-state" and d.get("sessionId"):
             try:
@@ -133,8 +133,8 @@ def parse_file(path: Path) -> tuple[list[dict], list[dict], tuple[str, float] | 
             "model": m.get("model"), "requested": d.get("requestedModel") or "", "effort": d.get("effort") or "",
             "in": int(u.get("input_tokens") or 0), "cr": int(u.get("cache_read_input_tokens") or 0),
             "cw": int(u.get("cache_creation_input_tokens") or 0),
-            "w1h": cc.get("ephemeral_1h_input_tokens") if cc else None,
-            "w5m": cc.get("ephemeral_5m_input_tokens") if cc else None,
+            "w1h": _num(cc.get("ephemeral_1h_input_tokens")) if cc else None,
+            "w5m": _num(cc.get("ephemeral_5m_input_tokens")) if cc else None,
             "out": int(u.get("output_tokens") or 0),
             "think": int((u.get("output_tokens_details") or {}).get("thinking_tokens") or 0),
             "search": int(st.get("web_search_requests") or 0), "fetch": int(st.get("web_fetch_requests") or 0),
@@ -155,6 +155,12 @@ def parse_file(path: Path) -> tuple[list[dict], list[dict], tuple[str, float] | 
         r["tps"] = round(r["out"] / r["latency"], 1) if r["latency"] else None
         out.append(r)
     return out, errors, cost_state
+
+
+def _num(v):
+    """记录文件里本该是数字的字段：不是数字就当没有（记录文件 Agent 写得到，以前原样交给页面，
+    塞一段 HTML 进去，打开“请求明细”就会显示出来，2026-12-13 安全测试）"""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def load_all(root: Path | None = None, totals: dict | None = None) -> tuple[list[dict], list[dict]]:

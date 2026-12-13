@@ -98,6 +98,7 @@
  "Claude 助手启动失败：\n{0}\n\n详细信息在 logs\\gui.log": "Claude Helper failed to start:\n{0}\n\nDetails are in logs\\gui.log",
  "Claude 程序这会儿没回明细，等它做完这一步再看。": "The Claude program didn't send the breakdown just now; check again after it finishes this step.",
  "Claude 程序（SDK 自带）": "The Claude program (bundled with the SDK)",
+ "Windows 安全沙盒关着，而工作文件夹里有会自己运行命令的 Claude 设置：{0}。这些文件可能是 Agent 以前写进去的（沙盒开着时它只能在沙盒里运行，关着时就在沙盒外面运行）。为了安全，这次没有启动 Agent：在 设置 → 更多设置 里打开“Windows 安全沙盒”，或者先看看、删掉这些文件。": "The Windows security sandbox is off, and the work folder has Claude settings that run commands on their own: {0}. The agent may have written these files earlier (with the sandbox on they can only run inside it; with it off they run outside). For safety, the agent was not started this time. Turn on \"Windows security sandbox\" in Settings → More settings, or check these files and delete them first.",
  "[1/6] 安装 agent 用的 Python 库（第一次大约 1~3 分钟）…": "[1/6] Installing Python libraries for the agent (about 1–3 minutes the first time)…",
  "[2/6] 安装 Word/PPT 生成库、dsoffice、写代码用的工具和浏览器工具（约 260MB）…": "[2/6] Installing the Word/PPT generators, dsoffice, coding tools and the browser tool (about 260MB)…",
  "[3/6] 下载浏览器工具在安全沙盒里用的 Chromium（装好约 290MB）…": "[3/6] Downloading the Chromium the browser tool uses inside the security sandbox (about 290MB installed)…",
