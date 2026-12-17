@@ -197,6 +197,8 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); borde
 .credit-live { color: var(--faint); }
 .key-bad { color: var(--bad); font-weight: 600; }
 .side-actions { display: flex; gap: 6px; margin-top: 10px; }
+.update-note { font-size: 12.5px; margin-top: 8px; padding: 7px 9px; border-radius: 8px; background: var(--hover); display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.update-note.warn { color: var(--warn); }
 .side-btn {
   flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; min-width: 0;
   padding: 7px 2px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-size: 13px;

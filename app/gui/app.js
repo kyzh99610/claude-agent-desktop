@@ -979,6 +979,7 @@
     const idleTxt = m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '';
     ctx.dataset.tip = L`上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? L`；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
     renderCredit(m.cycle || {});
+    renderUpdate(m.update);
     renderEffort();
     renderQueue();
     renderGoal();
@@ -1024,6 +1025,31 @@
     const liveLine = live ? L`<div class="credit-live">含进行中约 ${fmtMoney(live)}</div>` : '';
     $('#credit').innerHTML = L`<div class="row"><span>本月额度已用</span><span>${money(spent)} / $${c.credit || 200}</span></div>
       <div class="meter ${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}"><i style="width:${Math.max(pct, 0.5)}%"></i></div>${dayLine}${liveLine}${keyLine}`;
+  }
+
+  // 自动更新：左下角说一声（有新版本可以装 / 刚更新过 / 没装上）
+  function renderUpdate(u) {
+    const box = $('#update-note');
+    box.hidden = !u;
+    box.classList.toggle('warn', !!u && u.state === 'failed');
+    if (!u) { box.innerHTML = ''; return; }
+    if (u.state === 'ready') {
+      box.innerHTML = L`<span>新版本 v${esc(u.version)} 已经准备好</span><button class="btn small" id="update-now">现在更新</button>`;
+      $('#update-now').onclick = async () => {
+        try {
+          await post('/api/update/apply');
+          toast(T('正在更新：装好后窗口会自动刷新（一般十几秒，要装新的库时会久一点）'), 'ok', 15000);
+        } catch (e) { toast(e.message, 'error', 6000); }
+      };
+    } else if (u.state === 'updated') {
+      box.innerHTML = L`<span>已经更新到 v${esc(u.version)}</span>`;
+      if (store.get('updated-shown', '') !== u.version) {
+        store.set('updated-shown', u.version);
+        toast(L`已经更新到 v${u.version}`, 'ok', 6000);
+      }
+    } else if (u.state === 'failed') {
+      box.innerHTML = T('<span>更新没装上，程序还是原来的版本。详情在 设置 → 更多设置</span>');
+    } else { box.hidden = true; }
   }
 
   let busySince = 0;
@@ -1691,6 +1717,9 @@
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，浏览器工具改用无窗口的 Chromium</span></label>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-protect_app_data" type="checkbox" ${s.more.protect_app_data ? 'checked' : ''}><span>保护浏览器和聊天软件的数据（推荐）：沙盒里的 Agent 读不到 Edge、Chrome 等浏览器存的 cookie 和密码，也读不到聊天软件、VS Code、密码管理器的登录信息。你自己用这些软件不受影响；万一哪个浏览器存不住登录状态了，关掉这个试试</span></label>
             <div class="card-tip" style="margin:0 0 10px">现在：${esc(s.sandbox_status || '')}</div>
+            <h4>更新</h4>
+            <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-auto_update" type="checkbox" ${s.more.auto_update ? 'checked' : ''}><span>自动更新（推荐）：每天看一次 GitHub 上有没有新版本，有就在后台下载、核对签名，下次打开程序时装上。只换程序自己的文件，你的 key、对话和工作文件夹不动</span></label>
+            <div class="card-tip" style="margin:0 0 10px"><span id="update-status">现在：${esc(s.update_status || '')}</span> <button id="update-check" class="btn small">现在检查</button></div>
             <h4>批量处理（batch.bat，五折）</h4>
             <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
@@ -1713,6 +1742,16 @@
       b.onclick = () => { m.querySelectorAll('#zoom-seg button').forEach((x) => x.classList.toggle('on', x === b)); applyZoom(Number(b.dataset.v)); };
     });
     $('#sc-open', m).onclick = () => { m.close(); openShortcutEditor(); };
+    $('#update-check', m).onclick = async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      $('#update-status', m).textContent = T('正在检查有没有新版本…');
+      try {
+        const r = await post('/api/update/check');
+        $('#update-status', m).textContent = L`现在：${r.status}`;
+      } catch (err) { $('#update-status', m).textContent = err.message; }
+      b.disabled = false;
+    };
     // 语言：下拉框里每种语言用它自己的文字写（像 Steam 安装包选语言）；第一项“跟随系统”跟着 Windows 的显示语言走
     const langs = s.languages || [{ code: 'zh', name: '简体中文' }, { code: 'en', name: 'English' }];
     const sysName = (langs.find((x) => x.code === s.system_language) || {}).name || '';

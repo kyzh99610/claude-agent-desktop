@@ -50,6 +50,7 @@ import keyproxy  # noqa: E402
 import ledger  # noqa: E402
 import sandbox  # noqa: E402
 import snapshots  # noqa: E402
+import updater  # noqa: E402
 from aiohttp import WSMsgType, web  # noqa: E402
 from chat import HANDOFF_FILE, HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
 from claude_agent_sdk import (  # noqa: E402
@@ -422,8 +423,141 @@ def prepare_sandbox() -> dict:
                            secrets=[ENV_FILE, common.PRIVATE],
                            user_secrets=SANDBOX_USER_SECRETS, app_data=common.SANDBOX_APP_DATA,
                            app_data_on=(RUNNER.s if RUNNER else load_settings()).get("protect_app_data", True), log=log)
+def update_status(s: dict) -> str:
+    """设置里“更新”下面的一句话。"""
+    v = updater.VERSION
+    if updater.dev_checkout():
+        return _t("v{0}。这是用 git 下载的副本，自动更新不管它，用 git pull 更新", v)
+    if UPDATE_RESULT and UPDATE_RESULT["state"] == "failed":
+        return _t("v{0}。更新没装上：{1}。程序还是原来的版本，照常能用；下次打开时会再试", v, UPDATE_RESULT.get("error") or "?")
+    head = (_t("v{0}（刚从 v{1} 更新过来）", v, UPDATE_RESULT.get("from")) if UPDATE_RESULT else f"v{v}")
+    st = UPDATE.get("state")
+    if st == "ready":
+        return _t("{0}。新版本 v{1} 已经下载好、签名核对过：下次打开程序时自动装上，也可以点左下角的“现在更新”", head, UPDATE.get("version"))
+    if st == "checking":
+        return _t("{0}。正在检查有没有新版本…", head)
+    if st == "error":
+        return _t("{0}。上次检查没成功：{1}", head, UPDATE.get("error") or "?")
+    if st == "latest":
+        return _t("{0}，已经是最新版（{1} 查过）", head, time.strftime("%m-%d %H:%M", time.localtime(UPDATE.get("checked") or 0)))
+    if not s.get("auto_update", True):
+        return _t("{0}。自动更新关着，可以点“现在检查”", head)
+    return _t("{0}。打开程序一分钟后会查一次有没有新版本", head)
+
+
+def update_meta() -> dict | None:
+    """左下角要显示的：有新版本可以装、刚更新过、更新没装上。"""
+    if UPDATE_RESULT:
+        return UPDATE_RESULT
+    if UPDATE.get("state") == "ready":
+        return {"state": "ready", "version": UPDATE.get("version"), "url": UPDATE.get("url")}
+    return None
+
+
+async def run_update_check() -> None:
+    """查一次、有就下载核对好（同一时间只查一次）。出错时如果之前已经下载好了一版，照样能装那一版。"""
+    global UPDATE_LOCK
+    if UPDATE_LOCK is None:
+        UPDATE_LOCK = asyncio.Lock()
+    async with UPDATE_LOCK:
+        UPDATE["state"] = "checking"
+        await RUNNER.emit_meta()
+        try:
+            st = await asyncio.to_thread(updater.check_and_stage)
+        except updater.UpdateError as e:
+            st = {"state": "error", "error": str(e)[:300], "checked": time.time()}
+        except Exception as e:  # noqa: BLE001
+            log(f"update check: {traceback.format_exc()}")
+            st = {"state": "error", "error": short(e, 200), "checked": time.time()}
+        if st["state"] == "error" and (have := await asyncio.to_thread(updater.staged)):
+            st = {**st, "state": "ready", "version": have["version"], "url": have["url"]}
+        log(f"update check: {st['state']} {st.get('version') or st.get('error') or ''}")
+        UPDATE.clear()
+        UPDATE.update(st)
+        await RUNNER.emit_meta()
+
+
+async def update_loop() -> None:
+    """自动更新：打开一分钟后查一次，以后每天一次（设置里关掉就不查；git 副本不查）。"""
+    global UPDATE_WAKE
+    UPDATE_WAKE = asyncio.Event()
+    if (have := await asyncio.to_thread(updater.staged)) and not updater.dev_checkout():
+        UPDATE.update(state="ready", version=have["version"], url=have["url"])    # 上次下载好、还没装的
+    try:
+        await asyncio.wait_for(UPDATE_WAKE.wait(), 60)
+    except TimeoutError:
+        pass
+    while True:
+        UPDATE_WAKE.clear()
+        if RUNNER.s.get("auto_update", True) and not updater.dev_checkout():
+            await run_update_check()
+        try:
+            await asyncio.wait_for(UPDATE_WAKE.wait(), 24 * 3600)
+        except TimeoutError:
+            pass
+
+
+async def api_update_check(request):
+    """设置里的“现在检查”（自动更新关着也能用）。"""
+    if updater.dev_checkout():
+        return fail(_t("这是用 git 下载的副本，用 git pull 更新"))
+    await run_update_check()
+    return ok(status=update_status(RUNNER.s), ready=UPDATE.get("state") == "ready")
+
+
+async def api_update_apply(request):
+    """左下角的“现在更新”：后台退出，装更新的进程换好文件再把它重新打开，窗口自动重连、刷新成新版。"""
+    global UPDATING
+    if updater.dev_checkout() or not await asyncio.to_thread(updater.staged):
+        return fail(_t("没有下载好的新版本，先在设置里点“现在检查”"))
+    if RUNNER.busy or RUNNER.queue or RESTART.is_set() or RUNNER.switching:
+        return fail(_t("Agent 正在干活，等它做完再更新（或者下次打开程序时自动装上）"))
+    log(f"update: applying v{UPDATE.get('version')} now")
+    UPDATING = True
+    RESTART.set()
+    return ok()
+
+
+def load_update_result() -> None:
+    """装完更新重新打开时（--updated）：读装更新的进程留下的结果，界面上说一声。"""
+    global UPDATE_RESULT
+    if "--updated" not in sys.argv:
+        return
+    res = updater.result()
+    if not res:
+        return
+    if res.get("ok") and res.get("to") == updater.VERSION:
+        UPDATE_RESULT = {"state": "updated", "version": updater.VERSION, "from": res.get("from")}
+    elif not res.get("ok"):
+        UPDATE_RESULT = {"state": "failed", "error": str(res.get("error") or "")[:300]}
+
+
+def start_staged_update() -> bool:
+    """打开程序时有下载好、核对过的新版本（自动更新开着）：交给装更新的进程，装完它会重新打开程序。
+    装更新后重新打开的那次（--updated）、换文件夹重启（--restart）不再装，免得装不上时一直重来。"""
+    if (any(a in sys.argv for a in ("--restart", "--updated")) or updater.dev_checkout()
+            or not load_settings().get("auto_update", True)):
+        return False
+    try:
+        if not updater.staged():
+            return False
+        log("update: installing the downloaded version before starting")
+        updater.spawn_apply(os.getpid(), [a for a in sys.argv[1:] if a == "--no-window"])
+        return True
+    except Exception:  # noqa: BLE001  装不了就照常打开旧版
+        log(f"update: {traceback.format_exc()}")
+        return False
+
+
 PORT = 0
 STARTED = str(int(time.time()))
+# 自动更新的状态（updater.check_and_stage 的结果：state = checking / latest / ready / error）
+UPDATE: dict = {"state": ""}
+# 这次启动是装完更新后重新打开的：装上了（updated）还是没装上（failed）。只在这个进程里显示
+UPDATE_RESULT: dict | None = None
+UPDATING = False                        # 点了“现在更新”：后台退出时交给装更新的进程
+UPDATE_LOCK: asyncio.Lock | None = None
+UPDATE_WAKE: asyncio.Event | None = None
 
 
 def log(msg: str) -> None:
@@ -889,6 +1023,7 @@ class Runner:
             "idle_possible": bool(self.s.get("cache_1h", True)), "idle_min": self.s.get("idle_compact_min", 50000),
             "idle_at": (self.last_active + IDLE_COMPACT_AFTER) * 1000 if self.idle_candidate() else 0,
             "last_ctx": self.last_ctx,
+            "update": update_meta(),
         }
 
     async def emit_meta(self) -> None:
@@ -2884,6 +3019,7 @@ def settings_json(s: dict) -> dict:
         "workspace": str(WORKSPACE), "docs_mcp": s.get("docs_mcp", True),
         "memory": MEMORY_FILE.read_text(encoding="utf-8") if MEMORY_FILE.exists() else "",
         "sandbox_status": sandbox_status(s),
+        "update_status": update_status(s), "update_ready": UPDATE.get("state") == "ready",
         "language": common.UI_LANG,                     # 现在用的语言
         "language_setting": s.get("language", ""),      # 设置里选的（空 = 跟随系统）
         "system_language": common.system_lang(),
@@ -2892,7 +3028,7 @@ def settings_json(s: dict) -> dict:
         "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
             "idle_compact": s.get("idle_compact", True), "sandbox": s.get("sandbox", True),
-            "protect_app_data": s.get("protect_app_data", True),
+            "protect_app_data": s.get("protect_app_data", True), "auto_update": s.get("auto_update", True),
             "monthly_credit": ledger.monthly_credit(), "cycle_day": ledger._cycle_day(),
             "workspace_id": s.get("workspace_id") or ""},
     }
@@ -2917,7 +3053,7 @@ def more_settings_env(more: dict) -> dict | str:
             return _t("批量处理的思考深度不对，请重新选一下")
         out["BATCH_EFFORT"] = more["batch_effort"]
     for env, key in (("CACHE_1H", "cache_1h"), ("IDLE_COMPACT", "idle_compact"), ("SANDBOX", "sandbox"),
-                     ("PROTECT_APP_DATA", "protect_app_data")):
+                     ("PROTECT_APP_DATA", "protect_app_data"), ("AUTO_UPDATE", "auto_update")):
         if key in more:
             out[env] = "1" if flag(more[key]) else "0"
     if "workspace_id" in more:
@@ -3452,6 +3588,8 @@ async def api_save_settings(request):
     # 再去设置里改个每日上限，对话就被悄悄换回 Opus，缓存要重写，也没像手动换模型那样提醒要多花多少
     changed = model != old_model or effort != old_effort
     notes = [_t("已保存。花费上限、审批方式、外接工具下一句话就按新的来。")]
+    if RUNNER.s.get("auto_update", True) and UPDATE_WAKE is not None and not UPDATE.get("checked"):
+        UPDATE_WAKE.set()                   # 刚打开自动更新、还没查过：马上查一次
     if RUNNER.s.get("protect_app_data", True) != old_app_data and sandbox.supported():
         # 马上加上 / 撤掉浏览器、聊天软件数据上的标记（第一次加要几秒），不用等下次启动
         on = RUNNER.s.get("protect_app_data", True)
@@ -4143,6 +4281,8 @@ def make_app() -> web.Application:
     app.router.add_get("/api/workspaces", api_workspaces)
     app.router.add_post("/api/workspace/pick", api_workspace_pick)
     app.router.add_post("/api/workspace", api_switch_workspace)
+    app.router.add_post("/api/update/check", api_update_check)
+    app.router.add_post("/api/update/apply", api_update_apply)
     return app
 
 
@@ -4228,6 +4368,7 @@ def pick_port(wait: bool = False) -> int:
 async def serve(no_window: bool) -> None:
     global RUNNER, SANDBOX_TASK
     RUNNER = Runner()
+    load_update_result()
     # Windows 安全沙盒：本机 key 转发（真 key 只在这个进程里），再在后台打标记（第一次要几十秒；连 Claude 程序前会等它）
     proxy = None
     if sandbox.supported():
@@ -4242,6 +4383,7 @@ async def serve(no_window: bool) -> None:
     log(f"started on {PORT}" + (f" in {WORKSPACE}" if CUSTOM_WS else ""))
     window = None if no_window else open_window(PORT)
     awake, ledger_seen = False, (ledger.stamp(), dt.date.today())
+    update_task = asyncio.create_task(update_loop())
     try:
         while True:
             await asyncio.sleep(2)
@@ -4274,7 +4416,11 @@ async def serve(no_window: bool) -> None:
                 break
     finally:
         log("stopping")
-        if RESTART.is_set():
+        update_task.cancel()
+        if UPDATING:
+            # 点了“现在更新”：交给装更新的进程（它等这个进程退出、换文件，再像换文件夹那样重新起来，窗口自动重连、刷新）
+            updater.spawn_apply(os.getpid(), ["--no-window", "--restart"])
+        elif RESTART.is_set():
             # 先叫新进程起来（它会等端口让出来），再主动关掉网页的连接：不然要等连接超时，换文件夹得半分钟
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--no-window", "--restart"],
                              cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -4343,6 +4489,8 @@ def main() -> None:
                                          headers={"X-Token": info["token"]})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 open_window(info["port"], json.loads(resp.read())["code"])
+            return
+        if start_staged_update():
             return
         hide_child_consoles()
         snapshots.ensure_repo()

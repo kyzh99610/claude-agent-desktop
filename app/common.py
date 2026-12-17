@@ -309,6 +309,8 @@ def load_settings() -> dict:
         "sandbox": g("SANDBOX", "1").strip() != "0",
         # 沙盒里读不到浏览器、聊天软件、编辑器存的登录状态（SANDBOX_APP_DATA）。默认开；关掉会把标记撤掉
         "protect_app_data": g("PROTECT_APP_DATA", "1").strip() != "0",
+        # 自动更新（updater.py）：每天看一次 GitHub 上的新版本，下载、核对签名，下次打开时装上。默认开
+        "auto_update": g("AUTO_UPDATE", "1").strip() != "0",
         # 界面语言：zh / en；没设过跟 Windows 的显示语言走
         # 界面语言：语言代码；空的 = 跟随系统
         "language": normalize(g("LANGUAGE")),
