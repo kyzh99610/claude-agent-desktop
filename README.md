@@ -82,6 +82,9 @@ To check that everything works, double-click `check.bat`. The first 6 checks are
 - **Model-switch warning**: switching models mid-chat first tells you the cache will be rebuilt and roughly how much more the next turn costs; you can start a new chat instead.
 - **Drafts are saved**: unsent text is kept locally and survives a reload or an update.
 - **Esc stops**: press Esc to stop the agent immediately (closes an open dialog or menu first).
+- **Mid-task notes**: when it drifts or you want to add a requirement, no need to stop and start over. Type and press Ctrl + Enter, or click "Tell it now" on a queued message: it reads the note as soon as the current step is done. If it is already writing the final answer, the note goes out as the next message. Notes are marked in the chat, and /goal acceptance takes them into account. Plain Enter still queues; queued messages can be put back in the input box with "Edit".
+- **Up arrow recalls what you sent**: in an empty input box, ↑ brings back the previous message, ↓ goes forward again (stored on this PC only).
+- **Search in Settings**: type at the top of the Settings window ("cache", "limit"…) to keep only the matching settings, including those under More settings; the tabs next to it jump to a group.
 - **Cost of this chat**: "Spent $x" (已花) in the top bar is the total for this chat so far, also for reopened chats.
 - Hover over buttons, numbers or small `?` icons for an explanation.
 - When the window is in the background, a system notification appears when a task finishes or needs you.
@@ -172,6 +175,8 @@ Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku
 
 **Idle compaction** (on by default): when a chat has been idle for almost an hour and the cache is about to expire, it compacts while the cache is still warm (re-reading at about 5% of the price). When you come back, the whole chat doesn't have to be written into the cache again at 2×. Works only while the window is open; chats under 50K tokens aren't compacted (rewriting them is cheap, compacting would cost more). Afterwards it tells you what it cost and roughly what you save. The Claude program's own idle compaction exists only in the terminal, VS Code and the Claude desktop app, not through the SDK, so this app has its own with the same rules (1-hour cache, about an hour away, compact before the cache expires).
 
+**Keeping the cache longer than 1 hour** (off by default): the official maximum is 1 hour, but every read restarts the clock. Set Settings → More settings → "Prompt cache retention" to about 2 / 4 / 8 hours and the assistant re-reads the last request 57 minutes after it was sent (`max_tokens: 0`, no reply is generated), so the cache lasts another hour. Each renewal costs only a cache read, about $0.02 for a 100K-token chat; coming back after it expired means rewriting at 2×, about $0.80. Measured: a 5-minute cache renewed at minute 4 was still fully readable at minute 8, while one left alone had to be rewritten; renewing 21K tokens in this app cost $0.0043 with nothing rewritten. It never renews after the cache expired (PC asleep), after a model or effort change, after compaction, or at a spending cap. Only the open chat is renewed, with the app running and the security sandbox on. The cost shows as its own line, "Cache renewal", in the usage panel. Whether it pays off depends on your habits: it helps if you often return to the same chat after an hour or two; if you never come back, the renewals are wasted, so the default stays at 1 hour. The "Context" tooltip at the top right shows until when the cache lasts.
+
 **Why "long chats are expensive" and "a high hit rate saves money" are both true**: every request resends the whole chat. The cache charges about 5% for the repeated part, but 5% of the whole length. A 150K-token chat costs about $0.03 per request just for re-reading (Opus); a 20K one costs $0.004. So: keep working on the same thing in the same chat; for something new, start a new chat.
 
 ### Other entry points
@@ -190,7 +195,7 @@ Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku
 
 | Design | Effect |
 |---|---|
-| Division of labour: the main agent (Opus 5.5 by default) thinks and checks; reading lots of files goes to Haiku 5.5; research and execution to Sonnet 5.5 | Haiku is 40× cheaper than Opus |
+| Division of labour: the main agent (Opus 5.6 by default) thinks and checks; reading lots of files goes to Haiku 5.5; research and execution to Sonnet 5.5 | Haiku is 40× cheaper than Opus |
 | Helpers return short conclusions (150–300 characters), not their whole process | The main chat's context doesn't balloon |
 | Context 400K by default (auto-compacts at about 367K; switch 100K–1M at the top right, with a breakdown); a reminder above 120K to start a new chat for a new topic; one-click manual compaction with a "goal / preferences / decisions / files / progress" summary (automatic compaction too) | Requests in long chats don't keep getting more expensive |
 | Idle compaction: compact before the cache expires when a chat sits for almost an hour (tested; reports cost and savings) | Coming back later doesn't rewrite the whole chat into the cache at 2× |
@@ -224,7 +229,7 @@ Accounting pitfalls found by measurement and handled:
 - **Reconnecting doesn't lose the cache** (measured on Haiku and Opus: after a context-size change, earlier content is still read from cache). Only in the command-line version's "ask once, exit, /resume later" does the Claude program rebuild the environment info attached to the first message, so everything after it is written to the cache again.
 - **Compaction summary requests aren't in the transcript**: the Requests page estimates them from the cumulative cost (see above). If old tool results were just cleared or the program just reconnected, compaction may miss the cache and re-read at full price.
 - **Thinking summaries are visible**: from Opus 4.7 on, thinking content isn't returned by default (measured: 32 of 39 thinking blocks were empty), leaving only "thought for N seconds". The app requests the official thinking summaries, so you can open them and see what it was thinking. Summaries are often in English and cost nothing extra.
-- **Fable 5.2 is available**: currently the strongest model, twice the price of Opus, for problems Opus can't solve; the default stays Opus 5.5.
+- **Fable 5.2 is available**: currently the strongest model, twice the price of Opus, for problems Opus can't solve; the default is Opus 5.6 (Opus 5.5 is still in the list, same price).
 - **Server trouble is explained**: on overload (529), rate limits (429) or network drops the Claude program retries; the app shows "Server busy, retry N in X seconds" and "Recovered" afterwards, instead of just spinning.
 - **Long tasks report progress** (from Anthropic's prompting guide for Opus 5.5): after 5 tool calls without a word to you, it is quietly reminded to say in a sentence or two where it is, at most 3 times per turn. Measured: no extra cost; Anthropic measured about half as many silent stretches.
 - **Abnormal endings are explained**: stopped by the safety system (refusal), cut off for length, or context full — each gets a plain sentence and what to do next.

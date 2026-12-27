@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
 from common import _t  # noqa: E402
 from common import COMPACT_INSTRUCTIONS, DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_price  # noqa: E402
-from common import (CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
+from common import (CACHE_KEEP_CHOICES, CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
                     permission_mode_for, remember_workspace, workspace_problem)
@@ -97,6 +97,10 @@ CONTEXT_SIZES = (100_000, 200_000, 400_000, 1_000_000)
 # 过了 58 分钟还没压（比如电脑睡着了）就不压了：缓存多半已经过期，这时压缩要按全价重读，划不来
 IDLE_COMPACT_AFTER = 50 * 60
 IDLE_COMPACT_LATEST = 58 * 60
+# 续缓存（设置里选了保留 2 / 4 / 8 小时）：官方最久 1 小时，但每读一次就重新算。离上次请求 57 分钟时把它原样再读一遍
+# （不生成回答，只收缓存读的钱）；过了 59 分钟就不续了：过期以后再读，等于按 2 倍价重写一遍
+KEEP_EVERY = 57 * 60
+KEEP_LATEST = 59 * 60
 PREFIX_TOKENS = 13_000
 APPROVAL_IDX = 4                    # wanted_params() 里审批模式的位置（只切换审批模式时只改这一项）              # 系统提示 + 工具说明（实测约 1.3 万，各个对话共用，压缩不掉）
 HIDDEN_TAG = "__hidden"
@@ -110,7 +114,8 @@ if common.UI_LANG != "zh":      # 别的语言：自动起的对话标题也用�
 
 MODELS = [
     {"id": "claude-fable-5-2", "name": "Fable 5.2", "note": _t("最强，Opus 的两倍价，留给最难的活"), "price": "$8 / $40"},
-    {"id": "claude-opus-5-5", "name": "Opus 5.5", "note": _t("日常最聪明（推荐）"), "price": "$4 / $20"},
+    {"id": "claude-opus-5-6", "name": "Opus 5.6", "note": _t("日常最聪明（推荐）"), "price": "$4 / $20"},
+    {"id": "claude-opus-5-5", "name": "Opus 5.5", "note": _t("上一代 Opus，价格一样"), "price": "$4 / $20"},
     {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "note": _t("均衡，约一半价格"), "price": "$2 / $10"},
     {"id": "claude-haiku-5-5", "name": "Haiku 5.5", "note": _t("最快最省"), "price": "$0.10 / $0.50"},
 ]
@@ -779,6 +784,29 @@ def queue_label(q: dict) -> str:
     return short_mid(q.get("display") or q.get("text") or _t("（文件）"), 60)
 
 
+def with_files(text: str, files: list[str] | None) -> str:
+    """发给模型的话：带了文件就在后面写明。"""
+    return text + ("\n\n（我上传了这些文件，都在 workspace 里：" + "、".join(files) + "）" if files else "")
+
+
+def goal_with_notes(g: dict) -> str:
+    """给验收员看的目标：你中途插话改过要求的，一起给它（不然按原来的要求判“没完成”）。"""
+    notes = g.get("notes") or []
+    return g["text"] + ("\n\n干活途中用户又补充了（和上面冲突时以补充的为准）：\n" + "\n".join(f"- {n}" for n in notes) if notes else "")
+
+
+def find_queued(queue: list[dict], m: dict) -> int:
+    """网页点的是排队里的哪一条：前面那条刚发出去、位置变了就按显示的字找。找不到返回 -1。"""
+    try:
+        i = int(m.get("idx", -1))
+    except (TypeError, ValueError):
+        i = -1
+    shown, labels = str(m.get("text") or ""), [queue_label(q) for q in queue]
+    if shown and not (0 <= i < len(labels) and labels[i] == shown):
+        i = labels.index(shown) if shown in labels else -1
+    return i if 0 <= i < len(queue) else -1
+
+
 def dropped_note(items: list[dict]) -> str:
     """到了花费上限、排着的事不做了：写清楚是哪几件，第二天好重新发（以前只说“排队的 2 条”）。"""
     if not items:
@@ -942,6 +970,13 @@ class Runner:
         # 闲置压缩用：上一轮结束的时间、上一轮最后一次主对话请求的真实上下文大小（按账单算的，比估算准）
         self.last_active = 0.0
         self.last_ctx = 0
+        self.cache_at = 0.0                   # 缓存从什么时候算起：上一次主对话请求开始的时间（续过就是续的时间）
+        self.keep_done = 0                    # 上一轮以后续了几次缓存
+        self.keep_ok = False                  # 上一轮是正常的一轮，可以续
+        self.keep_retry = 0.0                 # 没续成（网络、繁忙）：这个时间以后再试
+        if keyproxy.ACTIVE is not None:
+            keyproxy.ACTIVE.kept = None       # 换了对话：上一个对话的请求不留着
+        self.steer_sent: list[dict] = []      # 插的话：已经交给 Claude 程序、它还没回“收到”的
         self.idle_armed = False               # 上一轮是正常的一轮（不是压缩），可以在闲置时压缩一次
         self.idle_run: dict | None = None     # 正在做的闲置压缩（压缩前多大、用的模型）
         self.compact_post: int | None = None  # 最近一次压缩后剩多少 token
@@ -1012,7 +1047,12 @@ class Runner:
             "has_key": bool(self.s["api_key"]),
             "approval_mode": self.s["approval_mode"],
             "workspace": {"name": WS_NAME, "path": str(WORKSPACE), "custom": CUSTOM_WS, "snap": snapshots.available()},
-            "queue": [queue_label(q) for q in self.queue], "can_retry": bool(self.last_turn),
+            "queue": [queue_label(q) for q in self.queue],
+            "queue_items": [{"label": queue_label(q), "steer": bool(q.get("steer")), "goal": bool(q.get("goal")),
+                             # 能放回输入框改的：只有字、没带文件、不是 /review 这类命令
+                             "text": q["text"] if not (q.get("files") or q.get("display") or q.get("goal")) else ""}
+                            for q in self.queue],
+            "steering": [queue_label(q) for q in self.steer_sent], "can_retry": bool(self.last_turn),
             "goal": self.goal and {**self.goal, "shown": shown_goal(self.goal.get("text") or "")},
             "plan": list(self.plan.values()), "planning": self.planning,
             "turn_started": self.turn_started if self.busy else 0,
@@ -1021,7 +1061,8 @@ class Runner:
             "live_cost": 0.0 if self.result_seen else round(self.live_cost, 5),
             "context_sizes": list(CONTEXT_SIZES), "idle_compact": self.s.get("idle_compact", True),
             "idle_possible": bool(self.s.get("cache_1h", True)), "idle_min": self.s.get("idle_compact_min", 50000),
-            "idle_at": (self.last_active + IDLE_COMPACT_AFTER) * 1000 if self.idle_candidate() else 0,
+            "idle_at": self.idle_compact_at() * 1000 if self.idle_candidate() else 0,
+            "cache_until": round(self.cache_until() * 1000), "cache_keep": self.keep_hours(),
             "last_ctx": self.last_ctx,
             "update": update_meta(),
         }
@@ -1119,10 +1160,13 @@ class Runner:
         # 验收（Haiku 最多 40 秒，加上重试和查文件）可能超过默认的 60 秒：超时的话 Claude 程序会直接停，验收结果作废
         hooks["Stop"] = [HookMatcher(matcher=None, hooks=[self.on_stop], timeout=180)]
         hooks["PostToolUse"] = [HookMatcher(matcher=None, hooks=[self.on_post_tool])]
+        hooks["PostToolUseFailure"] = [HookMatcher(matcher=None, hooks=[self.on_tool_failed])]
         if self.planning:
             opts = dataclasses.replace(opts, permission_mode="plan")
         opts = dataclasses.replace(opts, model=self.model, fallback_model=fallback, effort=self.effort,
-                                   include_partial_messages=True, hooks=hooks)
+                                   include_partial_messages=True, hooks=hooks,
+                                   # 我们发的话它真的读进去时回报一声：插的话靠这个知道收到了没（handle 里的 on_steer_seen）
+                                   extra_args={**(opts.extra_args or {}), "replay-user-messages": None})
         client = ClaudeSDKClient(options=opts)
         await client.connect()
         if opts.cli_path and keyproxy.ACTIVE is not None:
@@ -1448,11 +1492,14 @@ class Runner:
     # ---- 闲置压缩（对话放着快 1 小时、缓存快过期时，趁缓存还在先压缩）----
     def note_activity(self) -> None:
         """一轮结束：记下时间和这一轮最后一次主对话请求的真实上下文大小；正常的一轮之后才允许闲置时压缩一次。"""
-        self.last_active = time.time()
+        self.last_active = self.cache_at = time.time()
+        self.keep_done, self.keep_retry = 0, 0.0
+        self.keep_ok = self.turn_kind == "normal" and bool(self.session_id)
         mains = [r for r in self.live_reqs if r.get("who") == "main"]
         if mains:
             r = mains[-1]        # 最后一次请求的输入 + 它的回答：下次要重读 / 重写的就是这些
             self.last_ctx = int(r.get("in", 0) + r.get("cr", 0) + r.get("cw", 0) + r.get("out", 0))
+            self.cache_at = r.get("t0") or self.cache_at      # 保留多久从请求开始算，不是从答完算
         if self.turn_kind == "compact":
             self.last_ctx = (self.compact_post or 0) + PREFIX_TOKENS if self.result_ok else self.last_ctx
         self.idle_armed = self.turn_kind == "normal" and self.result_ok and bool(self.session_id)
@@ -1470,16 +1517,87 @@ class Runner:
                     and self.last_ctx - PREFIX_TOKENS >= self.s.get("idle_compact_min", 50000))
 
     def idle_compact_due(self, now: float | None = None) -> bool:
-        if not self.idle_candidate():
+        if not self.idle_candidate() or self.keep_left():      # 还要续缓存：续完最后一次再说
             return False
-        idle = (now or time.time()) - self.last_active
+        idle = (now or time.time()) - (self.cache_at if self.keep_done else self.last_active)
         if idle >= IDLE_COMPACT_LATEST:       # 错过了（电脑睡着过）：缓存多半已过期，不压了
             self.idle_armed = False
             return False
         return idle >= IDLE_COMPACT_AFTER
 
+    def idle_compact_at(self) -> float:
+        """什么时候会做闲置压缩（要续缓存的，等续完最后一次）。"""
+        left = self.keep_left()
+        base = self.cache_at if left or self.keep_done else self.last_active
+        return base + left * KEEP_EVERY + IDLE_COMPACT_AFTER
+
+    # ---- 续缓存（设置里选了保留 2 / 4 / 8 小时）----
+    def keep_hours(self) -> int:
+        """缓存能保留几小时：没开沙盒时请求不经过本机转发，续不了，就是官方的 1 小时。"""
+        return self.s.get("cache_keep", 1) if self.s.get("cache_1h", True) and keyproxy.ACTIVE is not None \
+            and self.s.get("sandbox", True) else 1
+
+    def keep_left(self) -> int:
+        """还要续几次。换过模型或思考强度、压缩过、换了对话：那份缓存用不上了，不续。"""
+        kept = keyproxy.ACTIVE.kept if keyproxy.ACTIVE is not None else None
+        if not (self.keep_ok and kept and self.session_id and not self.short_cache and not self.busy and not self.switching
+                and getattr(self, "cache_key", None) == (self.model, self.effort)
+                and self.session_id.encode() in kept["body"]):
+            return 0
+        return max(0, self.keep_hours() - 1 - self.keep_done)
+
+    def cache_until(self) -> float:
+        """现在这份缓存能用到什么时候（算上还会续的）。没有、或者用不上了返回 0。"""
+        if self.busy or not (self.session_id and self.last_active and self.last_ctx and self.turn_kind == "normal") \
+                or getattr(self, "cache_key", None) != (self.model, self.effort):
+            return 0.0
+        if self.short_cache or not self.s.get("cache_1h", True):
+            return self.cache_at + 300
+        return self.cache_at + 3600 + self.keep_left() * KEEP_EVERY
+
+    async def keep_cache(self, now: float | None = None) -> bool:
+        """缓存快过期、还要接着保留：把上一次请求原样再读一遍（不生成回答），重新算 1 小时。返回这次有没有续。"""
+        now = now or time.time()
+        if now < self.keep_retry or now - self.cache_at < KEEP_EVERY or not self.keep_left():
+            return False
+        # 错过了（电脑睡着过）就不续：过期以后再读等于按 2 倍价重写。到了花费上限也不续
+        if now - self.cache_at >= KEEP_LATEST or ledger.spend_cap_hit(self.s) \
+                or self.cost_offset + self.cost_seen >= self.s["budget"]:
+            self.keep_ok = False
+            await self.emit_meta()
+            return False
+        sid = self.session_id
+        r = await keyproxy.ACTIVE.refresh()
+        if r.get("error"):
+            log(f"keep cache {sid}: {r['error']}")
+            if sid == self.session_id:
+                self.keep_retry = now + 20
+                self.keep_ok = self.keep_ok and bool(r.get("again"))
+                await self.emit_meta()
+            return False
+        u = r["usage"]
+        cc = u.get("cache_creation") or {}
+        req = {"who": "main", "in": int(u.get("input_tokens") or 0), "cr": int(u.get("cache_read_input_tokens") or 0),
+               "cw": int(u.get("cache_creation_input_tokens") or 0), "out": int(u.get("output_tokens") or 0),
+               "w1h": cc.get("ephemeral_1h_input_tokens"), "w5m": cc.get("ephemeral_5m_input_tokens")}
+        req["p"] = price_for(r["model"], req["in"] + req["cr"] + req["cw"])
+        cost = round(req_cost(req), 6)
+        await asyncio.to_thread(ledger.record, "keep", sid, cost, {"input": req["in"], "output": req["out"], "cache_read": req["cr"],
+                                                                   "cache_write": req["cw"]}, r["model"])
+        log(f"keep cache {sid}: read {req['cr']} write {req['cw']} ${cost:.4f}")
+        if sid != self.session_id:            # 这期间换了对话：钱照记，别的不动
+            return True
+        self.cost_offset += cost
+        if not self.busy:                     # 这期间你又说话了：那一轮自己会重新算
+            self.cache_at, self.keep_done = r["at"], self.keep_done + 1
+            if req["cw"] > req["cr"]:         # 没读到缓存、反而重写了一遍（不该发生）：不再续，免得每次都按 2 倍价付
+                self.keep_ok = False
+        await self.emit_meta()
+        return True
+
     async def idle_tick(self) -> bool:
-        """后台每隔几秒问一次：到时间了就开始闲置压缩。返回是否开始了。"""
+        """后台每隔几秒问一次：该续缓存就续；到时间了就开始闲置压缩。返回是否开始压缩了。"""
+        await self.keep_cache()
         if not self.idle_compact_due():
             return False
         self.idle_armed = False
@@ -1491,7 +1609,7 @@ class Runner:
         self.idle_run = {"pre": self.last_ctx, "model": self.model}
         log(f"idle compact: {self.session_id} ctx {self.last_ctx}")
         self.start_job(self._turn("/compact " + COMPACT_INSTRUCTIONS,
-                                  display=_t("闲置压缩：快 1 小时没动了，趁缓存还在，先把前面的内容总结成要点")))
+                                  display=_t("闲置压缩：放了一阵没动，趁缓存还在，先把前面的内容总结成要点")))
         return True
 
     async def idle_report(self, run: dict) -> None:
@@ -1505,7 +1623,7 @@ class Runner:
         p = price_for(run["model"], run["pre"])
         saved = max(0, before - post) * p[0] * 2.0 / 1e6 if p else 0.0
         cost = self.last_turn_cost
-        await self.notice("info", _t('快 1 小时没动静，缓存快过期了，已自动压缩（对话内容 {0}K → {1}K token，花了 ${2:.3f}）。回来接着聊时，不用按 2 倍价把整段内容重新写进缓存，第一句话大约少花 ${3:.2f}。不想要的话，点右上角的“上下文”关掉闲置压缩。', before // 1000, max(1, post // 1000), cost, saved))
+        await self.notice("info", _t('放了一阵没动静，缓存快过期了，已自动压缩（对话内容 {0}K → {1}K token，花了 ${2:.3f}）。回来接着聊时，不用按 2 倍价把整段内容重新写进缓存，第一句话大约少花 ${3:.2f}。不想要的话，点右上角的“上下文”关掉闲置压缩。', before // 1000, max(1, post // 1000), cost, saved))
 
     async def next_in_queue(self) -> None:
         """换回模型，接着做排队的下一件事；没有就空闲下来。“停止目标”之后也调用（排着的目标可能在等它）。"""
@@ -1746,11 +1864,65 @@ class Runner:
         做法来自 Anthropic 的 Opus 5.5 提示指南（沉默的时段约少一半，花费没有可测的变化）；每轮最多提醒几次。"""
         if input_data.get("agent_id"):      # 帮手内部的工具调用不算
             return {}
+        await self.hand_over()
         self.silent_tools += 1
         if self.silent_tools < PROGRESS_NUDGE_AFTER or self.nudges >= PROGRESS_NUDGE_MAX:
             return {}
         self.silent_tools, self.nudges = 0, self.nudges + 1
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": PROGRESS_NUDGE}}
+
+    # ---- 插话：Agent 干活时说的话，等它手上这一步做完就带给它（不用等整件事做完）----
+    # 话先留在我们的队里，等工具刚做完、下一次请求还没发时才交给 Claude 程序。一收到就交的话（实测 2026-12-27）：
+    # 它正在写最后的回答时会另起一轮、我们以为已经做完了；你点停止以后它还会自己接着跑一轮
+    async def on_tool_failed(self, input_data, tool_use_id, context):
+        """这一步出错了（PostToolUse 不会触发）：插的话照样带给它。"""
+        if not input_data.get("agent_id"):
+            await self.hand_over()
+        return {}
+
+    async def hand_over(self) -> None:
+        """把插的话交给 Claude 程序：它会和这一步的结果一起读到。"""
+        if self.interrupted or not self.client or self.turn_kind != "normal" or self.last_turn is None:
+            return                                  # 压缩、交接那一轮不插：那一轮只做它自己的事
+        for q in [q for q in self.queue if q.get("steer")]:
+            if q not in self.queue:                 # 几个工具同时做完、或者你刚取消了
+                continue
+            self.queue.remove(q)
+            q["prompt"] = with_files(q["text"], q.get("files"))
+            self.steer_sent.append(q)
+            try:
+                await self.client.query(q["prompt"])
+            except Exception as e:  # noqa: BLE001
+                log(f"steer: {e!r}")
+                self.steer_sent.remove(q)
+                self.queue.insert(0, q)             # 没交成：留在队里，这一轮做完再发
+                break
+            await self.emit_meta()
+
+    async def on_steer_seen(self, text: str) -> None:
+        """Claude 程序回报“这句话读进去了”：在对话里显示在它读到的位置。"""
+        q = next((q for q in self.steer_sent if q["prompt"].strip() == text.strip()), None)
+        if q is None:
+            return                                  # 这一轮开头那句话也会回报一次，不用管
+        self.steer_sent.remove(q)
+        await self.add({"kind": "user", "text": q.get("display") or q["text"], "steer": True,
+                        "files": [Path(f).name for f in q.get("files") or []]})
+        if self.last_turn:                          # 重新生成时也带上
+            self.last_turn = (f"{self.last_turn[0]}\n\n（干活途中我又补充：{q['prompt']}）", self.last_turn[1] or self.last_turn[0],
+                              *self.last_turn[2:])
+        if self.goal and self.goal_in_turn:         # 验收时也要知道你中途改了主意
+            self.goal.setdefault("notes", []).append(q["prompt"])
+        await self.emit_meta()
+
+    async def steer_leftover(self) -> None:
+        """这一轮结束了，还有话交给了 Claude 程序、它没读到（刚交出去你就点了停止、到了花费上限）：
+        关掉这个进程，免得它自己接着跑一轮；不是你点的停止，就放回队里照常发。"""
+        if not self.steer_sent:
+            return
+        left, self.steer_sent = self.steer_sent, []
+        await self.close_client()
+        if not self.user_stopped:
+            self.queue[:0] = left
 
     async def on_stop(self, input_data, tool_use_id, context):
         """Stop 钩子：Agent 每次想停下来时触发。目标没达成就让它接着干。"""
@@ -1763,7 +1935,7 @@ class Runner:
         idx = await self.add({"kind": "goal", "status": "checking", "text": _t("正在验收：目标完成了吗？")})
         try:
             files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 20, g["text"] + "\n" + last)
-            v = await asyncio.to_thread(self.judge_goal, g["text"], last, steps, files)
+            v = await asyncio.to_thread(self.judge_goal, goal_with_notes(g), last, steps, files)
         except Exception as e:  # noqa: BLE001
             log(f"goal judge: {e!r}")
             if g is not self.goal:
@@ -1873,8 +2045,7 @@ class Runner:
             prompt = f"{FIX_AGAIN}。{FIX_RULE}已经改过的不要重复改。成品开头的“核对结果”小段没有就加上。最后用两三句话说改了什么。"
             display = display or text
         display = display or (text if prompt == text else None)
-        if files:
-            prompt += "\n\n（我上传了这些文件，都在 workspace 里：" + "、".join(files) + "）"
+        prompt = with_files(prompt, files)
         self.start_job(self._turn(prompt, display=display or "/review", files=[Path(f).name for f in files]))
 
     async def handoff(self) -> None:
@@ -1984,6 +2155,7 @@ class Runner:
             await self.close_client()   # 进程可能坏了，下一句话重新连
         finally:
             await self.finish_streams()
+            await self.steer_leftover()
             if self.retry_idx is not None and self.retry_idx < len(self.items):
                 # “服务器繁忙，N 秒后自动重试……不用管它”：重试用完失败了、或你点了停止，改掉这句
                 # （以前一直留着“不用管它”，和下面的出错提示矛盾，2026-12-05 审查发现）
@@ -2366,6 +2538,9 @@ class Runner:
                 tid = next((b.tool_use_id for b in (msg.content if isinstance(msg.content, list) else [])
                             if isinstance(b, ToolResultBlock)), None)
                 await self.settle_sub_cost(tr, tid)
+            if self.steer_sent and msg.parent_tool_use_id is None:
+                await self.on_steer_seen(msg.content if isinstance(msg.content, str)
+                                         else "\n".join(b.text for b in msg.content if isinstance(b, TextBlock)))
             for b in msg.content if isinstance(msg.content, list) else []:
                 if isinstance(b, ToolResultBlock) and b.tool_use_id in self.checker_ids and not b.is_error:
                     self.checkers_back += 1
@@ -2862,13 +3037,22 @@ def full_transcript(sid: str) -> list[dict] | None:
                 # 压缩时原样留下的最近一段（compactMetadata.preservedSegment）万一前后两段都带着，只显示一次
                 if e["uuid"] in shown:
                     continue
-                if e.get("type") == "system" and e.get("subtype") == "compact_boundary" or sdk_sessions._is_visible_message(e):
+                if (e.get("type") == "system" and e.get("subtype") == "compact_boundary" or steer_text(e)
+                        or sdk_sessions._is_visible_message(e)):
                     shown.add(e["uuid"])
                     out.append(e)
         return out
     except Exception as e:  # noqa: BLE001
         log(f"full transcript {sid}: {e!r}")
         return None
+
+
+def steer_text(e: dict) -> str:
+    """对话记录里“干活时插的话”（Claude 程序记成附加信息，不是普通的一条消息）。不是就返回空字符串。"""
+    a = e.get("attachment") if e.get("type") == "attachment" and not e.get("isSidechain") else None
+    if not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt" or a.get("isMeta"):
+        return ""
+    return message_text(a.get("prompt")).strip()
 
 
 def message_text(content) -> str:
@@ -2923,6 +3107,9 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
             if not items or items[-1].get("kind") != "compacted":
                 items.append(compacted_item(None))
             items[-1].update(summary=text, html=render_md(text))
+            continue
+        if e.get("type") == "attachment":
+            items.append({"kind": "user", "text": clean_user_text(steer_text(e)), "files": [], "steer": True})
             continue
         m = SimpleNamespace(type=e.get("type"), message=e.get("message"))
         content = (m.message or {}).get("content")
@@ -3027,6 +3214,7 @@ def settings_json(s: dict) -> dict:
         # “更多设置”：以前只能在 .env 里改的（你说“怎么天天让我在代码里改，不能做成界面吗”）
         "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
+            "cache_hours": s.get("cache_keep", 1) if s.get("cache_1h", True) else 0,
             "idle_compact": s.get("idle_compact", True), "sandbox": s.get("sandbox", True),
             "protect_app_data": s.get("protect_app_data", True), "auto_update": s.get("auto_update", True),
             "monthly_credit": ledger.monthly_credit(), "cycle_day": ledger._cycle_day(),
@@ -3056,6 +3244,11 @@ def more_settings_env(more: dict) -> dict | str:
                      ("PROTECT_APP_DATA", "protect_app_data"), ("AUTO_UPDATE", "auto_update")):
         if key in more:
             out[env] = "1" if flag(more[key]) else "0"
+    if "cache_hours" in more:                   # 0 = 5 分钟；1 = 官方最久的 1 小时；更久靠续
+        if more["cache_hours"] not in (0, *CACHE_KEEP_CHOICES) or isinstance(more["cache_hours"], bool):
+            return _t("提示缓存保留多久不对，请重新选一下")
+        out["CACHE_1H"] = "1" if more["cache_hours"] else "0"
+        out["CACHE_KEEP_HOURS"] = str(more["cache_hours"] or 1)
     if "workspace_id" in more:
         wid = str(more["workspace_id"] or "").strip()
         if wid and not re.fullmatch(r"wrkspc_[A-Za-z0-9_-]{4,80}", wid):
@@ -4124,15 +4317,23 @@ async def on_ws_message(ws, m: dict) -> None:
         r.bg(r.warm())
         return
     if kind == "unqueue":
-        i, shown = int(m.get("idx", -1)), str(m.get("text") or "")
-        labels = [queue_label(q) for q in r.queue]
-        if shown and not (0 <= i < len(labels) and labels[i] == shown):
-            i = labels.index(shown) if shown in labels else -1   # 前面那条刚发出去、位置变了：按内容找
-        if 0 <= i < len(r.queue):
+        i = find_queued(r.queue, m)
+        if i >= 0:
             await r.release_buttons([r.queue.pop(i)])
             await r.emit_meta()
         return
+    if kind == "steer_queued":                  # 排着的一条改成插话：移到最前面，这一步做完就带给它
+        i = find_queued(r.queue, m)
+        if i >= 0 and not r.queue[i].get("goal") and not r.queue[i].get("steer"):
+            q = r.queue.pop(i)
+            r.queue.insert(sum(1 for x in r.queue if x.get("steer")), {**q, "steer": True})
+            await r.emit_meta()
+        return
     display = short(str(m.get("display") or ""), 200) or None    # /review 这类命令：对话里只显示命令本身
+    if kind == "steer":                         # 插话：没在干活时就是普通的一句话
+        kind, steer = "send", r.busy
+    else:
+        steer = False
     if kind in ("send", "goal", "plan"):
         # 发不出去、也不能排队的时候：把原话退回给这个窗口（网页发出后已经清空了输入框，以前只闪一下提示，打的字就没了）
         why = (_t("正在切换工作文件夹，几秒后自动刷新，这句话没有发出去。") if RESTART.is_set()
@@ -4146,7 +4347,12 @@ async def on_ws_message(ws, m: dict) -> None:
         text = str(m.get("text") or "").strip()
         files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
         if text or files:
-            r.queue.append({"text": text or _t("请看一下我上传的文件。"), "files": files, "display": display})
+            q = {"text": text or _t("请看一下我上传的文件。"), "files": files, "display": display}
+            if steer:                           # 排在别的前面：要是这一轮没赶上，也是下一句就发
+                r.queue.insert(sum(1 for x in r.queue if x.get("steer")), {**q, "steer": True})
+                await r.emit_meta()
+                return
+            r.queue.append(q)
             await r.mark_block_retried(text, display)    # 排上了就算用过（停止时排着的被清掉，按钮会恢复）
             await r.emit_meta()
             await r.toast(ws, _t("已排队：当前任务做完后自动发送"), "ok")

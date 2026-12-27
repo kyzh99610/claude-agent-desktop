@@ -224,6 +224,7 @@ def cache_write_mult() -> float:
 
 PRICES = {
     "claude-fable-5-2": (8.00, 40.00, 0.20),
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
@@ -265,6 +266,18 @@ elif ".playwright-mcp/" not in (_old := _ignore.read_text(encoding="utf-8", erro
     _ignore.write_text(_old.rstrip("\n") + "\n.playwright-mcp/\n", encoding="utf-8")
 
 
+CACHE_KEEP_CHOICES = (1, 2, 4, 8)
+
+
+def _keep_hours(v) -> int:
+    """缓存保留几小时：只认能选的那几档，别的当 1 小时（不续）。"""
+    try:
+        n = int(str(v or "").strip() or 1)
+    except ValueError:
+        return 1
+    return n if n in CACHE_KEEP_CHOICES else 1
+
+
 def load_settings() -> dict:
     """读取 .env（覆盖系统里可能残留的同名变量），返回设置字典。
 
@@ -284,7 +297,7 @@ def load_settings() -> dict:
     s = {
         "api_key": key,
         "workspace_id": g("WORKSPACE_ID", "").strip(),
-        "main_model": g("MAIN_MODEL", "claude-opus-5-5"),
+        "main_model": g("MAIN_MODEL", "claude-opus-5-6"),
         "main_effort": g("MAIN_EFFORT", "medium"),
         "fallback_model": g("FALLBACK_MODEL", "claude-sonnet-5-5"),
         "scout_model": g("SCOUT_MODEL", "claude-haiku-5-5"),
@@ -304,6 +317,8 @@ def load_settings() -> dict:
         "goal_model": (g("GOAL_MODEL") or "").strip(),
         **spend_caps(g),
         "cache_1h": g("CACHE_1H", "1").strip() == "1",
+        # 主对话的缓存保留几小时。官方最久 1 小时；更久是助手快过期时替你续（gui.py keep_cache，只在界面版、开着沙盒时）
+        "cache_keep": _keep_hours(g("CACHE_KEEP_HOURS", "1")),
         "docs_mcp": g("ENABLE_DOCS_MCP", "1").strip() == "1",
         # Windows 安全沙盒（sandbox.py）：Claude 程序和 Agent 的命令在低完整性级别下跑、不拿真 key。默认开
         "sandbox": g("SANDBOX", "1").strip() != "0",
@@ -330,7 +345,7 @@ def load_settings() -> dict:
         # 深度核对员默认 Sonnet：2026-11-21 两个功能各跑两遍（深度核对员一遍 Opus、一遍 Sonnet），最终报告盲审复查，
         # 还要改的条目 Sonnet 38 条里 6 条（16%）、Opus 57 条里 10 条（18%），差不多；11-22 又两个功能各两遍：Sonnet 36 条里 5 条、
         # Opus 41 条里 6 条，两天合起来 Sonnet 74 条里 11 条（15%）、Opus 98 条里 16 条（16%）。核对员本身 Sonnet $0.59/$1.12、
-        # Opus $1.65/$1.81，约一半。前天在有标准答案的两份报告上 Opus 略好（全中 8 对 6）。想要最细就填 claude-opus-5-5
+        # Opus $1.65/$1.81，约一半。前天在有标准答案的两份报告上 Opus 略好（全中 8 对 6）。想要最细就填 claude-opus-5-6（上面是 Opus 5.5 时测的）
         "deep_checker_model": g("DEEP_CHECKER_MODEL", DEEP_CHECKER_DEFAULT),
         # /audit 分头审代码时派的审查员用哪个模型（高思考档，同时派几个）
         "reviewer_model": g("REVIEWER_MODEL", REVIEWER_DEFAULT),

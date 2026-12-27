@@ -195,7 +195,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 忽略 */ } },
   };
-  const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
+  const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-6': 'Opus 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
   // 模型 id 可能带日期后缀或“[1m]”（比如 claude-sonnet-5-5-20261001）：按已知 id 的前缀认，长的先比（和后台按前缀认价格一样）。
   // 以前按完整 id 精确匹配：用量页把同一个模型拆成两行，换模型、换思考强度的多花钱提醒也不弹
   function baseModel(id) {
@@ -205,8 +205,8 @@
     return known.find((k) => s === k || (s.startsWith(k) && '-[@'.includes(s[k.length]))) || s;
   }
   const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || (id === '其他' ? T('其他') : id) || T('其他'); };
-  // 颜色跟着模型走（不跟排名走）：Opus 蓝、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
-  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4 };
+  // 颜色跟着模型走（不跟排名走）：Opus 5.5 蓝、Opus 5.6 粉、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
+  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4, 'claude-opus-5-6': 5 };
   const modelSlot = (id) => MODEL_SLOT[baseModel(id)];
   const modelColor = (id) => `var(--series-${modelSlot(id) || 0})`;
   function fmtTok(n) {
@@ -355,7 +355,8 @@
   let attachments = [];
   let models = [   // 启动后会换成后端 gui.py MODELS 里的那份
     { id: 'claude-fable-5-2', name: 'Fable 5.2', note: T('最强，Opus 的两倍价，留给最难的活'), price: '$8 / $40' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5', note: T('日常最聪明（推荐）'), price: '$4 / $20' },
+    { id: 'claude-opus-5-6', name: 'Opus 5.6', note: T('日常最聪明（推荐）'), price: '$4 / $20' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', note: T('上一代 Opus，价格一样'), price: '$4 / $20' },
     { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: T('均衡，约一半价格'), price: '$2 / $10' },
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5', note: T('最快最省'), price: '$0.10 / $0.50' },
   ];
@@ -507,7 +508,7 @@
     switch (it.kind) {
       case 'user': {
         const files = (it.files || []).map((f) => `<span class="file-chip">${icon('clip')}${esc(f)}</span>`).join('');
-        const el = h(L`<div class="msg user">${files ? `<div class="file-chips">${files}</div>` : ''}<div class="bubble">${esc(it.text)}</div>
+        const el = h(L`<div class="msg user">${it.steer ? T('<div class="steer-tag" data-tip="它干活途中你说的：做完当时手上那一步就读到了">插话</div>') : ''}${files ? `<div class="file-chips">${files}</div>` : ''}<div class="bubble">${esc(it.text)}</div>
           <div class="msg-actions"><button class="mini" data-a="copy">${icon('copy')}复制</button><button class="mini" data-a="edit" data-tip="把这段话放回输入框，改一改再发">${icon('pencil')}编辑</button></div></div>`);
         $('[data-a=copy]', el).onclick = () => copyText(it.text);
         $('[data-a=edit]', el).onclick = () => { setInput(it.text); input.focus(); toast(T('改好后按 Enter 重新发送'), 'info', 2500); };
@@ -976,7 +977,10 @@
     const point = ctxLabel(m.compact_point || Math.max(0, (m.compact_at || 400000) - 33000));
     ctx.textContent = k ? L`上下文 ${k}K / ${cap}` : L`上下文 ${cap}`;
     ctx.classList.toggle('warn', (m.context_tokens || 0) > (m.nudge_at || 120000));
-    const idleTxt = m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '';
+    const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+    const cacheTxt = m.cache_until > Date.now() ? (m.cache_keep > 1 ? L`\n缓存留到约 ${hhmm(m.cache_until)}（快过期时自动续）：这之前接着聊，前面的内容按约 5% 的价重读。`
+      : L`\n缓存留到约 ${hhmm(m.cache_until)}：这之前接着聊，前面的内容按约 5% 的价重读。`) : '';
+    const idleTxt = cacheTxt + (m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '');
     ctx.dataset.tip = L`上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? L`；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
     renderCredit(m.cycle || {});
     renderUpdate(m.update);
@@ -1066,7 +1070,7 @@
   }
 
   // 换模型前提醒：对话做到一半换模型，缓存要重新建立，下一轮反而更贵（借鉴 Kimi、WorkBuddy）
-  const MODEL_PRICE = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
+  const MODEL_PRICE = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-6': [4, 20, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
   // ---- 工作文件夹：侧栏上显示当前文件夹，点开可以换（最近用过的、选择其他文件夹…）----
   function renderWorkspace(ws) {
     if (!ws) return;
@@ -1383,11 +1387,34 @@
   window.addEventListener('resize', autosize);
   input.addEventListener('keydown', (e) => {
     if (handleSlashKey(e)) return;
+    if (recallSent(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      submit();
+      submit((e.ctrlKey || e.metaKey) && !!meta.busy);
     }
   });
+  // 输入框空着时按 ↑ 找回之前发过的话（再按接着往前，↓ 往后），改改再发；像终端一样。只存在本机这个浏览器里
+  let recallAt = -1;
+  function rememberSent(text) {
+    if (!text || text.length > 4000 || text.includes('sk-ant-')) return;
+    store.set('sent', [text, ...store.get('sent', []).filter((x) => x !== text)].slice(0, 50));
+  }
+  function recallSent(e) {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return false;
+    const sent = store.get('sent', []);
+    if (recallAt >= 0 && input.value !== sent[recallAt]) recallAt = -1;      // 改过了：上下键照常移动光标
+    if (recallAt < 0 && (input.value || e.key === 'ArrowDown')) return false;
+    // 找回来的话有好几行：光标到了最前面 / 最后面才换下一条
+    if (recallAt >= 0 && input.selectionStart !== (e.key === 'ArrowUp' ? 0 : input.value.length) && input.value.includes('\n')) return false;
+    const next = recallAt + (e.key === 'ArrowUp' ? 1 : -1);
+    if (next >= sent.length) { e.preventDefault(); return true; }
+    e.preventDefault();
+    recallAt = next;
+    setInput(next < 0 ? '' : sent[next]);
+    const pos = e.key === 'ArrowUp' ? 0 : input.value.length;
+    input.setSelectionRange(pos, pos);
+    return true;
+  }
   sendBtn.onclick = () => {
     if (!meta.busy) return submit();
     if (input.value.trim() || attachments.length) return submit();      // 忙的时候输入框里有字：排队发送，而不是停止
@@ -1395,16 +1422,18 @@
     send({ type: 'stop' });
   };
 
-  function submit() {
+  // steer：插话（Agent 正在干活时按 Ctrl+Enter）。/ 开头的命令没有插话这一说，照常执行
+  function submit(steer = false) {
     const text = input.value.trim();
     if (text.startsWith('/') && !attachments.length) {
-      if (runCommand(text)) { setInput(''); }
+      if (runCommand(text)) { rememberSent(text); setInput(''); }
       $('#slash').hidden = true;
       return;
     }
     if (attachments.some((a) => a.loading)) return toast(T('文件还在上传，稍等一下'), 'error');
     if (!text && !attachments.length) return;
-    if (!send({ type: 'send', text, files: attachments.map((a) => a.path) })) return;
+    if (!send({ type: steer ? 'steer' : 'send', text, files: attachments.map((a) => a.path) })) return;
+    rememberSent(text);
     askNotifyPermission();
     input.value = '';
     store.set('draft', '');
@@ -1621,7 +1650,8 @@
     };
     const m = modal(L`
       <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
-      <div class="modal-body">
+      <div class="set-nav"><input id="set-find" class="input" type="search" placeholder="找设置，比如：缓存、上限、语言" aria-label="找设置" autocomplete="off"><div class="set-tabs"></div></div>
+      <div class="modal-body set-body">
         <div class="set-group">基本</div>
         <div class="set-sec ${keyFirst || !s.key_masked ? 'highlight' : ''}">
           <h3>${icon('key')} API key</h3>
@@ -1629,7 +1659,7 @@
           <div class="key-now">${keyInfo}</div>
           <div class="row"><input id="k-key" class="input" type="password" placeholder="粘贴新的 key（sk-ant- 开头）" autocomplete="off">
             <select id="k-days" class="input" title="创建 key 时选的有效期，用来提前提醒你">
-              <option value="30">30 天有效</option><option value="7">7 天有效</option><option value="90">90 天有效</option><option value="365">1 年有效</option><option value="">永不过期</option>
+              <option value="30" ${s.key_masked && !s.key_expires ? '' : 'selected'}>30 天有效</option><option value="7">7 天有效</option><option value="90">90 天有效</option><option value="365">1 年有效</option><option value="" ${s.key_masked && !s.key_expires ? 'selected' : ''}>永不过期</option>
             </select></div>
           <div class="row" style="margin-top:8px"><button id="k-save" class="btn primary">验证并保存</button><span class="card-tip">会先免费验证一次，不对的话不会保存。</span></div>
           <div id="k-msg" class="form-msg"></div>
@@ -1700,18 +1730,20 @@
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
             <h4>核对员</h4>
             <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', T('Haiku 三个（推荐）：一份约 $0.3')], ['claude-sonnet-5-5', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
-            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-5', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-6', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
             <h4>分头审代码（/audit）</h4>
-            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-5', T('Opus：单价贵一倍')]])}</div>
+            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-6', T('Opus：单价贵一倍')]])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
             <div class="more-row"><span>执行明确的活儿</span>${moreSel('worker_model')}</div>
             <div class="more-row"><span>主模型出错、繁忙时换用</span>${moreSel('fallback_model')}</div>
             <h4>省钱</h4>
-            <div class="more-row"><span>提示缓存保留</span><select id="more-cache_1h" class="input">
-              <option value="1" ${s.more.cache_1h ? 'selected' : ''}>1 小时（默认）：适合看一看、想一想再回复</option>
-              <option value="0" ${s.more.cache_1h ? '' : 'selected'}>5 分钟：写缓存便宜些，但隔久了回复要重写缓存</option></select></div>
+            <div class="more-row"><span>提示缓存保留</span><select id="more-cache_hours" class="input">${[
+    [1, T('1 小时（默认）：适合看一看、想一想再回复')], [2, T('约 2 小时：快过期时自动续 1 次')], [4, T('约 4 小时：最多续 3 次')],
+    [8, T('约 8 小时：最多续 7 次')], [0, T('5 分钟：写缓存便宜些，但隔久了回复要重写缓存')],
+  ].map(([v, t]) => `<option value="${v}" ${v === s.more.cache_hours ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+            <div class="card-tip" style="margin:0 0 10px">官方最久 1 小时。选更久的，助手会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。</div>
             <label class="switch" style="margin-bottom:8px;font-size:13.5px"><input id="more-idle_compact" type="checkbox" ${s.more.idle_compact ? 'checked' : ''}><span>闲置压缩：对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写缓存</span></label>
             <h4>安全</h4>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，浏览器工具改用无窗口的 Chromium</span></label>
@@ -1735,6 +1767,7 @@
     m.querySelectorAll('#effort button').forEach((b) => b.onclick = () => {
       m.querySelectorAll('#effort button').forEach((x) => x.classList.remove('on')); b.classList.add('on');
     });
+    settingsNav(m);
     if (keyFirst || !s.key_masked) setTimeout(() => $('#k-key', m).focus(), 50);
     const zoomNow = String(store.get('zoom', 1));
     m.querySelectorAll('#zoom-seg button').forEach((b) => {
@@ -1822,7 +1855,7 @@
         const el = $(`#more-${k}`, m);
         if (!el) return;
         let v = el.type === 'checkbox' ? el.checked : el.value;
-        if (k === 'cache_1h') v = v === '1';
+        if (k === 'cache_hours') v = Number(v);
         if (k === 'monthly_credit' || k === 'cycle_day') v = el.value.trim() === '' ? null : Number(v);
         if (v !== s.more[k]) more[k] = v;
       });
@@ -1836,6 +1869,70 @@
         toast(r.note, 'ok', 4500);
       } catch (e) { toast(e.message, 'error', 5000); }
     };
+  }
+  // 设置窗口上面的一排：点一下跳到那一组；打字就只留下对得上的设置（“更多设置”里的也会找出来）
+  function settingsNav(m) {
+    const body = $('.set-body', m), tabs = $('.set-tabs', m), find = $('#set-find', m), more = $('.more-set', m);
+    const groups = [...body.querySelectorAll('.set-group')];
+    const targets = [...groups.map((g) => [g.textContent, g]), [$('summary b', more).textContent, more]];
+    tabs.innerHTML = targets.map(([t], i) => `<button type="button" data-i="${i}">${esc(t)}</button>`).join('');
+    const topOf = (el) => el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const mark = () => {
+      const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+      let on = 0;
+      targets.forEach(([, el], i) => { if (topOf(el) < 60 * zoomLevel()) on = i; });
+      if (atEnd && body.scrollTop > 0) on = targets.length - 1;
+      tabs.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === on));
+    };
+    tabs.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (find.value) { find.value = ''; filter(); }
+      const el = targets[Number(b.dataset.i)][1];
+      if (el === more) more.open = true;
+      body.scrollTop += topOf(el) / zoomLevel() - 8;
+      mark();
+    };
+    body.addEventListener('scroll', mark, { passive: true });
+    const moreWasOpen = () => more.dataset.was === '1';
+    function filter() {
+      const q = find.value.trim().toLowerCase();
+      if (q && !m.dataset.finding) { m.dataset.finding = '1'; more.dataset.was = more.open ? '1' : ''; }
+      const hit = (el) => !q || el.textContent.toLowerCase().includes(q);
+      const wrap = more.closest('.set-sec');
+      let any = false;
+      body.querySelectorAll('.set-sec').forEach((sec) => {
+        if (sec === wrap) return;
+        sec.hidden = !hit(sec); any = any || !sec.hidden;
+      });
+      groups.forEach((g) => {               // 这一组一条都没有：标题也收起来
+        let el = g.nextElementSibling, some = false;
+        while (el && !el.classList.contains('set-group')) { some = some || (el !== wrap && !el.hidden); el = el.nextElementSibling; }
+        g.hidden = !some;
+      });
+      let head = null, headHit = false, prev = null, moreAny = false;      // “更多设置”：按小标题一段一段看
+      [...more.children].forEach((el) => {
+        if (el.tagName === 'SUMMARY') return;
+        if (el.tagName === 'H4') { head = el; headHit = hit(el); el.hidden = !!q; prev = null; return; }
+        // 一条设置下面的小字说明跟着那条走
+        const tip = el.classList.contains('card-tip');
+        const show = headHit || hit(el) || (tip && !!prev && !prev.hidden);
+        el.hidden = !show;
+        if (show && tip && prev) prev.hidden = false;
+        if (!tip) prev = el;
+        if (show) { moreAny = true; if (head) head.hidden = false; }
+      });
+      wrap.hidden = !!q && !moreAny;
+      if (q) more.open = moreAny;
+      else if (m.dataset.finding) { delete m.dataset.finding; more.open = moreWasOpen(); }
+      let none = $('.set-none', body);
+      if (!none) { none = h(L`<p class="set-none" hidden>没有对得上的设置，换个词试试。</p>`); body.prepend(none); }
+      none.hidden = !q || any || moreAny;
+      body.scrollTop = 0;
+      mark();
+    }
+    find.addEventListener('input', filter);
+    find.addEventListener('keydown', (e) => { if (e.key === 'Escape' && find.value) { e.stopPropagation(); find.value = ''; filter(); } });
+    mark();
   }
   $('#open-settings').onclick = () => openSettings();
 
@@ -1870,7 +1967,7 @@
   };
   $('#ctx').onclick = (e) => {
     e.stopPropagation();
-    const p = MODEL_PRICE[baseModel(meta.model)] || MODEL_PRICE['claude-opus-5-5'];
+    const p = MODEL_PRICE[baseModel(meta.model)] || MODEL_PRICE['claude-opus-5-6'];
     const haiku = baseModel(meta.model) === 'claude-haiku-5-5';
     const k = Math.round((meta.context_tokens || 0) / 1000);
     const sizes = (meta.context_sizes || [100000, 200000, 400000, 1000000]).map((v) => {
@@ -1996,7 +2093,7 @@
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(store.get('theme', 'system')));
 
   // ------------------------------------------------------------------ 用量面板（参考 OpenRouter 的 Activity 页）
-  const TOOL_NAMES = { gui: T('界面对话'), chat: T('命令行对话'), batch: T('批量处理（五折）'), check: T('环境检查'), title: T('自动起标题（Haiku）'), goal: T('目标验收（Haiku）'), rewrite: T('优化提示词（Haiku）'), adjust: T('校准 / 修正') };
+  const TOOL_NAMES = { gui: T('界面对话'), chat: T('命令行对话'), batch: T('批量处理（五折）'), check: T('环境检查'), title: T('自动起标题（Haiku）'), keep: T('续缓存'), goal: T('目标验收（Haiku）'), rewrite: T('优化提示词（Haiku）'), adjust: T('校准 / 修正') };
   let usageRange = 'cycle';
   // 主区域显示哪一页：null = 对话，'usage' = 用量统计，'activity' = 请求明细
   function showView(v) {
@@ -2243,9 +2340,9 @@
   function tips(u) {
     const out = [];
     const t = u.totals;
-    const opus = u.models.find((m) => m.model === 'claude-opus-5-5');
+    const opus = u.models.filter((m) => /^claude-opus-/.test(m.model)).reduce((a, m) => a + m.share, 0);   // 两代 Opus 一起算
     const sonnet = u.prices.find((p) => p.model === 'claude-sonnet-5-5');
-    if (opus && t.cost > 0 && opus.share > 0.8 && sonnet) out.push(L`大部分花费在 Opus 上。日常简单任务在右上角换成 Sonnet，同样的用量大约只要 ${fmtMoney(sonnet.what_if)}。`);
+    if (t.cost > 0 && opus > 0.8 && sonnet) out.push(L`大部分花费在 Opus 上。日常简单任务在右上角换成 Sonnet，同样的用量大约只要 ${fmtMoney(sonnet.what_if)}。`);
     if (t.hit !== null && t.hit < 0.6 && t.calls > 3) out.push(T('缓存命中率偏低：同一件事尽量在一个对话里连续做完，不要频繁开新对话再重复说明背景。'));
     if (t.hit !== null && t.hit >= 0.8) out.push(T('缓存命中率很高，重复内容只按约 5% 的价格计费，保持这个习惯。'));
     out.push(T('同一件事接着做留在原对话（缓存热着最省）；换一件事就点“新对话”。命中率再高，长对话每次请求也要把全部内容按约 5% 的价重读一遍。'));
@@ -2559,13 +2656,30 @@
 
   // ------------------------------------------------------------------ 排队、快捷指令、优化提示词、更多操作
   function renderQueue() {
-    const q = meta.queue || [];
-    $('#queue').innerHTML = q.map((t, i) => L`<span class="qchip"><b>排队 ${i + 1}</b><span title="${esc(t)}">${esc(t)}</span><button data-i="${i}" data-tip="取消这条排队的消息" aria-label="取消这条排队的消息">${icon('x')}</button></span>`).join('');
+    const items = meta.queue_items || [];
+    let n = 0;
+    $('#queue').innerHTML = (meta.steering || []).map((t) => L`<span class="qchip steer"><b>插话</b><span>${esc(t)}</span><em>已交给它，马上读到</em></span>`).join('')
+      + items.map((q, i) => {
+        const x = L`<button data-act="drop" data-i="${i}" data-tip="取消这条排队的消息" aria-label="取消这条排队的消息">${icon('x')}</button>`;
+        if (q.steer) return L`<span class="qchip steer"><b>插话</b><span title="${esc(q.label)}">${esc(q.label)}</span><em>等它做完手上这一步就告诉它</em>${x}</span>`;
+        n += 1;
+        return L`<span class="qchip"><b>排队 ${n}</b><span title="${esc(q.label)}">${esc(q.label)}</span>`
+          + (meta.busy && !q.goal ? L`<button class="qact" data-act="steer" data-i="${i}" data-tip="不等整件事做完：它做完手上这一步就读到这句话。想改方向、补一句要求时用">现在就说</button>` : '')
+          + (q.text ? L`<button class="qact" data-act="edit" data-i="${i}" data-tip="放回输入框里改">改</button>` : '') + x + '</span>';
+      }).join('');
     placeToasts();
-    input.placeholder = meta.busy ? T('Agent 正在干活…可以继续输入，按 Enter 排队，做完自动发送（/goal 目标也能排队）') : T('给 Claude 发消息（Enter 发送，Shift + Enter 换行，输入 / 用快捷指令，可以直接拖文件进来）');
+    input.placeholder = meta.busy ? T('Agent 正在干活…按 Enter 排队，做完自动发送；按 Ctrl + Enter 插话，它做完手上这一步就读到') : T('给 Claude 发消息（Enter 发送，Shift + Enter 换行，输入 / 用快捷指令，可以直接拖文件进来）');
   }
-  // 取消时带上显示的文字：排在前面的那条刚好被发出去时，后台按内容找，不会删错
-  $('#queue').onclick = (e) => { const b = e.target.closest('button'); if (b) send({ type: 'unqueue', idx: Number(b.dataset.i), text: (meta.queue || [])[Number(b.dataset.i)] || '' }); };
+  // 带上显示的文字：排在前面的那条刚好被发出去时，后台按内容找，不会弄错
+  $('#queue').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const q = (meta.queue_items || [])[Number(b.dataset.i)]; if (!q) return;
+    const at = { idx: Number(b.dataset.i), text: q.label };
+    if (b.dataset.act === 'steer') return send({ type: 'steer_queued', ...at });
+    if (b.dataset.act === 'edit' && input.value.trim()) return toast(T('输入框里还有字，先发出去或清空再改这条'), 'error');
+    if (!send({ type: 'unqueue', ...at })) return;
+    if (b.dataset.act === 'edit') { setInput(q.text); input.focus(); }
+  };
 
   // 你开始打字时，提前把 Agent 程序启动好（不花钱），第一句回得更快
   let warmed = false;
@@ -2604,7 +2718,7 @@
     { cmd: '/shortcuts', desc: T('管理快捷指令') },
     { cmd: '/help', desc: T('查看全部命令') },
   ];
-  const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-5', 均衡: 'claude-sonnet-5-5', 最省: 'claude-haiku-5-5' };
+  const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-6', 均衡: 'claude-sonnet-5-5', 最省: 'claude-haiku-5-5' };
   const EFFORT_WORDS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', 低: 'low', 中: 'medium', 高: 'high', 很高: 'xhigh', 最高: 'max' };
 
   function runCommand(text) {

@@ -129,7 +129,7 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
                                           headers={"X-Token": gui.TOKEN})
             self.assertEqual(upd.call_args[0][0]["WORKSPACE_ID"], "wrkspc_01AbCd")
         more = gui.settings_json(r.s)["more"]                               # 设置页拿得到现在的值
-        self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "idle_compact",
+        self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "cache_hours", "idle_compact",
                                                                          "monthly_credit", "cycle_day", "workspace_id",
                                                                          "sandbox", "protect_app_data", "auto_update"})
 

@@ -8,10 +8,13 @@ Agent 就算看到替身口令（它在 Claude 程序的环境变量里），自
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import json
 import re
 import secrets
 import socket
+import time
 from ctypes import wintypes
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -87,6 +90,27 @@ def path_allowed(method: str, path: str, raw_path: str) -> bool:
     return method == "GET" and bool(MODELS_PATH.fullmatch(path))
 
 
+KEEP_MAX_BYTES = 32 * 1024 * 1024      # 太大的请求不留（Anthropic 自己的上限也是 32 MB）
+
+
+def is_main_request(body: bytes) -> bool:
+    """是不是主对话的请求：带着“保留 1 小时”的缓存标记，工具里有派帮手的 Agent（帮手、验收、起标题的请求都没有）。
+    对话内容里写着同样的字也不会认错：在 JSON 的字符串里引号前面都有反斜杠。"""
+    return b'"ttl":"1h"' in body and b'"name":"Agent"' in body and len(body) <= KEEP_MAX_BYTES
+
+
+def refresh_body(raw: bytes) -> bytes | None:
+    """把主对话的上一次请求改成“只读一遍缓存、一个字也不生成”（max_tokens: 0，官方给预热、续缓存用的写法）。
+    官方不准和 max_tokens: 0 一起用的参数在里面时返回 None：不续，也不冒险改别的参数（改了缓存就对不上）。"""
+    d = json.loads(raw)
+    if ((d.get("thinking") or {}).get("type") == "enabled" or (d.get("output_config") or {}).get("format")
+            or (d.get("tool_choice") or {}).get("type") in ("any", "tool") or d.get("compaction")):
+        return None
+    d.pop("stream", None)
+    d["max_tokens"] = 0
+    return json.dumps(d, separators=(",", ":")).encode("ascii")
+
+
 def _error(status: int, message: str) -> web.Response:
     return web.json_response({"type": "error", "error": {"type": "permission_error" if status == 403 else "authentication_error",
                                                          "message": message}}, status=status)
@@ -99,6 +123,7 @@ class KeyProxy:
         self.pids: dict[int, int | None] = {}      # 进程号 → 启动时间（核对时用：进程号会被别的进程重复用）
         self.url, self.port = "", 0
         self.refused = 0
+        self.kept: dict | None = None              # 主对话的上一次请求（只在内存里，续缓存时原样再读一遍）
         self._runner = None
         self._session: ClientSession | None = None
 
@@ -130,6 +155,29 @@ class KeyProxy:
         if pid:
             self.pids[int(pid)] = process_start(int(pid))
 
+    async def refresh(self) -> dict:
+        """续缓存：把主对话的上一次请求再读一遍，不生成回答，缓存重新算 1 小时。只按缓存读的价收钱（输入价的 5%）。
+        返回 {"usage", "model", "at"}；没成返回 {"error", "again"}（again：网络、繁忙这类，过一会儿可以再试）。"""
+        kept, key = self.kept, self.get_key() or ""
+        if not kept or not key:
+            return {"error": "nothing kept", "again": False}
+        body = await asyncio.to_thread(refresh_body, kept["body"])
+        if body is None:
+            return {"error": "request can't be refreshed", "again": False}
+        # 这里要自己读回答：让服务器别压缩（这个连接不自动解压）
+        headers = {**kept["headers"], "x-api-key": key, "accept-encoding": "identity"}
+        at = time.time()
+        try:
+            async with self._session.post(UPSTREAM + kept["path"], headers=headers, data=body, allow_redirects=False,
+                                          timeout=ClientTimeout(total=40)) as r:
+                text = await r.text()
+                if r.status != 200:
+                    return {"error": f"HTTP {r.status} {text[:200]}", "again": r.status in (408, 409, 429) or r.status >= 500}
+                d = json.loads(text)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}", "again": True}
+        return {"usage": d.get("usage") or {}, "model": d.get("model") or "", "at": at}
+
     def refuse(self, why: str, status: int = 403) -> web.Response:
         self.refused += 1
         self.log(f"keyproxy refused: {why}")
@@ -156,6 +204,7 @@ class KeyProxy:
         headers = {k: v for k, v in request.headers.items() if k.lower() not in DROP_REQ}
         headers["x-api-key"] = key
         body = await request.read()
+        at = time.time()                          # 缓存保留多久从请求开始算
         try:
             # 不跟着跳转走：跳到别的网站时 aiohttp 会把带 key 的请求头一起带过去（2026-12-13 安全测试实测）
             up_cm = self._session.request(request.method, UPSTREAM + request.path_qs, headers=headers, data=body,
@@ -164,6 +213,9 @@ class KeyProxy:
         except Exception as e:  # noqa: BLE001  连不上 Anthropic：照常给 Claude 程序一个它认得的错误，它会重试
             return web.json_response({"type": "error", "error": {"type": "api_error", "message": f"Connection error: {e}"}},
                                      status=502)
+        if up.status == 200 and request.path == "/v1/messages" and is_main_request(body):
+            self.kept = {"body": body, "path": request.path_qs, "at": at,
+                         "headers": {k: v for k, v in headers.items() if k.lower() != "x-api-key"}}
         resp = None
         try:
             resp = web.StreamResponse(status=up.status, headers={k: v for k, v in up.headers.items() if k.lower() not in DROP_RESP})
