@@ -1645,8 +1645,8 @@
     // “更多设置”里的模型下拉框：不给 opts 就列出全部模型；.env 里手填了列表外的值，也照样显示出来
     const moreSel = (key, opts) => {
       const cur = s.more[key] || '';
-      const list = opts || s.models.map((x) => [x.id, `${x.name} · ${x.price}`]);
-      const all = !cur || list.some(([v]) => v === cur) ? list : [[cur, cur], ...list];
+      const list = opts || s.choices.map((x) => [x.id, `${x.name} · ${x.price}`]);
+      const all = !cur || list.some(([v]) => v === cur) ? list : [[cur, modelName(cur)], ...list];
       return `<select id="more-${key}" class="input">${all.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
     };
     const m = modal(L`
@@ -1671,7 +1671,9 @@
         </div>
         <div class="set-sec">
           <h3>默认模型</h3><p>新对话默认用哪个。每个对话里也可以在右上角临时切换。价格是每百万 token 的输入 / 输出。</p>
-          <div class="choices">${s.models.map((x) => `<label class="choice"><input type="radio" name="model" value="${esc(x.id)}" ${x.id === s.main_model ? 'checked' : ''}><div><b>${esc(x.name)} · ${esc(x.note)}</b><span>${esc(x.price)}</span></div></label>`).join('')}</div>
+          <div class="choices">${s.choices.map((x) => `<label class="choice"><input type="radio" name="model" value="${esc(x.id)}" ${x.id === s.main_model ? 'checked' : ''}><div><b>${esc(x.name)} · ${esc(x.note)}</b><span>${esc(x.price)}</span></div></label>`).join('')}</div>
+          <p class="model-latest">选“最新”的，以后助手支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。</p>
+          ${[s.main_model, s.goal_model, ...Object.values(s.more)].some((v) => /^claude-/.test(v)) ? L`<button id="all-latest" class="btn small">帮手也一起，全部用最新</button>` : ''}
         </div>
         <div class="set-sec">
           <h3>思考深度${helpIcon('effort')}</h3><p>越高越聪明，也越慢越贵。日常用“中”就很好。</p>
@@ -1695,7 +1697,7 @@
         </div>
         <div class="set-sec">
           <h3>目标模式（/goal）</h3><p>发 /goal 加目标，它会一直做到验收通过。</p>
-          <div class="more-row"><span>用哪个模型</span><select id="goal-model" class="input"><option value="">跟当前选的模型一样（默认）</option>${s.models.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select></div>
+          <div class="more-row"><span>用哪个模型</span><select id="goal-model" class="input"><option value="">跟当前选的模型一样（默认）</option>${s.choices.map((x) => `<option value="${esc(x.id)}" ${x.id === s.goal_model ? 'selected' : ''}>${esc(x.name)} · ${esc(x.price)}</option>`).join('')}</select></div>
           <p class="card-tip" style="margin:0 0 10px">目标开始时换过去、做完换回来。实测只读审查代码：Sonnet 和 Opus 差不多准，花费不到一半。</p>
           <label class="switch"><input id="verify-goals" type="checkbox" ${s.verify_goals ? 'checked' : ''}><span>做完后自动核对结论（推荐）：另派核对员对照原始代码和资料逐条核对，错的改掉再交给你${helpIcon('verify')}</span></label>
           <div class="more-row" style="margin-top:10px"><span>核对方式</span><select id="verify-mode" class="input">
@@ -1730,10 +1732,10 @@
         <div class="set-sec">
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
             <h4>核对员</h4>
-            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', T('Haiku 三个（推荐）：一份约 $0.3')], ['claude-sonnet-5-6', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
-            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-6', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-6', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
+            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['haiku', T('Haiku 三个（推荐）：一份约 $0.3')], ['sonnet', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['sonnet', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['opus', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
             <h4>分头审代码（/audit）</h4>
-            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-6', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-6', T('Opus：单价贵一倍')]])}</div>
+            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['sonnet', T('Sonnet（默认）：同时派几个，高思考档')], ['opus', T('Opus：单价贵一倍')]])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
@@ -1822,6 +1824,18 @@
         toast(T('API key 已更新'), 'ok');
       } catch (e) { msg.className = 'form-msg bad'; msg.textContent = e.message; }
       $('#k-save', m).disabled = false;
+    };
+    // 一次把默认模型、帮手、核对员都改成“最新”：只改表单，点保存才生效
+    if ($('#all-latest', m)) $('#all-latest', m).onclick = () => {
+      const fam = (v) => (/^claude-([a-z]+)-/.exec(v) || [])[1];
+      const on = m.querySelector('input[name=model]:checked');
+      const to = on && fam(on.value) && m.querySelector(`input[name=model][value="${fam(on.value)}"]`);
+      if (to) to.checked = true;
+      m.querySelectorAll('#goal-model, select[id^=more-]').forEach((el) => {
+        const f = fam(el.value);
+        if (f && [...el.options].some((o) => o.value === f)) el.value = f;
+      });
+      toast(T('都改成最新了，点“保存设置”生效'), 'ok');
     };
     const memoryBefore = s.memory;
     // 主表单也只交改过的项：两个窗口都开着设置时，以前保存会把另一个窗口刚改的审批方式、花费上限悄悄改回去（后台没收到的项保持原样）

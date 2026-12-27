@@ -360,5 +360,47 @@ class Steer(Base):
         self.assertEqual([(i["text"], bool(i.get("steer"))) for i in items], [("做个表", False), ("改成英文", True)])
 
 
+class LatestModel(unittest.IsolatedAsyncioTestCase):
+    """.env 里可以只写 opus / sonnet / haiku：自动用最新一代，不用每出一代就逐项改"""
+
+    def test_family_names_follow_the_newest(self):
+        with mock.patch.dict(common.LATEST_MODEL, {"opus": "claude-opus-9"}):
+            self.assertEqual(common.latest_model(" Opus "), "claude-opus-9")
+        self.assertEqual(common.latest_model("claude-opus-5-5"), "claude-opus-5-5")
+        self.assertEqual(common.latest_model(""), "")
+        for f, mid in common.LATEST_MODEL.items():
+            self.assertIn(mid, gui.MODEL_IDS, f)                      # 换新一代时：模型列表、价格表要一起加
+            self.assertIn(mid, common.PRICES, f)
+
+    def test_page_shows_the_choice_but_requests_use_the_real_id(self):
+        s = {**gui.Runner().s, "main_model": common.LATEST_MODEL["opus"], "worker_model": "claude-sonnet-5-5", "goal_model": "",
+             "model_choice": {"main_model": "opus", "worker_model": "claude-sonnet-5-5", "goal_model": ""}}
+        j = gui.settings_json(s)
+        self.assertEqual((j["main_model"], j["more"]["worker_model"], j["goal_model"]), ("opus", "claude-sonnet-5-5", ""))
+        ids = [c["id"] for c in j["choices"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertLessEqual({"opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"}, set(ids))
+        s["model_choice"]["main_model"] = common.LATEST_MODEL["opus"]   # 固定在现在这一代的：也列出来，不会显示成没选
+        self.assertIn(common.LATEST_MODEL["opus"], [c["id"] for c in gui.settings_json(s)["choices"]])
+
+    async def test_saving_something_else_keeps_the_family_name(self):
+        """只改每日上限：.env 里的 opus 不能被换成写死的型号"""
+        r = gui.Runner()
+        r.s.update(main_model=common.LATEST_MODEL["opus"], goal_model="", model_choice={"main_model": "opus", "goal_model": ""})
+        r.emit_meta, r.set_approval = mock.AsyncMock(), mock.AsyncMock()
+        for body, want in (({"daily_cap": 10}, "opus"), ({"main_model": "sonnet"}, "sonnet"), ({"main_model": "claude-opus-5-5"}, "claude-opus-5-5")):
+            r.set_model = mock.AsyncMock()
+            with mock.patch.object(gui, "RUNNER", r), mock.patch.object(gui, "update_env") as upd, \
+                    mock.patch.object(gui, "load_settings", return_value=r.s), mock.patch.object(gui, "jbody", mock.AsyncMock(return_value=body)):
+                self.assertTrue(json.loads((await gui.api_save_settings(None)).text)["ok"], body)
+            self.assertEqual(upd.call_args[0][0]["MAIN_MODEL"], want)
+            if want == "opus":
+                r.set_model.assert_not_awaited()
+            else:
+                r.set_model.assert_awaited_once_with(common.latest_model(want), user=True)   # 当前对话换的是真正的型号
+        self.assertEqual(gui.more_settings_env({"worker_model": "sonnet"}), {"WORKER_MODEL": "sonnet"})
+        self.assertIsInstance(gui.more_settings_env({"worker_model": "gpt"}), str)
+
+
 if __name__ == "__main__":
     unittest.main()

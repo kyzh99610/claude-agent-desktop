@@ -122,6 +122,28 @@ MODELS = [
 ]
 MODEL_IDS = {m["id"] for m in MODELS}
 MODEL_NAME = {m["id"]: m["name"] for m in MODELS}
+MODEL_CHOICES = MODEL_IDS | set(common.LATEST_MODEL)      # 设置里能存的：具体型号，或者 opus 这样的系列名（自动用最新一代）
+
+
+def model_choice(s: dict, key: str) -> str:
+    """这一项在 .env 里是怎么写的（opus 或具体型号）；对话里临时改过、对不上了就给具体型号。"""
+    raw, now = (s.get("model_choice") or {}).get(key) or "", s.get(key) or ""
+    return (raw.lower() if raw.lower() in common.LATEST_MODEL else raw) if common.latest_model(raw) == now else now
+
+
+def model_choices(used: set[str]) -> list[dict]:
+    """设置里列出来的模型：每一系先给“最新”，再给上一代；有哪一项固定着现在这一代的，也列出来。"""
+    family, out = {v: k for k, v in common.LATEST_MODEL.items()}, []
+    for m in MODELS:
+        f = family.get(m["id"])
+        if f:
+            name, ver = m["name"].split(" ", 1)
+            out.append({**m, "id": f, "name": _t("{0} 最新（现在 {1}）", name, ver)})
+            if m["id"] in used:
+                out.append({**m, "note": _t("固定用这一代，不自动换")})
+        else:
+            out.append(m)
+    return out
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 def _highlight(code: str, lang: str, attrs) -> str:
@@ -3194,11 +3216,12 @@ def update_env(changes: dict[str, str]) -> None:
 
 
 def settings_json(s: dict) -> dict:
+    chosen = {k: model_choice(s, k) for k in ("main_model", "goal_model", *MORE_MODEL_KEYS.values())}
     return {
-        "main_model": s["main_model"], "main_effort": s["main_effort"], "approval_mode": s["approval_mode"],
+        "main_model": chosen["main_model"], "choices": model_choices(set(chosen.values())), "main_effort": s["main_effort"], "approval_mode": s["approval_mode"],
         "budget": s["budget"], "browser": s["browser"], "goal_budget": s["goal_budget"], "monthly_cap": s["monthly_cap"],
         "audit_budget": s.get("audit_budget") or 15.0,
-        "daily_cap": s.get("daily_cap") or 0, "goal_model": s.get("goal_model") or "",
+        "daily_cap": s.get("daily_cap") or 0, "goal_model": chosen["goal_model"],
         "verify_goals": s.get("verify_goals", True),
         "verify_mode": s.get("verify_mode", "standard"),
         "checker_model": MODEL_NAME.get(s.get("checker_model") or "", s.get("checker_model") or ""),
@@ -3213,7 +3236,7 @@ def settings_json(s: dict) -> dict:
         "system_language": common.system_lang(),
         "languages": [{"code": k, "name": v} for k, v in common.LANG_NATIVE.items()],
         # “更多设置”：以前只能在 .env 里改的（你说“怎么天天让我在代码里改，不能做成界面吗”）
-        "more": {k: s.get(k) for k in MORE_MODEL_KEYS.values()} | {
+        "more": {k: chosen[k] for k in MORE_MODEL_KEYS.values()} | {
             "batch_effort": s.get("batch_effort"), "cache_1h": s.get("cache_1h", True),
             "cache_hours": s.get("cache_keep", 1) if s.get("cache_1h", True) else 0,
             "idle_compact": s.get("idle_compact", True), "sandbox": s.get("sandbox", True),
@@ -3234,7 +3257,7 @@ def more_settings_env(more: dict) -> dict | str:
     out = {}
     for env, key in MORE_MODEL_KEYS.items():
         if key in more:
-            if more[key] not in MODEL_IDS:
+            if more[key] not in MODEL_CHOICES:
                 return _t("更多设置里有个模型不对，请重新选一下")
             out[env] = more[key]
     if "batch_effort" in more:
@@ -3716,7 +3739,8 @@ async def api_save_settings(request):
         return fail(_t("正在切换对话，稍等一下再保存"))
     # 没带的项保持现在的值：网页只发改过的项，两个窗口都开着设置时，不会把另一个窗口刚改的审批方式、上限改回去
     s0 = RUNNER.s
-    model, effort = d.get("main_model", s0["main_model"]), d.get("main_effort", s0["main_effort"])
+    pick, effort = str(d.get("main_model") or model_choice(s0, "main_model")), d.get("main_effort", s0["main_effort"])
+    model = common.latest_model(pick)               # pick 是存进 .env 的（可以是 opus），model 是现在真正用的型号
     mode = d.get("approval_mode", s0["approval_mode"])
     try:
         budget = float(d.get("budget", s0["budget"]))
@@ -3739,8 +3763,8 @@ async def api_save_settings(request):
         return fail(_t('/audit 预算（${0:g}）不能超过单个对话花费上限（${1:g}）：超过的部分会被对话上限先拦下', audit_budget, budget))
     if not 1 <= monthly_cap <= 10000:
         return fail(_t("每月花费上限要在 $1 到 $10000 之间"))
-    goal_model = str(d.get("goal_model", RUNNER.s.get("goal_model") or "") or "")
-    if goal_model and goal_model not in MODEL_IDS:
+    goal_model = str(d.get("goal_model", model_choice(RUNNER.s, "goal_model")) or "")
+    if goal_model and goal_model not in MODEL_CHOICES:
         return fail(_t("目标模式的模型不对，请重新选一下"))
     if goal_budget > budget:
         return fail(_t('目标预算（${0:g}）不能超过单个对话花费上限（${1:g}）：超过的部分会被对话上限先拦下，设了也没用', goal_budget, budget))
@@ -3768,7 +3792,7 @@ async def api_save_settings(request):
     old_app_data = RUNNER.s.get("protect_app_data", True)
     # 审批方式马上切换（正在干活的这一轮也立刻按新的来）。以前只写进 .env，界面显示已改，这一轮剩下的时间还是旧的档位
     await RUNNER.set_approval(mode)
-    update_env({"MAIN_MODEL": model, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
+    update_env({"MAIN_MODEL": pick, "MAIN_EFFORT": effort, "APPROVAL_MODE": mode,
                 "SESSION_BUDGET_USD": f"{budget:g}", "ENABLE_BROWSER": "1" if flag(d.get("browser", s0["browser"])) else "0",
                 "ENABLE_DOCS_MCP": "1" if flag(d.get("docs_mcp", s0.get("docs_mcp", True))) else "0",
                 "GOAL_BUDGET_USD": f"{goal_budget:g}", "AUDIT_BUDGET_USD": f"{audit_budget:g}",
