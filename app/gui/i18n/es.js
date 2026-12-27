@@ -69,7 +69,7 @@
  "Agent 想先问你一个问题": "El agente quiere hacerte una pregunta primero",
  "Agent 想运行一条命令，需要你同意": "El agente quiere ejecutar un comando y necesita tu permiso",
  "Agent 最近一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。": "Los archivos que el agente creó, modificó o eliminó en el workspace durante el último turno volverán a su estado anterior. El contenido del chat no se ve afectado.",
- "Agent 正在干活…按 Enter 排队，做完自动发送；按 Ctrl + Enter 插话，它做完手上这一步就读到": "El agente está trabajando… Enter pone el mensaje en cola hasta que termine; Ctrl + Enter envía un aviso que leerá al acabar el paso actual",
+ "Agent 正在干活…按 Enter 排队，做完自动发送；按 Ctrl + Enter 插话，它做完手上这一步就读到": "Trabajando… Enter: enviar al terminar; Ctrl + Enter: avisarle tras el paso actual",
  "Agent 正在干活，等它做完": "El agente está trabajando; espera a que termine",
  "Agent 正在干活，等它做完再换": "El agente está trabajando; espera a que termine para cambiar",
  "Agent 正在干活，等它做完再换文件夹": "El agente está trabajando; espera a que termine para cambiar de carpeta",

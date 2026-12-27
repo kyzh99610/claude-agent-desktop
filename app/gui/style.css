@@ -804,6 +804,12 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .queue { max-width: 820px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 6px; }
 .queue:not(:empty) { margin-bottom: 8px; }
 #session-cost, button.ctx { white-space: nowrap; }
+/* 窄窗口、别的语言说明更长：模型名后面的说明先缩短，不把按钮和箭头挤出右边 */
+.picker { flex: 0 1 auto; min-width: 0; }
+.picker-btn { max-width: 100%; }
+.picker-btn small { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.picker-btn .ic, .picker-btn b { flex: none; }
+@media (min-width: 861px) { .title { min-width: 130px; } }
 .qchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 6px 4px 10px; border-radius: 10px; background: var(--accent-soft); color: var(--text); max-width: 100%; }
 .qchip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
 .qchip b { color: var(--accent); font-weight: 600; }

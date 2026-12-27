@@ -68,7 +68,7 @@
  "Agent 想先问你一个问题": "The agent wants to ask you a question first",
  "Agent 想运行一条命令，需要你同意": "The agent wants to run a command and needs your OK",
  "Agent 最近一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。": "Files the agent created, changed or deleted in workspace during its latest turn will be restored. The chat itself is not affected.",
- "Agent 正在干活…按 Enter 排队，做完自动发送；按 Ctrl + Enter 插话，它做完手上这一步就读到": "The agent is working… Enter queues your message until it's done; Ctrl + Enter sends a note it reads after the current step",
+ "Agent 正在干活…按 Enter 排队，做完自动发送；按 Ctrl + Enter 插话，它做完手上这一步就读到": "Working… Enter: send when it's done; Ctrl + Enter: tell it after the current step",
  "Agent 正在干活，等它做完": "The agent is working; wait until it's done",
  "Agent 正在干活，等它做完再换": "The agent is working; wait until it's done to switch",
  "Agent 正在干活，等它做完再换文件夹": "The agent is working; wait until it's done to change folders",
