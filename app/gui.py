@@ -116,7 +116,8 @@ MODELS = [
     {"id": "claude-fable-5-2", "name": "Fable 5.2", "note": _t("最强，Opus 的两倍价，留给最难的活"), "price": "$8 / $40"},
     {"id": "claude-opus-5-6", "name": "Opus 5.6", "note": _t("日常最聪明（推荐）"), "price": "$4 / $20"},
     {"id": "claude-opus-5-5", "name": "Opus 5.5", "note": _t("上一代 Opus，价格一样"), "price": "$4 / $20"},
-    {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "note": _t("均衡，约一半价格"), "price": "$2 / $10"},
+    {"id": "claude-sonnet-5-6", "name": "Sonnet 5.6", "note": _t("均衡，约一半价格"), "price": "$2 / $10"},
+    {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "note": _t("上一代 Sonnet，价格一样"), "price": "$2 / $10"},
     {"id": "claude-haiku-5-5", "name": "Haiku 5.5", "note": _t("最快最省"), "price": "$0.10 / $0.50"},
 ]
 MODEL_IDS = {m["id"] for m in MODELS}

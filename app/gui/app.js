@@ -195,7 +195,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 忽略 */ } },
   };
-  const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-6': 'Opus 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
+  const MODEL_NAMES = { 'claude-fable-5-2': 'Fable 5.2', 'claude-opus-5-6': 'Opus 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
   // 模型 id 可能带日期后缀或“[1m]”（比如 claude-sonnet-5-5-20261001）：按已知 id 的前缀认，长的先比（和后台按前缀认价格一样）。
   // 以前按完整 id 精确匹配：用量页把同一个模型拆成两行，换模型、换思考强度的多花钱提醒也不弹
   function baseModel(id) {
@@ -206,7 +206,7 @@
   }
   const modelName = (id) => { const b = baseModel(id); return MODEL_NAMES[b] || (models.find((m) => m && m.id === b) || {}).name || (id === '其他' ? T('其他') : id) || T('其他'); };
   // 颜色跟着模型走（不跟排名走）：Opus 5.5 蓝、Opus 5.6 粉、Sonnet 橙、Haiku 绿、Fable 紫，其他灰
-  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4, 'claude-opus-5-6': 5 };
+  const MODEL_SLOT = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 3, 'claude-fable-5-2': 4, 'claude-opus-5-6': 5, 'claude-sonnet-5-6': 6 };
   const modelSlot = (id) => MODEL_SLOT[baseModel(id)];
   const modelColor = (id) => `var(--series-${modelSlot(id) || 0})`;
   function fmtTok(n) {
@@ -357,7 +357,8 @@
     { id: 'claude-fable-5-2', name: 'Fable 5.2', note: T('最强，Opus 的两倍价，留给最难的活'), price: '$8 / $40' },
     { id: 'claude-opus-5-6', name: 'Opus 5.6', note: T('日常最聪明（推荐）'), price: '$4 / $20' },
     { id: 'claude-opus-5-5', name: 'Opus 5.5', note: T('上一代 Opus，价格一样'), price: '$4 / $20' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: T('均衡，约一半价格'), price: '$2 / $10' },
+    { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', note: T('均衡，约一半价格'), price: '$2 / $10' },
+    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: T('上一代 Sonnet，价格一样'), price: '$2 / $10' },
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5', note: T('最快最省'), price: '$0.10 / $0.50' },
   ];
   const EXAMPLES = [
@@ -1070,7 +1071,7 @@
   }
 
   // 换模型前提醒：对话做到一半换模型，缓存要重新建立，下一轮反而更贵（借鉴 Kimi、WorkBuddy）
-  const MODEL_PRICE = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-6': [4, 20, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
+  const MODEL_PRICE = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-6': [4, 20, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-6': [2, 10, 0.1], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
   // ---- 工作文件夹：侧栏上显示当前文件夹，点开可以换（最近用过的、选择其他文件夹…）----
   function renderWorkspace(ws) {
     if (!ws) return;
@@ -1729,10 +1730,10 @@
         <div class="set-sec">
           <details class="more-set"><summary><b>更多设置</b><span>一般不用改，默认就是实测下来最划算的</span></summary>
             <h4>核对员</h4>
-            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', T('Haiku 三个（推荐）：一份约 $0.3')], ['claude-sonnet-5-5', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
-            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-5', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-6', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
+            <div class="more-row"><span>标准核对用</span>${moreSel('checker_model', [['claude-haiku-5-5', T('Haiku 三个（推荐）：一份约 $0.3')], ['claude-sonnet-5-6', T('Sonnet 一个：贵约十倍，抓错不比三个 Haiku 多')]])}</div>
+            <div class="more-row"><span>深度核对用</span>${moreSel('deep_checker_model', [['claude-sonnet-5-6', T('Sonnet（推荐）：一份约 $0.7–1.3')], ['claude-opus-5-6', T('Opus：一份约 $1.6–2.2，实测差不多准')]])}</div>
             <h4>分头审代码（/audit）</h4>
-            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-5', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-6', T('Opus：单价贵一倍')]])}</div>
+            <div class="more-row" data-tip="2026-12-03 实测（Sonnet 审查员）：两道有标准答案的题，完整找到的问题比一个人审多（11 对 8，共 21 个），报出的 50 条没有一条是错的；一道题约 $10、半小时，是一个人审的 3 倍"><span>审查员用</span>${moreSel('reviewer_model', [['claude-sonnet-5-6', T('Sonnet（默认）：同时派几个，高思考档')], ['claude-opus-5-6', T('Opus：单价贵一倍')]])}</div>
             <h4>帮手用的模型</h4>
             <div class="more-row"><span>读文件、找东西</span>${moreSel('scout_model')}</div>
             <div class="more-row"><span>上网查资料</span>${moreSel('researcher_model')}</div>
@@ -2341,7 +2342,7 @@
     const out = [];
     const t = u.totals;
     const opus = u.models.filter((m) => /^claude-opus-/.test(m.model)).reduce((a, m) => a + m.share, 0);   // 两代 Opus 一起算
-    const sonnet = u.prices.find((p) => p.model === 'claude-sonnet-5-5');
+    const sonnet = u.prices.find((p) => p.model === 'claude-sonnet-5-6');
     if (t.cost > 0 && opus > 0.8 && sonnet) out.push(L`大部分花费在 Opus 上。日常简单任务在右上角换成 Sonnet，同样的用量大约只要 ${fmtMoney(sonnet.what_if)}。`);
     if (t.hit !== null && t.hit < 0.6 && t.calls > 3) out.push(T('缓存命中率偏低：同一件事尽量在一个对话里连续做完，不要频繁开新对话再重复说明背景。'));
     if (t.hit !== null && t.hit >= 0.8) out.push(T('缓存命中率很高，重复内容只按约 5% 的价格计费，保持这个习惯。'));
@@ -2718,7 +2719,7 @@
     { cmd: '/shortcuts', desc: T('管理快捷指令') },
     { cmd: '/help', desc: T('查看全部命令') },
   ];
-  const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-6', 均衡: 'claude-sonnet-5-5', 最省: 'claude-haiku-5-5' };
+  const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-6', 均衡: 'claude-sonnet-5-6', 最省: 'claude-haiku-5-5' };
   const EFFORT_WORDS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', 低: 'low', 中: 'medium', 高: 'high', 很高: 'xhigh', 最高: 'max' };
 
   function runCommand(text) {

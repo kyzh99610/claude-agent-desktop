@@ -144,6 +144,7 @@
  "一般不用改，默认就是实测下来最划算的": "Usually no need to change these; the defaults were the best value in tests",
  "一般留空": "Usually leave empty",
  "上一代 Opus，价格一样": "Previous Opus, same price",
+ "上一代 Sonnet，价格一样": "Previous Sonnet, same price",
  "上下文": "Context",
  "上下文 {0}": "Context {0}",
  "上下文 {0} token，其中 {1} 从缓存读，帮你省了约 {2}。{3}{4}": "Context {0} tokens, of which {1} read from cache, saving you about {2}.{3}{4}",

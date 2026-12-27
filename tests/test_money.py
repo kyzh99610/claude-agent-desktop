@@ -683,9 +683,9 @@ class GoalVerify(GoalStopBase):
 
     def test_checker_agent_is_defined(self):
         """核对员用设置里的模型，只能读和算，不能写文件"""
-        agents = common.build_agents(dict(self.r.s, checker_model="claude-sonnet-5-5"))
+        agents = common.build_agents(dict(self.r.s, checker_model="claude-sonnet-5-6"))
         c = agents["checker"]
-        self.assertEqual(c.model, "claude-sonnet-5-5")
+        self.assertEqual(c.model, "claude-sonnet-5-6")
         self.assertNotIn("Write", c.tools)
         self.assertNotIn("Edit", c.tools)
         self.assertIn("python -c", c.prompt)
@@ -693,7 +693,7 @@ class GoalVerify(GoalStopBase):
         default = common.build_agents({k: v for k, v in self.r.s.items() if k != "checker_model"})["checker"]
         self.assertEqual(default.model, "claude-haiku-5-5")         # 实测抓错不比 Sonnet 少，钱只要十分之一
         deep = agents["deep_checker"]                                # 深度核对员：高思考档、逐条细查，同样只能读和算
-        self.assertEqual(deep.model, "claude-sonnet-5-5")            # 默认 Sonnet：实测和 Opus 差不多准，钱约一半
+        self.assertEqual(deep.model, "claude-sonnet-5-6")            # 默认 Sonnet：实测和 Opus 差不多准，钱约一半
         opus = common.build_agents(dict(self.r.s, deep_checker_model="claude-opus-5-5"))["deep_checker"]
         self.assertEqual(opus.model, "claude-opus-5-5")
         self.assertEqual(deep.effort, "high")

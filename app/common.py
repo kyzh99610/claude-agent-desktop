@@ -226,6 +226,7 @@ PRICES = {
     "claude-fable-5-2": (8.00, 40.00, 0.20),
     "claude-opus-5-6": (4.00, 20.00, 0.20),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
 }
@@ -299,13 +300,13 @@ def load_settings() -> dict:
         "workspace_id": g("WORKSPACE_ID", "").strip(),
         "main_model": g("MAIN_MODEL", "claude-opus-5-6"),
         "main_effort": g("MAIN_EFFORT", "medium"),
-        "fallback_model": g("FALLBACK_MODEL", "claude-sonnet-5-5"),
+        "fallback_model": g("FALLBACK_MODEL", "claude-sonnet-5-6"),
         "scout_model": g("SCOUT_MODEL", "claude-haiku-5-5"),
-        "researcher_model": g("RESEARCHER_MODEL", "claude-sonnet-5-5"),
-        "worker_model": g("WORKER_MODEL", "claude-sonnet-5-5"),
+        "researcher_model": g("RESEARCHER_MODEL", "claude-sonnet-5-6"),
+        "worker_model": g("WORKER_MODEL", "claude-sonnet-5-6"),
         # 默认 400K：和 Claude Code 现在的默认（auto，约 40 万）一样（2026-12-10 用户要求；以前是 200K）
         "compact_at": int(min(max(_num(g("COMPACT_AT_TOKENS"), 400000), 100000), 1000000)),
-        "batch_model": g("BATCH_MODEL", "claude-sonnet-5-5"),
+        "batch_model": g("BATCH_MODEL", "claude-sonnet-5-6"),
         "batch_effort": g("BATCH_EFFORT", "low"),
         # 只有两档：auto 智能判断 / bypass 全部放行（旧版的 ask、all 分别并进这两档）
         "approval_mode": "bypass" if g("APPROVAL_MODE", "auto").strip().lower() in ("bypass", "all") else "auto",
@@ -1246,7 +1247,7 @@ Reply in the report's language, one line per item: item number or short title - 
 # 合计：新版补回 1/4、旧版 0/3，钱差不多，保留。漏的多是“A 功能改了、B 功能跟着出事”的跨功能连锁，靠提示词补不太动。
 # 11-30 让助手审自己旧版代码的安全：报告把“搜索工具会先解析成真实路径再检查”列为做得好，深度核对员也核成属实，
 # 而那正是最严重的漏洞（~/、/c/、前面带空格就能绕过、读到 .env）。所以加了“说某个检查挡得住的，先换几种写法真去试”（第 2 条后半，未单独实测）
-DEEP_CHECKER_DEFAULT = "claude-sonnet-5-5"
+DEEP_CHECKER_DEFAULT = "claude-sonnet-5-6"
 DEEP_CHECKER_PROMPT = """You are doing a thorough, independent, line-by-line verification of a finished report or document. Your result will be used as the reference for what is right, so be thorough and exact, and take as many steps as you need.
 Do not trust the report, including any summary of earlier checks at its top.
 For every numbered finding, every uncertain (存疑) item and every "checked, no problem" claim in it:
@@ -1267,7 +1268,7 @@ Reply in the report's language, one line per item: item | verdict (属实 / 部�
 # 审查员（/audit 分头审代码时派）：2026-11-30、12-01 让助手审自己旧版代码，一个人从头审到尾，已知问题 21 个只完整找到 6 个
 # （报出来的 31 条 0 条错：准，但漏）；漏掉的多半写在“查过没问题 / 做得好”里，或是跨几个文件、几个流程的连锁问题。
 # 12-01 晚上把现版代码按方面分给 4 个审查同时审，找出的真问题明显多。所以分角度同时派几个审查员，再派一个专门推翻“没问题”
-REVIEWER_DEFAULT = "claude-sonnet-5-5"
+REVIEWER_DEFAULT = "claude-sonnet-5-6"
 REVIEWER_PROMPT = """You review one assigned part or angle of a codebase for real problems. You did not write this code and nobody has checked it: assume nothing works until you have seen it work.
 Look for real problems: wrong results, crashes, lost or double-counted data, security holes, limits or checks that can be bypassed, behaviour that contradicts the docs or the UI text. For each one give file:line, the exact trigger (inputs or steps), what goes wrong and how bad it is, and a suggested fix.
 How to work:

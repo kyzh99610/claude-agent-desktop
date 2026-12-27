@@ -195,7 +195,7 @@ Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku
 
 | Design | Effect |
 |---|---|
-| Division of labour: the main agent (Opus 5.6 by default) thinks and checks; reading lots of files goes to Haiku 5.5; research and execution to Sonnet 5.5 | Haiku is 40× cheaper than Opus |
+| Division of labour: the main agent (Opus 5.6 by default) thinks and checks; reading lots of files goes to Haiku 5.5; research and execution to Sonnet 5.6 | Haiku is 40× cheaper than Opus |
 | Helpers return short conclusions (150–300 characters), not their whole process | The main chat's context doesn't balloon |
 | Context 400K by default (auto-compacts at about 367K; switch 100K–1M at the top right, with a breakdown); a reminder above 120K to start a new chat for a new topic; one-click manual compaction with a "goal / preferences / decisions / files / progress" summary (automatic compaction too) | Requests in long chats don't keep getting more expensive |
 | Idle compaction: compact before the cache expires when a chat sits for almost an hour (tested; reports cost and savings) | Coming back later doesn't rewrite the whole chat into the cache at 2× |

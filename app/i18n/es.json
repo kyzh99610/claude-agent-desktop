@@ -211,6 +211,7 @@
  "一个操作": "una acción",
  "一次最多传 {0} 个文件": "Se pueden subir como máximo {0} archivos a la vez",
  "上一代 Opus，价格一样": "Opus anterior, mismo precio",
+ "上一代 Sonnet，价格一样": "Sonnet anterior, mismo precio",
  "上一件事做完了，按排队在新对话里开始下一个目标（上一个对话在左边的历史列表里）。": "La tarea anterior ha terminado; se empieza el siguiente objetivo en cola en un chat nuevo (el chat anterior está en la lista de historial de la izquierda). ",
  "上下文大小不对": "El tamaño del contexto no es correcto",
  "上网搜索：{0}": "Búsqueda en la web: {0}",

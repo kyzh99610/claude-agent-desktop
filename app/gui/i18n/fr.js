@@ -145,6 +145,7 @@
  "一般不用改，默认就是实测下来最划算的": "En principe inutile d’y toucher : les valeurs par défaut sont les plus avantageuses d’après les tests",
  "一般留空": "En général, laissez vide",
  "上一代 Opus，价格一样": "Opus précédent, même prix",
+ "上一代 Sonnet，价格一样": "Sonnet précédent, même prix",
  "上下文": "Contexte",
  "上下文 {0}": "Contexte {0}",
  "上下文 {0} token，其中 {1} 从缓存读，帮你省了约 {2}。{3}{4}": "Contexte de {0} tokens, dont {1} lus depuis le cache, ce qui vous a fait économiser environ {2}. {3}{4}",

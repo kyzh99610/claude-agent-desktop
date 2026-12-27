@@ -211,6 +211,7 @@
  "一个操作": "une action",
  "一次最多传 {0} 个文件": "Au maximum {0} fichiers à la fois",
  "上一代 Opus，价格一样": "Opus précédent, même prix",
+ "上一代 Sonnet，价格一样": "Sonnet précédent, même prix",
  "上一件事做完了，按排队在新对话里开始下一个目标（上一个对话在左边的历史列表里）。": "La tâche précédente est terminée ; selon la file d’attente, l’objectif suivant démarre dans une nouvelle conversation (la précédente est dans la liste d’historique à gauche). ",
  "上下文大小不对": "Taille de contexte incorrecte",
  "上网搜索：{0}": "Recherche sur le web : {0}",

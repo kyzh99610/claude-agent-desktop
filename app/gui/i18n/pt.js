@@ -145,6 +145,7 @@
  "一般不用改，默认就是实测下来最划算的": "Normalmente não precisa mudar; os padrões foram os de melhor custo-benefício nos testes",
  "一般留空": "Normalmente deixe em branco",
  "上一代 Opus，价格一样": "Opus anterior, mesmo preço",
+ "上一代 Sonnet，价格一样": "Sonnet anterior, mesmo preço",
  "上下文": "Contexto",
  "上下文 {0}": "Contexto {0}",
  "上下文 {0} token，其中 {1} 从缓存读，帮你省了约 {2}。{3}{4}": "Contexto de {0} tokens, dos quais {1} lidos do cache, o que economizou cerca de {2}. {3}{4}",

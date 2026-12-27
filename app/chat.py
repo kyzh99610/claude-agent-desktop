@@ -48,7 +48,7 @@ LAST_SESSION = CLAUDE_HOME / "last_session.txt"
 STDERR_LOG = LOGS / "cli-stderr.log"
 HANDOFF_FILE = "PROGRESS.md"
 CONTEXT_NUDGE_TOKENS = 120_000
-MODEL_ALIASES = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+MODEL_ALIASES = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"}
 
 NO_COLOR = bool(os.environ.get("NO_COLOR"))
 GRAY, CYAN, YELLOW, RED, RESET = ("", "", "", "", "") if NO_COLOR else (
