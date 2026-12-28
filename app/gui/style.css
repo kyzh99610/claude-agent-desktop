@@ -551,7 +551,8 @@ button.ctx:hover { border-color: var(--line); color: var(--text); }
 button.chip-mini { border: 0; background: transparent; padding: 3px 6px; border-radius: 7px; }
 button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .pop { position: fixed; z-index: 55; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; width: 290px; max-width: calc(100vw / var(--z, 1) - 16px); overflow-y: auto; overscroll-behavior: contain; }
-.pop.wide { width: 380px; }
+.pop.wide { width: 440px; }
+.pop.wide .menu-item { padding: 7px 10px; }
 
 /* ---------- 每轮改动的文件 ---------- */
 .changes { margin: -10px 0 18px 42px; font-size: 13px; }

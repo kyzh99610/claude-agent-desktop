@@ -4,8 +4,10 @@
 """
 
 import unittest
+from unittest import mock
 
 import _support  # noqa: F401
+import common
 from common import ROOT, command_policy
 
 FORBID = [
@@ -85,6 +87,13 @@ FORBID_SPELLINGS = [
 
 
 class CommandRules(unittest.TestCase):
+    def setUp(self):
+        """按默认工作文件夹来查：你把工作文件夹换成自己的项目时，“..”就不是程序文件夹了，测试不该跟着变"""
+        for k, v in (("WORKSPACE", common.HOME_WS), ("CUSTOM_WS", False)):
+            p = mock.patch.object(common, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_other_spellings_of_the_program_folder(self):
         """程序文件夹的绝对路径、/c/ 写法、短文件名、通配符代替几个字，密钥文件名用通配符拼：一律拦下；
         默认工作文件夹（程序文件夹里的 workspace）照常能用"""

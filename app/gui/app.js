@@ -331,6 +331,12 @@
     let left = Math.min(Math.max(8, r.left + r.width / 2 - (w * z) / 2), W - w * z - 8);
     let top = r.bottom + 8;
     if (top + hgt * z > H - 8) top = r.top - hgt * z - 8;
+    const menu = el.closest('.pop');            // 菜单里的一项：说明放在菜单旁边，不盖住下一项
+    if (menu) {
+      const m = menu.getBoundingClientRect(), tw = w * z;
+      const side = W - m.right > tw + 16 ? m.right + 8 : m.left > tw + 16 ? m.left - tw - 8 : null;
+      if (side !== null) { left = side; top = Math.min(r.top, H - hgt * z - 8); }
+    }
     tipEl.style.left = left / z + 'px';
     tipEl.style.top = Math.max(8, top) / z + 'px';
     tipFor = el;
@@ -1957,14 +1963,14 @@
   // ------------------------------------------------------------------ 小菜单：上下文、命令审批、主题
   function popMenu(anchor, entries, cls = '') {
     document.querySelectorAll('.pop').forEach((p) => p.remove());
-    const pop = h(`<div class="pop ${cls}">${entries.map((e, i) => `<button class="menu-item ${e.on ? 'on' : ''}" data-i="${i}">
+    const pop = h(`<div class="pop ${cls}">${entries.map((e, i) => `<button class="menu-item ${e.on ? 'on' : ''}" data-i="${i}"${e.tip ? ` data-tip="${esc(e.tip)}"` : ''}>
       <span class="mi-main"><b>${esc(e.label)}</b>${e.note ? `<span>${esc(e.note)}</span>` : ''}</span>${icon('check')}</button>`).join('')}</div>`);
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
     const z = zoomLevel();
     const pw = pop.offsetWidth * z, ph = pop.offsetHeight * z;
     // 往空间大的一边开，放不下就在菜单里滚动，任何时候都不伸出窗口。以前下面放不下就翻到按钮上方，
-    // 不管上面够不够：窗口矮、英文说明长的时候，“上下文”菜单大半跑到窗口外面点不到（2026-12-27 你发现的）
+    // 不管上面够不够：“上下文”菜单英文时高 899，1320×880 的窗口里下面只有 792，大半跑到窗口外面点不到（2026-12-27 你发现的）
     const H = window.innerHeight, below = H - r.bottom - 14, above = r.top - 14;
     const up = ph > below && above > below;
     const tall = Math.min(ph, Math.max(up ? above : below, Math.min(160, H - 16)));
@@ -2000,7 +2006,7 @@
       const reread = (v * cr) / 1e6;
       return {
         label: `${ctxLabel(v)} · ${name}`, on: meta.compact_at === v,
-        note: L`${note}。用满时每次请求光重读就要约 ${fmtMoney(reread)}${haiku && v > 100000 ? T('（Haiku 超过 100K 按 5 倍价）') : ''}`,
+        note, tip: L`${note}。用满时每次请求光重读就要约 ${fmtMoney(reread)}${haiku && v > 100000 ? T('（Haiku 超过 100K 按 5 倍价）') : ''}`,
         run: () => {
           if (!send({ type: 'context_size', value: v })) return;
           toast(k * 1000 > v ? L`上下文上限 ${ctxLabel(v)}：现在已经 ${k}K，超过了，接下来会自动压缩；也可以马上点“压缩上下文”` : L`上下文上限 ${ctxLabel(v)}（从下一句话开始）`, 'ok', 5000);
