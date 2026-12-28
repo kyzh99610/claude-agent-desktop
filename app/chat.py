@@ -149,6 +149,9 @@ async def answer_questions(input_data: dict) -> PermissionResultAllow:
 async def can_use_tool(tool_name: str, input_data: dict, context):
     if tool_name == "AskUserQuestion":
         return await answer_questions(input_data)
+    # “全部放行”下 Claude 程序偶尔还会来问（见 gui.can_use_tool）：危险命令已经被钩子拦下，这里直接放行
+    if S.get("approval_mode") == "bypass" and tool_name != "ExitPlanMode":
+        return PermissionResultAllow(updated_input=input_data)
 
     is_cmd = tool_name in ("Bash", "PowerShell")
     if is_cmd and (STATE.allow_all_commands or command_policy(input_data.get("command", ""))[0] == "allow"):

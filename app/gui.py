@@ -2743,6 +2743,10 @@ class Runner:
             return await self.ask_questions(input_data)
         if tool_name == "ExitPlanMode":
             return await self.review_plan(input_data)
+        # “全部放行”说好了不弹卡片，可 Claude 程序有几样在这一档下照样来问，比如命令里有一行以 #requires 开头，
+        # 哪怕只是往文件里写一个 .ps1（2026-12-27 实测）。危险命令在这之前已经被钩子拦下，走不到这里
+        if self.s["approval_mode"] == "bypass" and not self.planning:
+            return PermissionResultAllow(updated_input=input_data)
         is_cmd = tool_name in ("Bash", "PowerShell")
         if is_cmd and command_policy(input_data.get("command", ""))[0] == "allow":
             return PermissionResultAllow(updated_input=input_data)
@@ -2907,6 +2911,10 @@ class Runner:
                     self.bg(self.apply_mode(self.normal_mode()))
                 else:
                     self.client_params = self.params_with_approval()
+        if mode == "bypass" and not self.planning:      # 已经弹出来、还在等你的卡片也一起放行，不用再逐张点
+            for rid, (_, idx) in list(self.pending.items()):
+                if self.items[idx].get("kind") == "approval":
+                    self.resolve(rid, {"choice": "yes"})
         await self.emit_meta()
 
     async def apply_mode(self, mode: str) -> None:
