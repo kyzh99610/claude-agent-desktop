@@ -321,10 +321,13 @@
     tipEl.style.top = '0px';
     tipEl.classList.add('show');
     const r = el.getBoundingClientRect();
-    const w = tipEl.offsetWidth, hgt = tipEl.offsetHeight;
-    if (!el.isConnected) { hideTip(); return; }
     const z = zoomLevel();
     const W = window.innerWidth, H = window.innerHeight;
+    // 说明太长、上下都放不下：放宽一些，变矮
+    tipEl.style.maxWidth = '';
+    if (tipEl.offsetHeight * z > Math.max(r.top, H - r.bottom) - 16) tipEl.style.maxWidth = Math.min(760, W / z - 16) + 'px';
+    const w = tipEl.offsetWidth, hgt = tipEl.offsetHeight;
+    if (!el.isConnected) { hideTip(); return; }
     let left = Math.min(Math.max(8, r.left + r.width / 2 - (w * z) / 2), W - w * z - 8);
     let top = r.bottom + 8;
     if (top + hgt * z > H - 8) top = r.top - hgt * z - 8;
@@ -1952,16 +1955,22 @@
   $('#open-settings').onclick = () => openSettings();
 
   // ------------------------------------------------------------------ 小菜单：上下文、命令审批、主题
-  function popMenu(anchor, entries) {
+  function popMenu(anchor, entries, cls = '') {
     document.querySelectorAll('.pop').forEach((p) => p.remove());
-    const pop = h(`<div class="pop">${entries.map((e, i) => `<button class="menu-item ${e.on ? 'on' : ''}" data-i="${i}">
+    const pop = h(`<div class="pop ${cls}">${entries.map((e, i) => `<button class="menu-item ${e.on ? 'on' : ''}" data-i="${i}">
       <span class="mi-main"><b>${esc(e.label)}</b>${e.note ? `<span>${esc(e.note)}</span>` : ''}</span>${icon('check')}</button>`).join('')}</div>`);
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
     const z = zoomLevel();
     const pw = pop.offsetWidth * z, ph = pop.offsetHeight * z;
-    const left = Math.min(Math.max(8, r.right - pw), window.innerWidth - pw - 8);
-    const top = r.bottom + 6 + ph > window.innerHeight ? r.top - ph - 6 : r.bottom + 6;
+    // 往空间大的一边开，放不下就在菜单里滚动，任何时候都不伸出窗口。以前下面放不下就翻到按钮上方，
+    // 不管上面够不够：窗口矮、英文说明长的时候，“上下文”菜单大半跑到窗口外面点不到（2026-12-27 你发现的）
+    const H = window.innerHeight, below = H - r.bottom - 14, above = r.top - 14;
+    const up = ph > below && above > below;
+    const tall = Math.min(ph, Math.max(up ? above : below, Math.min(160, H - 16)));
+    const left = Math.max(8, Math.min(r.right - pw, window.innerWidth - pw - 8));
+    const top = Math.max(8, Math.min(up ? r.top - tall - 6 : r.bottom + 6, H - tall - 8));
+    if (tall < ph) pop.style.maxHeight = tall / z + 'px';
     pop.style.left = left / z + 'px';
     pop.style.top = top / z + 'px';
     pop.anchor = anchor;
@@ -2007,7 +2016,7 @@
       { label: T('交接后开新对话'), note: T('先把进度写进 PROGRESS.md，新对话接着干'), run: () => meta.busy ? toast(T('等它做完再交接'), 'error') : send({ type: 'handoff' }) },
       { label: L`闲置压缩：${meta.idle_compact ? T('开') : T('关')}`, on: !!meta.idle_compact, note: idleNote + T('。点一下切换'),
         run: () => { if (send({ type: 'idle_compact', on: !meta.idle_compact })) toast(meta.idle_compact ? T('闲置压缩已关') : T('闲置压缩已开'), 'ok'); } },
-    ]);
+    ], 'wide');
   };
   // 上下文明细（像 Claude Code 的 /context）：Claude 程序自己报的各部分各占多少
   const CTX_GROUP = {
@@ -2862,6 +2871,8 @@
     const sel = box.querySelector('.menu-item.sel');
     if (sel) sel.scrollIntoView({ block: 'nearest' });
     box.hidden = false;
+    // 输入框上方有多高就放多高：窗口矮、字体放大时，以前最上面几条伸到窗口外面
+    box.style.maxHeight = Math.max(96, Math.min(320, (box.parentElement.getBoundingClientRect().top - 16) / zoomLevel())) + 'px';
   }
   function pickSlash(s) {
     if (!s) return;

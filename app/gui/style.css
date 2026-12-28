@@ -232,6 +232,7 @@ html:not([lang^="zh"]) .side-btn { flex: 1 1 calc(50% - 3px); min-width: 0; whit
 .menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: 290px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px;
+  max-width: calc(100vw / var(--z, 1) - 16px); max-height: calc(100vh / var(--z, 1) - 72px); overflow-y: auto; overscroll-behavior: contain;
 }
 .menu-item { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; border: 0; background: transparent; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); }
@@ -496,7 +497,8 @@ select.input { flex: none; }
 .set-tabs button { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 4px 10px; border-radius: 8px; }
 .set-tabs button:hover { background: var(--hover); color: var(--text); }
 .set-tabs button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.set-body { min-height: 45vh; }
+/* 搜索时窗口高度别乱跳；但窗口矮、字体放大时要给标题和“保存”按钮留出地方 */
+.set-body { min-height: max(60px, min(calc(45vh / var(--z, 1)), calc(100vh / var(--z, 1) - 270px))); }
 .set-none { color: var(--muted); text-align: center; padding: 30px 0; }
 .more-row .unit { color: var(--muted); margin-right: -4px; }
 .more-set summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 14.5px; }
@@ -548,7 +550,8 @@ button.ctx:hover { border-color: var(--line); color: var(--text); }
 .effort-btn .bars i.on { background: var(--accent); }
 button.chip-mini { border: 0; background: transparent; padding: 3px 6px; border-radius: 7px; }
 button.chip-mini:hover { background: var(--hover); color: var(--text); }
-.pop { position: fixed; z-index: 55; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; width: 290px; }
+.pop { position: fixed; z-index: 55; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; width: 290px; max-width: calc(100vw / var(--z, 1) - 16px); overflow-y: auto; overscroll-behavior: contain; }
+.pop.wide { width: 380px; }
 
 /* ---------- 每轮改动的文件 ---------- */
 .changes { margin: -10px 0 18px 42px; font-size: 13px; }
