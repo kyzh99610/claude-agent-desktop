@@ -1435,8 +1435,12 @@
   // steer：插话（Agent 正在干活时按 Ctrl+Enter）。/ 开头的命令没有插话这一说，照常执行
   function submit(steer = false) {
     const text = input.value.trim();
-    if (text.startsWith('/') && !attachments.length) {
-      if (runCommand(text)) { rememberSent(text); setInput(''); }
+    if (text.startsWith('/')) {
+      // 带着附件的命令也照常执行：以前带了附件就当成普通的话发出去，/goal 的预算和验收全没生效（2026-12-29 实际遇到）
+      if (attachments.some((a) => a.loading)) return toast(T('文件还在上传，稍等一下'), 'error');
+      const done = runCommand(text, attachments.map((a) => a.path));
+      if (done) { rememberSent(text); setInput(''); }
+      if (done === 'files') { attachments = []; renderAttachments(); }     // 命令用上了附件；/cost 这类用不上的留着
       $('#slash').hidden = true;
       return;
     }
@@ -2751,12 +2755,15 @@
   const MODEL_WORDS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5', 最强: 'claude-fable-5-2', 最聪明: 'claude-opus-5-6', 均衡: 'claude-sonnet-5-6', 最省: 'claude-haiku-5-5' };
   const EFFORT_WORDS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', 低: 'low', 中: 'medium', 高: 'high', 很高: 'xhigh', 最高: 'max' };
 
-  function runCommand(text) {
+  // files：输入框上带着的附件。/goal、/audit、/plan 把它们写在要做的事后面，返回 'files' 表示用上了
+  function runCommand(text, files = []) {
     const m = text.match(/^(\/\S+)\s*([\s\S]*)$/);
     const ALIASES = { '/审代码': '/audit' };
     const typed = m ? m[1].toLowerCase() : '';
     const name = ALIASES[typed] || typed;
     const arg = m ? m[2].trim() : '';
+    const task = [arg, files.length ? '📎 ' + files.join('、') : ''].filter(Boolean).join('\n\n');
+    const sent = files.length ? 'files' : true;
     const c = COMMANDS.find((x) => x.cmd === name);
     if (!c) { toast(L`不认识 ${name}，输入 / 看看有哪些命令`, 'error'); return false; }
     // 需要后台执行的命令：没连上时保留输入框里的内容，不要假装成功
@@ -2765,27 +2772,27 @@
     const busyMsg = () => toast(T('Agent 正在干活，等它做完或先停止'), 'error');
     switch (name) {
       case '/goal': {
-        if (!arg) { toast(T('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告'), 'info', 6000); return false; }
+        if (!task) { toast(T('用法：/goal 你的目标，例如 /goal 把 uploads 里的表格汇总成一份带图表的 Excel 报告'), 'info', 6000); return false; }
         if (['停止', 'stop', 'clear', '取消', '退出'].includes(arg.toLowerCase())) {
           const verifying = meta.goal && meta.goal.status === 'done' && meta.goal.verify === 'running' && meta.busy;
           if (!send({ type: 'goal_stop' })) return false;
           toast(verifying ? T('正在停止核对（目标照样算完成）') : T('已退出目标模式'), 'ok'); return true;
         }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
-        if (!send({ type: 'goal', text: arg })) return false;
-        askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'goal', text: task })) return false;
+        askNotifyPermission(); stick = true; return sent;
       }
       case '/audit': {
-        if (!arg) { toast(T('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output'), 'info', 6000); return false; }
+        if (!task) { toast(T('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output'), 'info', 6000); return false; }
         // 后台把它当成一个目标（验收、预算、排队都一样），只是开头的说明换成“分头审”；退出也用 /goal 停止
-        if (!send({ type: 'goal', text: arg, audit: true })) return false;
-        askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'goal', text: task, audit: true })) return false;
+        askNotifyPermission(); stick = true; return sent;
       }
       case '/plan': {
-        if (!arg) { toast(T('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表'), 'info', 6000); return false; }
+        if (!task) { toast(T('用法：/plan 你要做的事，例如 /plan 把 uploads 里的合同整理成一张对比表'), 'info', 6000); return false; }
         if (meta.busy) { busyMsg(); return false; }
-        if (!send({ type: 'plan', text: arg })) return false;
-        askNotifyPermission(); stick = true; return true;
+        if (!send({ type: 'plan', text: task })) return false;
+        askNotifyPermission(); stick = true; return sent;
       }
       case '/review': {
         // 当普通消息发（正在干活时就排队）：模型在同一个对话里，刚写的报告还在上下文里

@@ -179,7 +179,8 @@ class Page(unittest.TestCase):
         js = (common.ROOT / "app" / "gui" / "app.js").read_text(encoding="utf-8")
         self.assertIn("cmd: '/audit'", js)
         self.assertIn("'/审代码': '/audit'", js)
-        self.assertIn("type: 'goal', text: arg, audit: true", js)
+        self.assertIn("type: 'goal', text: task, audit: true", js)
+        self.assertNotIn("startsWith('/') && !attachments.length", js)   # 带着附件的命令也是命令，不当普通的话发
         self.assertIn("moreSel('reviewer_model'", js)
 
 
