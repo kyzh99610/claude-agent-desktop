@@ -81,7 +81,9 @@ To check that everything works, double-click `check.bat`. The first 6 checks are
 - **Ask with a screenshot**: click the camera under the input box and select an area of the screen; the screenshot is added to your message.
 - **Model-switch warning**: switching models mid-chat first tells you the cache will be rebuilt and roughly how much more the next turn costs; you can start a new chat instead.
 - **Drafts are saved**: unsent text is kept locally and survives a reload or an update.
-- **Esc stops**: press Esc to stop the agent immediately (closes an open dialog or menu first).
+- **Esc stops**: press Esc to stop the agent (closes an open dialog or menu first). Once a run is over a minute old, press it twice, so a stray key can't end hours of work.
+- **Read other chats while it works**: click any chat in the sidebar to open it read-only; the running task is not affected.
+- **Reopened chats keep their results**: your goal, each turn's cost, duration, finished files and Undo (last turn only) are still there after a restart.
 - **Mid-task notes**: when it drifts or you want to add a requirement, no need to stop and start over. Type and press Ctrl + Enter, or click "Tell it now" on a queued message: it reads the note as soon as the current step is done. If it is already writing the final answer, the note goes out as the next message. Notes are marked in the chat, and /goal acceptance takes them into account. Plain Enter still queues; queued messages can be put back in the input box with "Edit".
 - **Up arrow recalls what you sent**: in an empty input box, ↑ brings back the previous message, ↓ goes forward again (stored on this PC only).
 - **Search in Settings**: type at the top of the Settings window ("cache", "limit"…) to keep only the matching settings, including those under More settings; the tabs next to it jump to a group.

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import re
@@ -266,10 +267,35 @@ def head() -> str:
     return _git("rev-parse", "--short", "HEAD").stdout.strip()
 
 
+def agent_saves(n: int = 300) -> list[tuple[str, float]]:
+    """最近 n 次存档里 agent 的那些，新的在前：（编号，时间）。"""
+    if not available() or not GIT_DIR.exists():
+        return []
+    out = []
+    for line in _git("log", f"-{n}", "--format=%h%x09%ct%x09%s").stdout.splitlines():
+        rev, at, title = (line.split("\t", 2) + ["", ""])[:3]
+        if title.startswith(AGENT_TAG) and at.isdigit():
+            out.append((rev, float(at)))
+    return out
+
+
+def latest_agent_save() -> str:
+    """能撤销的那一次：最新的存档就是 agent 的（之后你没再改过）。不能撤销返回空字符串。"""
+    rev = head()
+    return rev if any(r == rev for r, _ in agent_saves(1)) else ""
+
+
 def commit_changes(rev: str = "HEAD") -> list[dict]:
-    """某次存档改了哪些文件：路径、增加/删除的行数、状态（A 新建 / M 修改 / D 删除）。"""
+    """某次存档改了哪些文件：路径、增加/删除的行数、状态（A 新建 / M 修改 / D 删除）。
+    数行数要把每个文件都读一遍（一次改了上千个文件时要一秒多），存档不会再变：算过的记下来，重新打开对话时直接用。"""
     if not available():
         return []
+    kept = GIT_DIR / "changes" / f"{rev}.json" if re.fullmatch(r"[0-9a-f]{7,40}", rev) else None
+    if kept:
+        try:
+            return json.loads(kept.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
     base = ("-c", "core.quotepath=false", "show", "--no-renames", "--format=")
     status = {}
     for line in _git(*base, "--name-status", rev).stdout.splitlines():
@@ -283,6 +309,12 @@ def commit_changes(rev: str = "HEAD") -> list[dict]:
             add, dele, path = parts
             out.append({"path": path, "add": int(add) if add.isdigit() else None,
                         "del": int(dele) if dele.isdigit() else None, "status": status.get(path, "M")})
+    if kept and out:
+        try:
+            kept.parent.mkdir(exist_ok=True)
+            kept.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        except OSError:      # 记不下来就下次再算
+            pass
     return out
 
 

@@ -27,6 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -914,8 +915,27 @@ def plan_on_update(plan: dict, inp: dict) -> None:
             plan[tid]["active"] = inp["activeForm"]
 
 
+TYPED_COMMAND = re.compile(r"\s*<command-name>(/[\w:.-]+)</command-name>.*?<command-args>(.*)</command-args>\s*", re.S)
+# 程序自己发的（压缩）、只改设置的命令：不是你说的话，重新打开对话时不显示
+QUIET_COMMANDS = {"/compact", "/clear", "/context", "/cost", "/model", "/effort"}
+FILES_NOTE = re.compile(r"\s*（我上传了这些文件，都在 workspace 里：([^\n]*)）\s*\Z")
+
+
+def typed_command(text: str) -> str:
+    """Claude 程序自己认得的命令（比如它自带的 /goal），记录里包着一层标签：还原成你打的那句。不是就返回空字符串。
+    以前这种一律不显示：重新打开目标对话，你写的目标整段不见，侧栏标题也只剩“/goal”（2026-12-30，真实的 6 个对话都这样）。"""
+    m = TYPED_COMMAND.fullmatch(text or "")
+    return f"{m.group(1)} {m.group(2).strip()}".strip() if m and m.group(1).lower() not in QUIET_COMMANDS else ""
+
+
+def split_files(text: str) -> tuple[str, list[str]]:
+    """发给模型的话 → 你打的字、带的附件（with_files 反过来）。重新打开时附件照样显示成小标签，不是一句内部说明。"""
+    m = FILES_NOTE.search(text or "")
+    return (text[:m.start()], [f for f in m.group(1).split("、") if f]) if m else (text, [])
+
+
 def clean_user_text(text: str) -> str:
-    t = (text or "").strip()
+    t = typed_command(text) or (text or "").strip()
     if t.startswith("<") or t.startswith("[Request interrupted") or t.startswith("Caveat:"):
         return ""
     return t
@@ -927,6 +947,7 @@ def clean_user_text(text: str) -> str:
 
 class Runner:
     job = None      # 沙盒里的 Claude 程序所在的“作业”（sandbox.contain）
+    saving = False  # 这一轮说完了，正在存档
 
     def __init__(self) -> None:
         self.s = load_settings()
@@ -1084,7 +1105,7 @@ class Runner:
             "goal": self.goal and {**self.goal, "shown": shown_goal(self.goal.get("text") or "")},
             "plan": list(self.plan.values()), "planning": self.planning,
             "turn_started": self.turn_started if self.busy else 0,
-            "quiet_since": self.quiet_since if self.busy else 0,
+            "quiet_since": self.quiet_since if self.busy else 0, "saving": self.busy and self.saving,
             # 这一轮的结果到了、钱已经记进账本：不再报“进行中”的钱（以前收尾、核对那几秒里额度和目标条把这一轮算两遍，
             # 2026-12-05 审查发现）。self.live_cost 本身不清零，finish_verify 还要用它算核对花了多少
             "live_cost": 0.0 if self.result_seen else round(self.live_cost, 5),
@@ -1543,7 +1564,8 @@ class Runner:
                     else _t("可以打开看看做到哪了；")) + _t("要接着做完就点顶部的“继续目标”。"))
         rec = {"id": g.get("id") or "", "t": round(time.time()), "model": g.get("model") or self.model,
                "status": g.get("status"), "cost": round(g.get("spent", 0), 5), "verify": g.get("verify") or "",
-               "verify_cost": g.get("verify_cost"), "text": short(shown_goal(g.get("text") or ""), 80)}
+               "verify_cost": g.get("verify_cost"), "text": short(shown_goal(g.get("text") or ""), 80),
+               "sid": self.session_id or "", "why": short(g.get("reason") or "", 200)}     # 重新打开这个对话时显示验收结果
         if is_audit(g.get("text") or ""):
             rec["kind"] = "audit"            # 开工前估钱时 /audit 只跟 /audit 比
         if rec["id"]:
@@ -2670,22 +2692,28 @@ class Runner:
                     self.goal["spent"] = round(self.goal.get("spent", 0) + lost, 5)
 
         self.turn += 1
-        changed = await asyncio.to_thread(snapshots.snapshot_agent_turn, self.turn, prompt)
         commit, files = "", []
-        if changed:
-            commit = await asyncio.to_thread(snapshots.head)
-            files = await asyncio.to_thread(snapshots.commit_changes, commit)
+        # 项目里有几百 MB 的录像、安装包时，存一次档要几十秒：页面写明在存档（以前还写着“思考中”，像是没说完）
+        self.saving = True
+        await self.emit_meta()
+        try:
+            changed = await asyncio.to_thread(snapshots.snapshot_agent_turn, self.turn, prompt)
+            if changed:
+                commit = await asyncio.to_thread(snapshots.head)
+                files = await asyncio.to_thread(snapshots.commit_changes, commit)
+        finally:
+            self.saving = False
         # 这一轮没改文件（比如压缩）就不动前面卡片的撤销按钮：以前上一轮改过文件的那张也被关掉，撤不了了
         # （2026-12-09 定时审查发现；撤销前会核对存档编号，不会撤错）
         for i, it in enumerate(self.items if changed else []):
             if it.get("kind") == "turn" and it.get("can_undo"):
                 await self.update(i, can_undo=False)
         await self.add({
-            "kind": "turn", "cost": round(delta, 5), "total": round(self.cost_offset + total, 4),
+            "kind": "turn", "at": round(time.time() * 1000), "cost": round(delta, 5), "total": round(self.cost_offset + total, 4),
             "budget": self.s["budget"],
             "cache_hit": ledger.cache_hit_rate(turn_usage), "seconds": round(time.time() - started),
-            "changed": changed, "can_undo": changed, "commit": commit, "files": files[:40],
-            "files_total": len(files), "models": {m: round(d["cost"], 5) for m, d in deltas.items()},
+            "changed": changed, "can_undo": changed, "commit": commit, **card_files(files, self.items),
+            "models": {m: round(d["cost"], 5) for m, d in deltas.items()},
             "tokens": turn_usage, "reqs": req_report(self.live_reqs)})
         # 出错、花到上限停下的第一轮也起标题：不然侧边栏显示的是整段原话（实测“目标：只读审查 CivSandbox2（C:\Users\…”）
         if self.turn == 1 and self.session_id:
@@ -3051,7 +3079,7 @@ def clean_title(text: str) -> str:
 
 
 def cut_title(t: str) -> str:
-    """中文 24 个字够了；英文按 48 个字母算，在词和词之间断（以前一律 24，切成“Windpost v0.3.5 Autonomo”）。"""
+    """中文 24 个字够了；英文按 48 个字母算，在词和词之间断（以前一律 24，切成“Harbour v0.3.5 Autonomou”）。"""
     if re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", t):
         return t[:24]
     return t if len(t) <= 48 else t[:49].rsplit(" ", 1)[0].rstrip(" ,;:-")[:48]
@@ -3075,8 +3103,37 @@ def prompt_title(text: str) -> str:
     return without_command(t.split(" ".join(PLAN_TAIL.split()), 1)[0]).strip()
 
 
+_TYPED: dict[str, str] = {}      # 对话 → 开头那条命令的全文
+
+
+def first_typed(sid: str) -> str:
+    """对话列表里只给了命令的名字（“/goal”）时，从记录开头找你打的整句。"""
+    if sid not in _TYPED:
+        text = ""
+        try:
+            from claude_agent_sdk._internal import sessions as sdk_sessions
+            with open(sdk_sessions._resolve_session_file_path(sid, str(WORKSPACE)), encoding="utf-8", errors="replace") as f:
+                for line, _n in zip(f, range(200)):
+                    if "<command-args>" in line:
+                        text = typed_command(message_text((json.loads(line).get("message") or {}).get("content")))
+                        if text:
+                            break
+        except Exception as e:  # noqa: BLE001   读不了就还显示命令的名字
+            log(f"first typed: {e!r}")
+        said, files = split_files(text)
+        # 只写了 /goal、内容全在附件里的：用附件的名字（“Harbour_v2_Spec”），不要光一个“/goal”
+        said = Path(files[0]).stem if files and re.fullmatch(r"/\S+\s*", said) else said
+        if not said:          # 刚开始的对话，第一句还没写进记录：下次再看
+            return ""
+        _TYPED[sid] = said
+    return _TYPED[sid]
+
+
 def session_title(info) -> str:
-    raw = info.custom_title or prompt_title(info.first_prompt or info.summary) or _t("新对话")
+    said = info.first_prompt or info.summary or ""
+    if not info.custom_title and re.fullmatch(r"\s*/[\w:.-]+\s*", said):
+        said = first_typed(info.session_id) or said
+    raw = info.custom_title or prompt_title(said) or _t("新对话")
     # 只清理看得出是模型带了格式的（**、#、“标题：”开头）。以前对你自己改的名字也清理：
     # “修改网页标题”变成“修改网页”、“《三体》读书笔记”变成“三体读书笔记”，侧边栏和顶栏对不上
     looks_formatted = re.search(r"\*\*|^\s*#|^\s*(会话|对话)?(标题|title)\s*[：:]", raw, re.I)
@@ -3228,9 +3285,105 @@ def latest_compact_summary(sid: str) -> str:
     return ""
 
 
+def entry_time(e: dict) -> float:
+    try:
+        return dt.datetime.fromisoformat(str(e.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def past_turns(sid: str) -> list[dict]:
+    """这个对话以前每一轮的小结：花费按账本，改了哪些文件按自动存档（存档紧跟在记账后面）。
+    以前小结只在当场显示：跑了一晚上的对话，关掉程序再打开，花了多少、改了哪些文件、“撤销”全没了（2026-12-30 发现）。"""
+    turns: list[dict] = []
+    for r in sorted((r for r in ledger._rows() if r["session_id"] == sid), key=lambda r: r["time"]):
+        at = r["time"].timestamp()
+        used = any(r[k] for k in ("input", "output", "cache_read", "cache_write"))
+        late = turns and at - turns[-1]["at"] > 2 and not used       # 后来补记的一笔（上次没来得及结账），不是新的一轮
+        if r["tool"] not in ("gui", "chat") or late:                 # 起标题、验收、补记：算进累计，不单独成一轮
+            if turns:
+                turns[-1]["aside"] += r["cost"]
+            continue
+        if not turns or at - turns[-1]["at"] > 2:      # 同一轮按模型分成几行，时间一样
+            turns.append({"at": at, "cost": 0.0, "aside": 0.0, "models": {},
+                          "tokens": {k: 0 for k in ("input", "output", "cache_read", "cache_write")}})
+        t = turns[-1]
+        t["cost"] += r["cost"]
+        t["models"][r["model"]] = round(t["models"].get(r["model"], 0) + r["cost"], 5)
+        for k in t["tokens"]:
+            t["tokens"][k] += r[k]
+    saves = snapshots.agent_saves() if turns else []
+    goals = [g for g in ledger.goal_rows() if g.get("sid") == sid and g.get("why")] if turns else []
+    total = 0.0
+    for n, t in enumerate(turns):
+        until = min(t["at"] + 900, turns[n + 1]["at"] if n + 1 < len(turns) else float("inf"))
+        t["commit"] = next((rev for rev, at in reversed(saves) if t["at"] - 2 <= at < until), "")     # saves 是新的在前
+        t["goal"] = next((g for g in goals if t["at"] - 2 <= g["t"] < until), None)
+        total += t["cost"] + t.pop("aside")
+        t["total"] = round(total, 4)
+    saved = [t for t in turns if t["commit"]][-PAST_FILES:]
+    if saved:
+        with ThreadPoolExecutor(4) as pool:
+            for t, files in zip(saved, pool.map(lambda t: snapshots.commit_changes(t["commit"]), saved)):
+                t["files"] = files
+    return turns
+
+
+PAST_FILES = 12      # 重新打开时最多给最近几轮列出改了哪些文件
+
+
+def past_goal_item(g: dict) -> dict:
+    """目标验收的结果（完成、停下、等你回答）那一行。"""
+    done, why = g.get("status") == "done", str(g["why"])
+    return {"kind": "goal", "status": "done" if done else "needs_user" if g.get("status") == "waiting" else "stopped",
+            "text": _t('目标达成：{0}', why) if done else why}
+
+
+def card_files(changes: list[dict], items: list[dict]) -> dict:
+    """卡片上列哪些文件（最多 40 个）：回答里提到的在前，再是 output 里最外层的成品。
+    以前按字母排：一轮改了一千多个文件时，前 40 个全是 archive/…，做好的成品一个也看不到（2026-12-30 实际遇到）。"""
+    said = next((x.get("text") or "" for x in reversed(items) if x.get("kind") == "assistant" and (x.get("text") or "").strip()), "")
+
+    def rank(f: dict) -> tuple:
+        path = f["path"]
+        name = path.rsplit("/", 1)[-1]
+        return (len(name) < 4 or name not in said, not path.startswith("output/"), path.count("/"))
+    done = [f for f in changes if f["path"].startswith("output/") and f["status"] != "D"]
+    return {"files": sorted(changes, key=rank)[:40], "files_total": len(changes), "outs_total": len(done),
+            "add_total": sum(f.get("add") or 0 for f in changes), "del_total": sum(f.get("del") or 0 for f in changes)}
+
+
+def past_turn_item(t: dict, started: float, latest: str, items: list[dict]) -> dict:
+    return {"kind": "turn", "past": True, "at": round(t["at"] * 1000), "cost": round(t["cost"], 5), "total": t["total"],
+            "budget": 0, "cache_hit": ledger.cache_hit_rate(t["tokens"]), "seconds": max(0, round(t["at"] - started)) if started else 0,
+            "changed": bool(t["commit"]), "can_undo": bool(t["commit"]) and t["commit"] == latest, "commit": t["commit"],
+            **card_files(t.get("files") or [], items), "models": t["models"], "tokens": t["tokens"], "reqs": None}
+
+
 def history_items(sid: str) -> tuple[list[dict], dict]:
+    """重新打开的对话：聊天记录，加上每一轮结束时的小结（花费、改了哪些文件、能不能撤销）。"""
+    try:
+        turns = past_turns(sid)
+        latest = snapshots.latest_agent_save() if any(t["commit"] for t in turns) else ""
+    except Exception as e:  # noqa: BLE001   账本、存档读不了：照样能打开对话，只是没有小结
+        log(f"past turns {sid}: {e!r}")
+        turns, latest = [], ""
+    return transcript_items(sid, turns, latest)
+
+
+def transcript_items(sid: str, turns: list[dict], latest: str = "") -> tuple[list[dict], dict]:
     """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。压缩过的对话从头显示，每次压缩一条分界线。"""
     items: list[dict] = []
+    todo, started = list(turns), 0.0
+
+    def close_turns(before: float) -> None:
+        nonlocal started
+        while todo and todo[0]["at"] + 1 < before:      # 账本的时间只到秒
+            t = todo.pop(0)
+            if items:
+                turn = past_turn_item(t, started, latest, items)
+                items.extend([past_goal_item(t["goal"]), turn] if t.get("goal") else [turn])
+            started = 0.0
     tool_idx: dict[str, int] = {}
     plan: dict[str, dict] = {}
     task_pending: dict[str, dict] = {}
@@ -3242,6 +3395,15 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
             log(f"history {sid}: {e!r}")
             return [{"kind": "notice", "level": "error", "text": _t("读取这个对话的记录失败了。"), "action": None}], {}
     for e in entries:
+        if at := entry_time(e):
+            close_turns(at)
+            started = started or at
+        if e.get("isApiErrorMessage"):
+            # 出错时 Claude 程序写的英文原文（“API Error: 400 You have reached…”）：和当时一样用大白话说
+            text = message_text((e.get("message") or {}).get("content")).strip()
+            said = api_error_help(text, e.get("apiErrorStatus"))
+            items.append({"kind": "notice", "level": "warn", "text": said[0] if said else text, "action": None})
+            continue
         if e.get("subtype") == "compact_boundary":
             items.append(compacted_item(e.get("compactMetadata")))
             continue
@@ -3253,7 +3415,8 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
             items[-1].update(summary=text, html=render_md(text))
             continue
         if e.get("type") == "attachment":
-            items.append({"kind": "user", "text": clean_user_text(steer_text(e)), "files": [], "steer": True})
+            text, files = split_files(clean_user_text(steer_text(e)))
+            items.append({"kind": "user", "text": text, "files": files, "steer": True})
             continue
         m = SimpleNamespace(type=e.get("type"), message=e.get("message"))
         content = (m.message or {}).get("content")
@@ -3273,7 +3436,8 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
                         texts.append(clean_user_text(b.get("text", "")))
                 text = "\n".join(t for t in texts if t)
             if text:
-                items.append({"kind": "user", "text": history_display(text), "files": []})
+                text, files = split_files(text)
+                items.append({"kind": "user", "text": history_display(text), "files": files})
         elif m.type == "assistant" and isinstance(content, list):
             u = (m.message or {}).get("usage")
             if isinstance(u, dict):
@@ -3300,6 +3464,7 @@ def history_items(sid: str) -> tuple[list[dict], dict]:
                         tool_idx[block.id] = len(items)
                         items.append({"kind": "tool", "id": block.id, "name": block.name, "desc": desc,
                                       "detail": None, "nested": False, "status": "ok"})
+    close_turns(float("inf"))
     return items, plan
 
 
@@ -3625,6 +3790,20 @@ async def api_sessions(request):
     every = await asyncio.to_thread(list_sessions_json, None)
     want = request.query.get("archived") == "1"
     return ok(sessions=[x for x in every if x["archived"] == want], archived_n=sum(x["archived"] for x in every))
+
+
+async def api_read_session(request):
+    """只看一个对话，不切过去：Agent 干活时也能翻以前的对话（以前得等它做完，长任务一跑就是几个小时）。"""
+    sid = sid_of(request)
+    try:
+        info = await asyncio.to_thread(get_session_info, sid, str(WORKSPACE))
+    except Exception:  # noqa: BLE001   编号不对、读不了
+        info = None
+    if not info or info.tag == HIDDEN_TAG:
+        return fail(SESSION_GONE)
+    items, _plan = await asyncio.to_thread(history_items, sid)
+    HIST_CTX.pop(sid, None)
+    return ok(id=sid, title=session_title(info), items=items)
 
 
 async def api_sessions_bulk(request):
@@ -4610,6 +4789,7 @@ def make_app() -> web.Application:
     app.router.add_get("/api/ping", api_ping)
     app.router.add_post("/api/launch-code", api_launch_code)
     app.router.add_get("/api/sessions", api_sessions)
+    app.router.add_get("/api/sessions/{sid}/read", api_read_session)
     app.router.add_post("/api/sessions/{sid}/rename", api_rename)
     app.router.add_post("/api/sessions/{sid}/delete", api_delete)
     app.router.add_post("/api/sessions-bulk", api_sessions_bulk)

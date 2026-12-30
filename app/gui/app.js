@@ -177,6 +177,14 @@
     if (LANG !== 'zh') return sameDay ? `${T('今天')} ${hm}` : `${d.toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' })} ${hm}`;
     return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
+  // 多久：一分钟以内写秒数，再长写成“3小时22分钟”（以前跑一晚上的任务写着“12180 秒”）
+  const clock = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}`) + `:${String(s % 60).padStart(2, '0')}`;
+  const DURATION = Intl.DurationFormat ? new Intl.DurationFormat(LOCALE, { style: 'narrow' }) : null;
+  function fmtDur(s) {
+    if (s < 60) return L`${s} 秒`;
+    if (!DURATION) return clock(s);
+    return DURATION.format(s < 3600 ? { minutes: Math.floor(s / 60), seconds: s % 60 } : { hours: Math.floor(s / 3600), minutes: Math.floor(s / 60) % 60 });
+  }
   // 只有 onclick 的元素（回答里的文件路径、文件行）：键盘也能 Tab 到，按 Enter / 空格触发
   function keyable(el, role = 'button') {
     el.tabIndex = 0;
@@ -502,6 +510,47 @@
     messagesEl.appendChild(el);
   }
   messagesEl.addEventListener('click', (e) => { const s = e.target.closest('.steps > summary'); if (s) s.parentElement.dataset.touched = '1'; });
+  // 只看一个对话，不切过去：Agent 干活时也能翻以前的对话（以前只弹一句“等它做完”，长任务一跑就是几个小时）
+  let reading = null, readSeq = 0;
+  async function openReader(s) {
+    const my = ++readSeq;
+    let r;
+    try { r = await api(`/api/sessions/${encodeURIComponent(s.id)}/read`); } catch (e) { toast(e.message, 'error'); return loadSessions(); }
+    if (my !== readSeq) return;
+    reading = { id: r.id, title: r.title };
+    const box = $('#read-body');
+    box.innerHTML = '';
+    let g = null;
+    r.items.forEach((it, i) => {
+      const el = renderItem({ ...it, past: true, can_undo: false, action: null }, i);
+      if (isStep(it)) {
+        if (!g) { g = h('<details class="steps" open><summary></summary><div class="steps-body"></div></details>'); box.appendChild(g); }
+        g.querySelector('.steps-body').appendChild(el);
+        return;
+      }
+      if (el.hidden) return;
+      g = null;
+      box.appendChild(el);
+    });
+    box.querySelectorAll('.steps').forEach((x) => { if (stepCount(x) >= 3) x.open = false; updateGroup(x); });
+    $('#read-title').textContent = r.title;
+    showView('read');
+    renderReader();
+    $('#read-view').scrollTop = $('#read-view').scrollHeight;      // 先看最后的结果，和平时打开对话一样
+    $('#read-back').focus({ preventScroll: true });
+  }
+  function renderReader() {
+    if (!reading) return;
+    $('#read-note').textContent = meta.busy ? L`只能看：${Q(meta.title || T('新对话'))}还在干活，做完就能接着聊这个对话` : '';
+    $('#read-open').hidden = !!meta.busy;
+  }
+  $('#read-back').onclick = () => { showView(null); input.focus(); };
+  $('#read-open').onclick = () => {
+    const id = reading && reading.id;
+    if (!id || meta.busy) return;
+    showView(null);
+    if (id !== meta.session_id) send({ type: 'open', id });
+  };
   function replaceNode(i) {
     const old = nodes[i];
     const el = renderItem(items[i], i);
@@ -521,7 +570,7 @@
         const el = h(L`<div class="msg user">${it.steer ? T('<div class="steer-tag" data-tip="它干活途中你说的：做完当时手上那一步就读到了">插话</div>') : ''}${files ? `<div class="file-chips">${files}</div>` : ''}<div class="bubble">${esc(it.text)}</div>
           <div class="msg-actions"><button class="mini" data-a="copy">${icon('copy')}复制</button><button class="mini" data-a="edit" data-tip="把这段话放回输入框，改一改再发">${icon('pencil')}编辑</button></div></div>`);
         $('[data-a=copy]', el).onclick = () => copyText(it.text);
-        $('[data-a=edit]', el).onclick = () => { setInput(it.text); input.focus(); toast(T('改好后按 Enter 重新发送'), 'info', 2500); };
+        $('[data-a=edit]', el).onclick = () => { showView(null); setInput(it.text); input.focus(); toast(T('改好后按 Enter 重新发送'), 'info', 2500); };
         return el;
       }
       case 'assistant': {
@@ -558,9 +607,11 @@
       case 'approval': return renderApproval(it);
       case 'question': return renderQuestion(it);
       case 'turn': {
-        const parts = [L`本轮 ${money(it.cost, 4)}`, L`本次对话 ${money(it.total, 3)}（上限 $${it.budget}）`];
+        // 重新打开的对话：当时的上限没有记，不写；什么时候做完的写出来（跑了一晚上回来看）
+        const parts = [L`本轮 ${money(it.cost, 4)}`, it.past ? L`本次对话 ${money(it.total, 3)}` : L`本次对话 ${money(it.total, 3)}（上限 $${it.budget}）`];
         if (it.cache_hit !== null && it.cache_hit !== undefined) parts.push(L`缓存命中 ${Math.round(it.cache_hit * 100)}%`);
-        parts.push(L`${it.seconds} 秒`);
+        if (it.seconds) parts.push(fmtDur(it.seconds));
+        if (it.at) parts.push(fmtTime(it.at));
         const byModel = Object.entries(it.models || {}).map(([m, c]) => `${modelName(m)} ${money(c, 4)}`).join('\n');
         const tok = it.tokens ? L`\n输入 ${fmtTok(it.tokens.input)} · 输出 ${fmtTok(it.tokens.output)} · 缓存读 ${fmtTok(it.tokens.cache_read)} · 缓存写 ${fmtTok(it.tokens.cache_write)}` : '';
         const costTip = L`这一轮各模型的花费：\n${byModel || T('（没有记录）')}${tok}`;
@@ -570,14 +621,14 @@
           ${it.can_undo ? L`<button class="link" data-a="undo" data-tip="undo">${icon('undo')}撤销本轮的文件改动</button>` : ''}
           ${it.undone ? T('<span class="undone">已撤销本轮的文件改动</span>') : ''}
           ${it.reqs && it.reqs.count ? L`<button class="link" data-a="reqs" data-tip="这一轮每一次模型请求的明细：哪个模型、读写了多少缓存、多久出第一个字、速度、花了多少（像 OpenRouter 的 Activity）">请求明细（${it.reqs.count}）</button>` : ''}
-          <button class="link" data-a="retry" data-tip="把最近一句话重新发一次，让它再做一遍（会再花一次钱）">${icon('swap')}重新生成</button></div></div>`);
+          ${it.past ? '' : L`<button class="link" data-a="retry" data-tip="把最近一句话重新发一次，让它再做一遍（会再花一次钱）">${icon('swap')}重新生成</button>`}</div></div>`);
         const rb = $('[data-a=reqs]', wrap);
         if (rb) rb.onclick = () => {
           const open = $('.req-panel', wrap);
           if (open) { open.remove(); return; }
           $('.turn-foot', wrap).after(reqPanel(it));
         };
-        $('[data-a=retry]', wrap).onclick = () => {
+        if (!it.past) $('[data-a=retry]', wrap).onclick = () => {
           const lastTurn = items.map((x, k) => (x && x.kind === 'turn' ? k : -1)).filter((k) => k >= 0).pop();
           if (lastTurn !== i) return toast(T('只能重新生成最近一轮'), 'error');
           if (meta.busy) return toast(T('等它做完再重新生成'), 'error');
@@ -633,9 +684,10 @@
   const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
   const safeToOpen = (p) => SAFE_OPEN_EXT.has((String(p).split('.').pop() || '').toLowerCase());
   // 这一轮做好的文件（output 里新建或修改的）：直接展开，打开 / 在文件夹中显示（借鉴 WorkBuddy、DeepSeek Harness）
-  function renderOutputs(files) {
+  function renderOutputs(files, total) {
     const el = h(L`<div class="outputs"><div class="outputs-head">${icon('folder')}这一轮做好的文件</div></div>`);
-    for (const f of files) {
+    const show = files.slice(0, files.length > 8 ? 6 : 8), more = Math.max(total || 0, files.length) - show.length;
+    for (const f of show) {
       const row = h(L`<div class="out-row">${icon('file')}<span class="out-name" title="${esc(f.path)}">${esc(f.path.replace(/^output\//, ''))}</span>
         <span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || T('修改')}</span>
         ${safeToOpen(f.path) ? T('<button class="btn small primary" data-a="open">打开</button>') : ''}<button class="btn small" data-a="reveal">在文件夹中显示</button></div>`);
@@ -643,6 +695,15 @@
       if (ob) ob.onclick = () => openPath(f.path);
       $('[data-a=reveal]', row).onclick = () => openPath(f.path, true);
       el.appendChild(row);
+    }
+    if (more > 0) {        // 一轮做出几百个文件：只列最要紧的几个，其余去文件夹里看
+      // 打开它们共同的上级文件夹
+      const dirs = files.map((f) => f.path.split('/').slice(0, -1));
+      let n = 0;
+      while (dirs.every((d) => d.length > n && d[n] === dirs[0][n])) n++;
+      const b = h(L`<button class="link out-more">还有 ${more} 个，打开文件夹看</button>`);
+      b.onclick = () => openPath(dirs[0].slice(0, n).join('/') || 'output');
+      el.appendChild(b);
     }
     return el;
   }
@@ -677,13 +738,13 @@
     const outs = it.files.filter((f) => f.status !== 'D' && /^output\//.test(f.path));
     if (!outs.length) return renderChangeList(it);
     const wrap = h('<div></div>');
-    wrap.appendChild(renderOutputs(outs));
+    wrap.appendChild(renderOutputs(outs, it.outs_total));
     wrap.appendChild(renderChangeList(it));
     return wrap;
   }
   function renderChangeList(it) {
-    const add = it.files.reduce((s, f) => s + (f.add || 0), 0);
-    const del = it.files.reduce((s, f) => s + (f.del || 0), 0);
+    const add = it.add_total ?? it.files.reduce((s, f) => s + (f.add || 0), 0);
+    const del = it.del_total ?? it.files.reduce((s, f) => s + (f.del || 0), 0);
     const el = h(L`<details class="changes"><summary data-tip="changes">${icon('file')}这一轮改了 ${it.files_total || it.files.length} 个文件
       <span class="plus">+${add}</span> <span class="minus">−${del}</span>${icon('down')}</summary><div class="ch-list"></div></details>`);
     const list = $('.ch-list', el);
@@ -908,7 +969,7 @@
     if (show) {
       const running = last && last.kind === 'tool' && last.status === 'running';
       const quiet = meta.quiet_since ? Math.round(Date.now() / 1000 - meta.quiet_since) : 0;
-      $('#typing-text').textContent = running ? T('正在干活') : !quiet ? T('思考中')
+      $('#typing-text').textContent = meta.saving ? T('说完了，正在存档（撤销用）') : running ? T('正在干活') : !quiet ? T('思考中')
         : L`思考中 · 服务器 ${quiet} 秒没有回应了，可能是网络断了。满 5 分钟它会自己重试；等不及就点停止，再发一次`;
     }
     const st = $('#status');
@@ -930,7 +991,7 @@
   function elapsed() {
     if (!meta.turn_started) return '';
     const s = Math.max(0, Math.round(Date.now() / 1000 - meta.turn_started));
-    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    return clock(s);
   }
   function updateLive() {
     const st = $('#status');
@@ -1020,11 +1081,18 @@
     chip.classList.toggle('on', m.approval_mode === 'bypass');
     renderWorkspace(m.workspace);
     setBusy(!!m.busy);
+    // 新对话第一轮刚开始时还不在列表里：有了编号就刷新一次（以前要等做完才出现，长任务几个小时都看不到它）
+    if (m.session_id && m.session_id !== listedFor && !sessions.some((x) => x.id === m.session_id)) {
+      listedFor = m.session_id;
+      setTimeout(loadSessions, 1500);      // 记录文件要等 Claude 程序写下第一句
+    }
     markActiveSession();
+    renderReader();
     updateTyping();
     if (m.has_key === false && !keyPrompted) { keyPrompted = true; openSettings(true); }
   }
   let keyPrompted = false;
+  let listedFor = '';
 
   // key 还剩几天到期：按日历天算，到期那天是 0，过了是负数。
   // 以前按“到期那天 23:59:59”减现在再 Math.ceil：过期一天算出 -0，显示“还有 0 天过期”；到期当天显示“还有 1 天”
@@ -1256,7 +1324,7 @@
     if (ms >= startToday - day) return T('昨天');
     if (ms >= startToday - 7 * day) return T('7 天内');
     if (ms >= startToday - 30 * day) return T('30 天内');
-    return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+    return LANG === 'zh' ? `${d.getFullYear()}年${d.getMonth() + 1}月` : d.toLocaleDateString(LOCALE, { year: 'numeric', month: 'long' });
   }
   function renderSessions() {
     const q = $('#session-search').value.trim().toLowerCase();
@@ -1275,7 +1343,7 @@
       const g = s.pinned ? TX('@group.pinned', '置顶') : groupLabel(s.updated);
       if (g !== last) { nav.appendChild(h(`<div class="sess-group">${g}</div>`)); last = g; }
       // tabindex + 回车 / 空格：键盘也能打开旧对话（以前对话行只能用鼠标点，Tab 走不到）
-      const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
+      const el = h(`<div class="sess ${tidy && tidy.has(s.id) ? 'picked' : ''}" data-id="${esc(s.id)}" title="${esc(s.title)}\n${esc(fmtTime(s.updated))}" tabindex="0" role="button">${tidy ? `<input type="checkbox" class="sess-check" ${tidy.has(s.id) ? 'checked' : ''} tabindex="-1">` : ''}<span class="sess-title">${esc(s.title)}</span>
         ${tidy || showArchived ? '' : L`<span class="sess-acts"><button data-a="pin" title="${esc(s.pinned ? T('取消置顶') : T('置顶'))}" aria-label="${esc(s.pinned ? T('取消置顶') : T('置顶'))}">${icon('pin')}</button><button data-a="rename" title="重命名" aria-label="重命名">${icon('pencil')}</button><button data-a="delete" title="删除" aria-label="删除">${icon('trash')}</button></span>`}</div>`);
       el.onclick = async (e) => {
         if (tidy) {                       // 整理时点一行 = 选中 / 取消
@@ -1298,7 +1366,7 @@
         showUsage(false);
         // 上一次点的还没打开完就又点了别的（包括点回原来那个）：以最后一次点的为准（以前点回去会被忽略，停在另一个对话）
         if (s.id === (opening || meta.session_id)) return;
-        if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
+        if (meta.busy) { app.classList.remove('side-open'); return openReader(s); }
         if (send({ type: 'open', id: s.id })) {
           opening = s.id;
           markActiveSession();                             // 一点就高亮，不用等打开完
@@ -1366,7 +1434,11 @@
   let opening = '', openTimer = 0;       // 刚点了、还没打开完的对话
   function markActiveSession() {
     if (opening && opening === meta.session_id) opening = '';
-    document.querySelectorAll('.sess').forEach((el) => el.classList.toggle('active', el.dataset.id === (opening || meta.session_id)));
+    const now = reading ? reading.id : opening || meta.session_id;
+    document.querySelectorAll('.sess').forEach((el) => {
+      el.classList.toggle('active', el.dataset.id === now);
+      el.classList.toggle('running', !!meta.busy && el.dataset.id === meta.session_id);     // 哪个对话正在干活：名字前面有个点
+    });
   }
   $('#session-search').oninput = renderSessions;
 
@@ -1460,7 +1532,8 @@
   // steer：插话（Agent 正在干活时按 Ctrl+Enter）。/ 开头的命令没有插话这一说，照常执行
   function submit(steer = false) {
     const text = input.value.trim();
-    if (text.startsWith('/')) {
+    // 开头是 / 但不像命令的（/home/me 这样的路径、// 注释）：当普通的话发（以前一律说“不认识”，发不出去）
+    if (/^\/[^\s/*]+(\s|$)/.test(text)) {
       // 带着附件的命令也照常执行：以前带了附件就当成普通的话发出去，/goal 的预算和验收全没生效（2026-12-29 实际遇到）
       if (attachments.some((a) => a.loading)) return toast(T('文件还在上传，稍等一下'), 'error');
       const done = runCommand(text, attachments.map((a) => a.path));
@@ -2158,6 +2231,10 @@
   function showView(v) {
     $('#usage-view').hidden = v !== 'usage';
     $('#activity-view').hidden = v !== 'activity';
+    $('#read-view').hidden = v !== 'read';
+    readSeq++;                                  // 还没读完就点了别的：不要再跳回来
+    if (v !== 'read') { reading = null; $('#read-body').innerHTML = ''; }
+    markActiveSession();
     const chat = !v;
     $('#scroll').hidden = !chat;
     $('#composer-wrap').hidden = !chat;
@@ -2785,8 +2862,12 @@
     const m = text.match(/^(\/\S+)\s*([\s\S]*)$/);
     const ALIASES = { '/审代码': '/audit' };
     const typed = m ? m[1].toLowerCase() : '';
-    const name = ALIASES[typed] || typed;
-    const arg = m ? m[2].trim() : '';
+    let name = ALIASES[typed] || typed, arg = m ? m[2].trim() : '';
+    if (!COMMANDS.some((x) => x.cmd === name)) {
+      // “/goalRead the file…”：命令后面忘了空格（2026-12-28 实际遇到，整段当成普通的话发出去，没有验收也没有预算）
+      const glued = ['/goal', '/audit', '/plan', '/review'].find((c) => typed.startsWith(c));
+      if (glued) { name = glued; arg = text.slice(glued.length).trim(); }
+    }
     const task = [arg, files.length ? '📎 ' + files.join('、') : ''].filter(Boolean).join('\n\n');
     const sent = files.length ? 'files' : true;
     const c = COMMANDS.find((x) => x.cmd === name);
@@ -3121,6 +3202,7 @@
   applyZoom(store.get('zoom', 1));
 
   // ------------------------------------------------------------------ 快捷键
+  let escAt = 0;
   document.addEventListener('keydown', (e) => {
     const modalOpen = !!$('#modal-root').children.length;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); if (!modalOpen) newChat(); return; }
@@ -3145,10 +3227,16 @@
       if ($('#app').classList.contains('side-open')) $('#app').classList.remove('side-open');   // 窄窗口展开的侧栏：Esc 先收起它
       else if (!$('#files-panel').hidden) $('#files-panel').hidden = true;
       else if (!$('#act-drawer').hidden) closeActDrawer();
-      else if (!$('#usage-view').hidden || !$('#activity-view').hidden) { showView(null); input.focus(); }   // 用量页按 Esc 是“返回”，不是停止
+      else if (!$('#usage-view').hidden || !$('#activity-view').hidden || !$('#read-view').hidden) { showView(null); input.focus(); }   // 用量页按 Esc 是“返回”，不是停止
       else if (tidy) { tidy = null; renderSessions(); }      // 正在“整理”对话：Esc 是退出整理，不是停掉 Agent
       // 没连上时 send() 已经提示过了：别再弹“已停止”
-      else if (meta.busy && (target === input || target === document.body)) { if (send({ type: 'stop' })) toast(T('已停止（Esc）'), 'ok'); }
+      else if (meta.busy && (target === input || target === document.body)) {
+        // 干了一分钟以上的活要连按两次：以前碰一下 Esc，跑了两个小时的任务就停了
+        const long = meta.turn_started && Date.now() / 1000 - meta.turn_started > 60;
+        if (long && Date.now() - escAt > 3000) { escAt = Date.now(); toast(T('再按一次 Esc 就停止'), 'info', 3000); return; }
+        escAt = 0;
+        if (send({ type: 'stop' })) toast(T('已停止（Esc）'), 'ok');
+      }
     }
   });
 

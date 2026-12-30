@@ -22,7 +22,7 @@ def info(**kw):
 
 class Titles(unittest.TestCase):
     def test_english_titles_are_cut_between_words(self):
-        for full in ("Windpost v0.3.5 Autonomous Development", "Autonomous Windpost Solo Development"):
+        for full in ("Harbour v0.3.5 Autonomous Development", "Autonomous Harbour Solo Development"):
             self.assertEqual(gui.cut_title(full), full)
         long = "Investigate the exported release build and every crash report"
         self.assertEqual(gui.cut_title(long), "Investigate the exported release build and every")
