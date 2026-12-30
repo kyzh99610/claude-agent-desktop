@@ -81,5 +81,8 @@ os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
 # 自动存档默认关掉、指向临时文件夹：以前目标相关的测试会对你真实的工作文件夹跑 git（有没存档的改动时还会提交一份）
 import snapshots  # noqa: E402
 
+import recovery  # noqa: E402
+
+recovery.FOLDER = _LOGS / "unfinished"
 snapshots._available = False
 snapshots.GIT_DIR = _LOGS / "no-snapshots.git"

@@ -43,7 +43,7 @@ def sign(data: bytes, key_file: Path = KEY) -> bytes:
 
 
 def build(out: Path, commit: str = "HEAD", key_file: Path = KEY) -> list[Path]:
-    """打包 commit 这一版：安装包、签名过的 release.json 和签名。返回这三个文件。"""
+    """打包 commit 这一版：安装包、签名过的 release.json 和签名。返回要上传的文件。"""
     version = updater.VERSION
     sha = git("rev-parse", commit).strip()
     tree_version = git("show", f"{sha}:app/updater.py")
@@ -66,8 +66,11 @@ def build(out: Path, commit: str = "HEAD", key_file: Path = KEY) -> list[Path]:
         sys.exit("签名自检没通过")
     (out / "release.json").write_bytes(raw)
     (out / "release.json.sig").write_bytes(sig)
+    # 同一个包再放一份、名字里不带版本号：首页的“下载”按钮能一直指向最新版。自动更新只认上面带版本号的那个
+    fixed = out / f"{updater.APP_ID}.zip"
+    fixed.write_bytes(data)
     print(f"v{version}  {sha[:7]}  {len(names)} 个文件  {len(data) / 1024:.0f} KB  删除 {len(removed)} 个旧文件")
-    return [zip_path, out / "release.json", out / "release.json.sig"]
+    return [fixed, zip_path, out / "release.json", out / "release.json.sig"]
 
 
 def main() -> None:

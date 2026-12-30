@@ -131,7 +131,7 @@ class PageAccess(unittest.IsolatedAsyncioTestCase):
         more = gui.settings_json(r.s)["more"]                               # 设置页拿得到现在的值
         self.assertEqual(set(more), set(gui.MORE_MODEL_KEYS.values()) | {"batch_effort", "cache_1h", "cache_hours", "idle_compact",
                                                                          "monthly_credit", "cycle_day", "workspace_id",
-                                                                         "sandbox", "protect_app_data", "auto_update"})
+                                                                         "sandbox", "protect_app_data", "auto_update", "auto_resume", "snapshot_max_mb"})
 
     async def test_saving_settings_keeps_this_conversation_and_switches_approval_live(self):
         """2026-11-26 审查：保存设置不再把当前对话的模型换回默认；审批方式马上切换（正在干活的这一轮也是）；
@@ -328,9 +328,9 @@ class GoalQueue(unittest.IsolatedAsyncioTestCase):
 
     async def test_long_goals_stay_distinguishable(self):
         """开头一样的长目标：排队栏保留结尾，看得出是哪个；按显示的字取消也删得对"""
-        head = "只读审查 CivSandbox2（C:\\Users\\me\\Documents\\Playground\\CivSandbox2）的某个功能，对照设计文档和代码找出真正的 bug，"
-        a = {"text": head + "报告保存到 output/CivSandbox审查-交通.md。", "files": [], "goal": True}
-        b = {"text": head + "报告保存到 output/CivSandbox审查-城建.md。", "files": [], "goal": True}
+        head = "只读审查 DemoGame2（C:\\Users\\me\\Documents\\Playground\\DemoGame2）的某个功能，对照设计文档和代码找出真正的 bug，"
+        a = {"text": head + "报告保存到 output/DemoGame审查-交通.md。", "files": [], "goal": True}
+        b = {"text": head + "报告保存到 output/DemoGame审查-城建.md。", "files": [], "goal": True}
         la, lb = gui.queue_label(a), gui.queue_label(b)
         self.assertNotEqual(la, lb)
         self.assertTrue(la.startswith("/goal 只读审查"))

@@ -1,0 +1,58 @@
+**English** | [中文](CHANGELOG.zh-CN.md)
+
+# What's new
+
+Full notes for each version are on the [releases page](https://github.com/kyzh99610/claude-agent-desktop/releases).
+
+## 1.3.6
+
+**Long tasks survive trouble**
+- After a freeze, power loss or forced shutdown, the app asks whether to continue the next time you open it. The goal, its budget, what it had spent and the queue are kept
+- When the network drops or Anthropic's servers are busy, the task pauses and continues by itself once the connection is back. It used to end there, even in the middle of the night. You can turn this off in Settings → More settings
+- Snapshots damaged by a power cut repair themselves. Before, automatic snapshots and Undo could stop working without a word
+- A connection that went dead (the PC slept, Wi-Fi or VPN changed) is noticed after 3 minutes instead of 15
+- Settings, preferences and the spending record are written so that a power cut can't leave them half-saved
+
+**New in Settings → More settings**
+- How much disk space snapshots use, a button to clean up old ones, and a size limit so large videos aren't stored again after every change
+- Copy diagnostic info for a bug report, with keys, paths and your user name removed
+
+**Also**
+- Big projects open faster: the window no longer waits for the folder to be scanned
+- A network problem on your side is no longer called a server error
+- If the app isn't running, its window says how to start it again instead of "reconnecting" forever
+- `setup.bat` offers to install Python and Git when they're missing
+
+## 1.3.5
+- Reopened chats keep their goal, costs, finished files and Undo
+- Read other chats while a task is running
+- Press Esc twice to stop a task that has run for over a minute
+
+## 1.3.4
+- Yellow notices (budget used up, cap reached, answer cut off) are visible again
+- A rejected API key is reported right away instead of after 10 retries
+- Desktop notifications say whether the task finished, stopped or needs an answer
+
+## 1.3.3
+- "Allow all" no longer shows approval cards for commands with `#requires` lines
+- `/goal`, `/audit` and `/plan` work with attached files
+
+## 1.3.2
+- Menus no longer open partly outside the window
+
+## 1.3.1
+- Models can be set to "Latest", which follows new versions by itself
+
+## 1.3.0
+- Opus 5.6 and Sonnet 5.6
+- Tell the agent something while it works (Ctrl+Enter)
+- Optional longer prompt cache: about 2, 4 or 8 hours
+
+## 1.2.0
+- Signed automatic updates
+
+## 1.1.0
+- Security release: more than 30 fixes; the sandbox can't read browser and chat-app sign-ins
+
+## 1.0.0
+- First public version

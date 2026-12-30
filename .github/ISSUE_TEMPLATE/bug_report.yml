@@ -1,0 +1,28 @@
+name: Something is wrong / 出问题了
+description: The app crashed, got stuck, or did something it shouldn't. / 程序出错、卡住，或者做了不该做的事
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 出现了什么？
+      description: What you did, what you saw, and what you expected. A screenshot helps. / 你做了什么、看到了什么、本来应该怎样。有截图更好。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic info / 诊断信息
+      description: >-
+        Settings → More settings → "Copy diagnostic info", then paste it here. Keys, paths and your user name are already removed.
+        If the app doesn't open, paste the last lines of logs/gui.log and remove anything private. /
+        设置 → 更多设置 → “复制诊断信息”，粘贴到这里，key、路径、用户名已经去掉。程序打不开的话，贴 logs/gui.log 的最后几行，去掉私人内容。
+      render: text
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often? / 多久出现一次？
+      options:
+        - Every time / 每次都有
+        - Sometimes / 有时候
+        - Once so far / 目前只有一次

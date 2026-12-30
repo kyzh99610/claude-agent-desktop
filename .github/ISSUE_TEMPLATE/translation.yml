@@ -1,0 +1,16 @@
+name: Translation / 翻译有问题
+description: A sentence reads oddly or is wrong. / 某句话读着别扭或者翻错了
+labels: [translation]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language / 哪种语言
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Current text, and what it should say / 现在的文字，以及应该怎么说
+    validations:
+      required: true

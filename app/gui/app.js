@@ -36,7 +36,7 @@
   const LOCALE = { zh: 'zh-CN', 'zh-TW': 'zh-TW', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', ru: 'ru-RU', pt: 'pt-BR' }[LANG] || 'en-US';
   const COMPACT = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumFractionDigits: 1 });   // 12.3K、1.2万、4.5M
   // 英文的单复数：“1 steps” → “1 step”（只认这些词，$1、11 不算）
-  const ONE_RE = /(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b/g;
+  const ONE_RE = /(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result|snapshot)s\b/g;
   const one = (s) => s.replace(ONE_RE, '$11 $2');
   // 别的有单复数的语言：对照表里的 "@one" 写着“复数=单数|……”（德语 Schritte=Schritt），数字是 1 时换成单数
   const ONE_LOCAL = (() => {
@@ -128,6 +128,7 @@
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     spark: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
     info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
     shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
@@ -400,10 +401,12 @@
   let retry = 0;
   function connect() {
     ws = new WebSocket(`ws://${location.host}/ws?t=${encodeURIComponent(TOKEN)}`);
-    ws.onopen = () => { retry = 0; $('#conn').hidden = true; };
+    ws.onopen = () => { retry = 0; $('#conn').hidden = true; $('#conn').textContent = T('连接断开，正在重新连接…'); };
     ws.onmessage = (e) => onOp(JSON.parse(e.data));
     ws.onclose = () => {
       $('#conn').hidden = false;
+      // 试了好几次（十几秒）还连不上：后台多半已经不在了，说清楚怎么办（以前一直写“正在重新连接”，等多久都不会好）
+      if (retry >= 5) $('#conn').textContent = T('后台没有在运行。双击桌面图标（或 gui.bat）重新打开，这个窗口会自动接上。');
       setTimeout(connect, Math.min(5000, 400 * 2 ** retry++));
     };
   }
@@ -1019,6 +1022,7 @@
     const g = goalInTurn && m.goal;
     const why = short(err || (g && g.reason) || '', 120), tail = why ? PUNCT.colon + why : '';
     if (g && g.status === 'waiting') return L`「${name}」在等你回答${tail}`;
+    if (m.resume && m.resume.kind === 'auto') return L`「${name}」暂停了：${m.resume.why}。恢复后会自动接着做`;
     if (err || (g && ['stopped', 'budget', 'stalled'].includes(g.status))) return L`「${name}」没做完就停下了${tail}`;
     return L`「${name}」做完了${lastSentence() ? PUNCT.colon + lastSentence() : ''}`;
   }
@@ -1863,9 +1867,17 @@
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，浏览器工具改用无窗口的 Chromium</span></label>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-protect_app_data" type="checkbox" ${s.more.protect_app_data ? 'checked' : ''}><span>保护浏览器和聊天软件的数据（推荐）：沙盒里的 Agent 读不到 Edge、Chrome 等浏览器存的 cookie 和密码，也读不到聊天软件、VS Code、密码管理器的登录信息。你自己用这些软件不受影响；万一哪个浏览器存不住登录状态了，关掉这个试试</span></label>
             <div class="card-tip" style="margin:0 0 10px">现在：${esc(s.sandbox_status || '')}</div>
+            <h4>断网和死机</h4>
+            <label class="switch" style="margin-bottom:10px;font-size:13.5px"><input id="more-auto_resume" type="checkbox" ${s.more.auto_resume ? 'checked' : ''}><span>断网、服务器繁忙停下后，自动接着做（推荐）：隔一会儿看一次，连上了就从断的地方继续；目标预算和每日上限照样管着。电脑死机或断电的，重新打开时会问你要不要接着做</span></label>
             <h4>更新</h4>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-auto_update" type="checkbox" ${s.more.auto_update ? 'checked' : ''}><span>自动更新（推荐）：每天看一次 GitHub 上有没有新版本，有就在后台下载、核对签名，下次打开程序时装上。只换程序自己的文件，你的 key、对话和工作文件夹不动</span></label>
             <div class="card-tip" style="margin:0 0 10px"><span id="update-status">现在：${esc(s.update_status || '')}</span> <button id="update-check" class="btn small">现在检查</button></div>
+            <h4>自动存档占的硬盘</h4>
+            <div class="more-row"><span>单个文件超过多大就不存档</span><select id="more-snapshot_max_mb" class="input">${[0, 50, 100, 200, 500].map((v) => `<option value="${v}" ${v === s.more.snapshot_max_mb ? 'selected' : ''}>${v ? `${v} MB` : T('不限（默认）')}</option>`).join('')}</select></div>
+            <div class="card-tip" style="margin:0 0 6px">大视频、安装包每改一次就多存一份，最占地方。不存档的文件照样会列在“做好的文件”里，只是不能一键撤销。</div>
+            <div class="card-tip" style="margin:0 0 10px"><span id="storage-info">正在算占了多少…</span> <button id="storage-clean" class="btn small" hidden>清理旧存档</button></div>
+            <h4>出问题时</h4>
+            <div class="card-tip" style="margin:0 0 10px">诊断信息里有版本、系统、设置和最近的日志，没有 key、对话内容和文件路径。 <button id="diag-copy" class="btn small">复制诊断信息</button> <a class="btn small" href="https://github.com/kyzh99610/claude-agent-desktop/issues/new/choose" target="_blank" rel="noopener">${T('去 GitHub 反馈')}</a></div>
             <h4>批量处理（batch.bat，五折）</h4>
             <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
@@ -1898,6 +1910,32 @@
         $('#update-status', m).textContent = L`现在：${r.status}`;
       } catch (err) { $('#update-status', m).textContent = err.message; }
       b.disabled = false;
+    };
+    // 自动存档占了多少：打开设置才去数（大项目要数一两秒），数好了再填上
+    const showStorage = async () => {
+      try {
+        const r = await api('/api/storage');
+        if (!r.on) { $('#storage-info', m).textContent = T('这个文件夹没有开自动存档。'); return; }
+        $('#storage-info', m).textContent = L`这个文件夹：${fmtSize(r.mine)}（存了 ${r.saves} 次）`
+          + (r.other > 1e6 ? L`，别的文件夹：${fmtSize(r.other)}` : '') + L`；对话记录 ${fmtSize(r.chats)}`;
+        $('#storage-clean', m).hidden = r.saves < 2;
+        $('#storage-clean', m).onclick = async (e) => {
+          const b = e.currentTarget;
+          if (!await confirmBox(T('清理旧存档？'), T('从现在的样子重新开始存档，以前存的都从硬盘上删掉。你文件夹里的文件不动，但以前那些改动不能再撤销，也看不到具体改了什么。'), T('清理'))) return;
+          b.disabled = true;
+          $('#storage-info', m).textContent = T('正在清理，存档多的话要几分钟…');
+          try {
+            const c = await post('/api/storage/clean');
+            toast(L`清理好了，腾出 ${fmtSize(c.freed)}`, 'ok', 4000);
+          } catch (err) { toast(err.message, 'error', 5000); }
+          b.disabled = false;
+          showStorage();
+        };
+      } catch (err) { $('#storage-info', m).textContent = err.message; }
+    };
+    showStorage();
+    $('#diag-copy', m).onclick = async () => {
+      try { copyText((await api('/api/diagnostics')).text); } catch (err) { toast(err.message, 'error', 5000); }
     };
     // 语言：下拉框里每种语言用它自己的文字写（像 Steam 安装包选语言）；第一项“跟随系统”跟着 Windows 的显示语言走
     const langs = s.languages || [{ code: 'zh', name: '简体中文' }, { code: 'en', name: 'English' }];
@@ -1981,7 +2019,7 @@
         const el = $(`#more-${k}`, m);
         if (!el) return;
         let v = el.type === 'checkbox' ? el.checked : el.value;
-        if (k === 'cache_hours') v = Number(v);
+        if (k === 'cache_hours' || k === 'snapshot_max_mb') v = Number(v);
         if (k === 'monthly_credit' || k === 'cycle_day') v = el.value.trim() === '' ? null : Number(v);
         if (v !== s.more[k]) more[k] = v;
       });
@@ -3032,6 +3070,8 @@
   function renderGoal() {
     const g = meta.goal;
     const bar = $('#goal-bar');
+    renderResume();
+    if (g && g.status === 'paused') { bar.hidden = true; return; }      // 上面那条“先暂停”已经说清楚了
     if (meta.planning && !(g && (g.status === 'active' || g.status === 'waiting'))) {
       bar.className = 'goal-bar';
       bar.innerHTML = L`${icon('layout')}<b>方案模式</b><span class="goal-text">Agent 只读文件、不做任何修改；方案写好后会请你批准</span>`
@@ -3065,6 +3105,22 @@
     });
     bar.hidden = false;
   }
+  // 没做完的事（电脑死机、断网）：问你要不要接着做；断网的写明多久以后自动接着做
+  function renderResume() {
+    const p = meta.resume, bar = $('#resume-bar');
+    if (!p || meta.busy) { bar.hidden = true; return; }
+    const auto = p.kind === 'auto', secs = Math.max(0, Math.ceil((p.next - Date.now()) / 1000));
+    const facts = [auto ? (secs ? L`${p.why}，${clock(secs)} 后自动接着做` : L`${p.why}，正在看能不能连上…`)
+      : p.kind === 'crash' ? L`${fmtTime(p.last)} 断开（电脑死机、断电或程序被关掉）` : p.why || T('还没接着做')];
+    if (p.spent) facts.push(L`已花 ${fmtMoney(p.spent)}`);
+    if (p.queued > 0) facts.push(L`还排着 ${p.queued} 件`);
+    bar.innerHTML = L`${icon(auto ? 'clock' : 'alert')}<b>${auto ? T('先暂停') : T('上次没做完')}</b><span class="goal-text" title="${esc(p.text)}">${esc(p.text)}</span>
+      <span class="goal-meta">${esc(facts.join(' · '))}</span>
+      <button class="btn small primary" data-a="resume_go">${auto ? T('现在就试') : T('接着做')}</button><button class="btn small" data-a="resume_drop">不用了</button>`;
+    bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => { if (send({ type: b.dataset.a })) bar.querySelectorAll('button').forEach((x) => { x.disabled = true; }); });
+    bar.hidden = false;
+  }
+  setInterval(() => { if (meta.resume && meta.resume.kind === 'auto' && !meta.busy) renderResume(); }, 1000);
   function handleSlashKey(e) {
     if ($('#slash').hidden) return false;
     const list = slashMatches();

@@ -847,9 +847,9 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 
 #shot-btn.waiting { color: var(--accent); background: var(--accent-soft); animation: blink 1.2s infinite; }
 /* 用量页面不显示聊天专用的浮动元素 */
-#main:has(#usage-view:not([hidden])) #goal-bar, #main:has(#usage-view:not([hidden])) #to-bottom,
-#main:has(#activity-view:not([hidden])) #goal-bar, #main:has(#activity-view:not([hidden])) #to-bottom,
-#main:has(#read-view:not([hidden])) #goal-bar, #main:has(#read-view:not([hidden])) #to-bottom { display: none !important; }
+#main:has(#usage-view:not([hidden])) #goal-bar, #main:has(#usage-view:not([hidden])) #resume-bar, #main:has(#usage-view:not([hidden])) #to-bottom,
+#main:has(#activity-view:not([hidden])) #goal-bar, #main:has(#activity-view:not([hidden])) #resume-bar, #main:has(#activity-view:not([hidden])) #to-bottom,
+#main:has(#read-view:not([hidden])) #goal-bar, #main:has(#read-view:not([hidden])) #resume-bar, #main:has(#read-view:not([hidden])) #to-bottom { display: none !important; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip: padding-box; border: 2px solid transparent; }
@@ -871,3 +871,4 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
   .tool, .card, .notice, .decided, .turn-foot, .steps, .req-panel { margin-left: 0; }
   .tool.nested { margin-left: 20px; }
 }
+a.btn { color: inherit; text-decoration: none; }

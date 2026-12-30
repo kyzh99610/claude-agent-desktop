@@ -98,5 +98,52 @@ class NothingPrivate(unittest.TestCase):
                     self.assertNotIn(user.lower(), text.lower(), "含有你的 Windows 用户名")
 
 
+class Docs(unittest.TestCase):
+    """GitHub 页面：首页短、说明书在 docs 里；文件之间的链接、小标题的跳转、图片都要对得上"""
+    PAGES = ("README.md", "README.zh-CN.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "CHANGELOG.zh-CN.md",
+             "docs/guide.md", "docs/guide.zh-CN.md")
+
+    @staticmethod
+    def anchors(text: str) -> set[str]:
+        """GitHub 给小标题起的跳转名：小写，去掉标点，空格换成短横线。"""
+        text = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+        out = set()
+        for h in re.findall(r"^#{1,6} +(.+?) *$", text, flags=re.M):
+            h = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", h).replace("`", "").lower()
+            out.add(re.sub(r"[^\w\- ]", "", h).replace(" ", "-"))
+        return out
+
+    def test_links_between_pages_work(self):
+        for page in self.PAGES:
+            f = ROOT / page
+            text = f.read_text(encoding="utf-8")
+            links = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:href|src)="([^"]+)"', text)
+            for link in links:
+                if re.match(r"[a-z]+:", link):
+                    continue
+                with self.subTest(page=page, link=link):
+                    path, _, frag = link.partition("#")
+                    target = (f.parent / path).resolve() if path else f
+                    self.assertTrue(target.exists(), "指向的文件不存在")
+                    if frag:
+                        self.assertIn(frag, self.anchors(target.read_text(encoding="utf-8")), "没有这个小标题")
+
+    def test_front_page_stays_short(self):
+        for page in ("README.md", "README.zh-CN.md"):
+            self.assertLess(len((ROOT / page).read_text(encoding="utf-8").splitlines()), 130, page)
+
+    def test_changelog_covers_this_version(self):
+        import updater
+        for page in ("CHANGELOG.md", "CHANGELOG.zh-CN.md"):
+            self.assertIn(f"## {updater.VERSION}\n", (ROOT / page).read_text(encoding="utf-8"), page)
+
+    def test_download_link_matches_the_release_script(self):
+        import updater
+        name = f"{updater.APP_ID}.zip"
+        self.assertIn('f"{updater.APP_ID}.zip"', (ROOT / "dev" / "release.py").read_text(encoding="utf-8"))
+        for page in ("README.md", "README.zh-CN.md"):
+            self.assertIn(f"https://github.com/{updater.REPO}/releases/latest/download/{name}", (ROOT / page).read_text(encoding="utf-8"), page)
+
+
 if __name__ == "__main__":
     unittest.main()

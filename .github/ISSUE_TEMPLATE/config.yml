@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem / 安全漏洞
+    url: https://github.com/kyzh99610/claude-agent-desktop/security/advisories/new
+    about: Report it privately, not in a public issue. / 请私下报告，不要发公开的 issue。
+  - name: FAQ / 常见问题
+    url: https://github.com/kyzh99610/claude-agent-desktop/blob/main/docs/guide.md#faq
+    about: Common problems and their fixes. / 中文版在 docs/guide.zh-CN.md。

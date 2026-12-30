@@ -21,6 +21,9 @@ from aiohttp import ClientSession, ClientTimeout, web
 from common import _t
 
 UPSTREAM = "https://api.anthropic.com"
+# 流式回答每隔十几秒就有一次心跳；这么久什么都没有，多半是网络换了（电脑睡过、换了 Wi-Fi、VPN 断了）、连接已经死了。
+# 以前要等 15 分钟才放弃，这期间一直显示“思考中”（2026-12-30）
+STREAM_QUIET = 180
 # Claude 程序要用到的只有这几种；别的（文件、批量、管理接口……）一律不转
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens")}
 ALLOWED_PREFIX = {("GET", "/v1/models")}
@@ -125,6 +128,7 @@ class KeyProxy:
         self.url, self.port = "", 0
         self.refused = 0
         self.last_data: dict[object, float] = {}   # 正在进行的请求 → 最后一次收到数据的时间（心跳也算）
+        self.down_at = 0.0                         # 最近一次连不上 Anthropic 是什么时候（连上了就清零）
         self.kept: dict | None = None              # 主对话的上一次请求（只在内存里，续缓存时原样再读一遍）
         self._runner = None
         self._session: ClientSession | None = None
@@ -221,12 +225,16 @@ class KeyProxy:
     async def _forward(self, request: web.Request, headers: dict, body: bytes, at: float, call: object) -> web.StreamResponse:
         try:
             # 不跟着跳转走：跳到别的网站时 aiohttp 会把带 key 的请求头一起带过去（2026-12-13 安全测试实测）
+            live = b'"stream":true' in body or b'"stream": true' in body
             up_cm = self._session.request(request.method, UPSTREAM + request.path_qs, headers=headers, data=body,
-                                          allow_redirects=False)
+                                          allow_redirects=False,
+                                          timeout=ClientTimeout(total=None, sock_connect=30, sock_read=STREAM_QUIET if live else 900))
             up = await up_cm.__aenter__()
         except Exception as e:  # noqa: BLE001  连不上 Anthropic：照常给 Claude 程序一个它认得的错误，它会重试
+            self.down_at = time.time()         # 是这台电脑连不上，不是 Anthropic 报的 502：页面按这个说（以前写成“服务器出错（502）”）
             return web.json_response({"type": "error", "error": {"type": "api_error", "message": f"Connection error: {e}"}},
                                      status=502)
+        self.down_at = 0.0
         if up.status == 200 and request.path == "/v1/messages" and is_main_request(body):
             self.kept = {"body": body, "path": request.path_qs, "at": at,
                          "headers": {k: v for k, v in headers.items() if k.lower() != "x-api-key"}}
@@ -245,6 +253,12 @@ class KeyProxy:
                 await resp.write(chunk)
             await resp.write_eof()
             return resp
+        except asyncio.TimeoutError:                      # 说到一半没了动静：断开，Claude 程序会自己重试
+            self.down_at = time.time()
+            self.log(f"keyproxy: no data for {STREAM_QUIET}s, dropped the connection")
+            if request.transport is not None:
+                request.transport.abort()
+            return resp or web.Response(status=502)
         except (ConnectionResetError, ConnectionError):
             return resp or web.Response(status=499)       # Claude 程序那头断开了（比如你点了停止）
         finally:

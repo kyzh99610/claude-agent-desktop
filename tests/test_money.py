@@ -361,7 +361,7 @@ class GoalJudge(GoalStopBase):
 
     def test_titles_are_cleaned(self):
         """Haiku 起的标题偶尔带格式（侧边栏实际见过），显示前去掉"""
-        for raw, want in (("**标题：CivSandbox2建材审查**", "CivSandbox2建材审查"), ("会话标题：船只渡海审查", "船只渡海审查"),
+        for raw, want in (("**标题：DemoGame2建材审查**", "DemoGame2建材审查"), ("会话标题：船只渡海审查", "船只渡海审查"),
                           ("瘟疫审查标题", "瘟疫审查"), ("**审查世界格子与模拟主循环**", "审查世界格子与模拟主循环"),
                           ("改标题", "改标题"), ("“记账网页”。", "记账网页"), ("Title: 周报\n", "周报")):
             self.assertEqual(gui.clean_title(raw), want, raw)

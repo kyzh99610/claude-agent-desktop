@@ -8,6 +8,20 @@ rem plain "py -3" picks the newest version, which the locked packages do not sup
 rem A version that is not installed just fails quietly (input from nul, so a hidden question can never wait forever).
 if not exist ".venv\Scripts\python.exe" echo Creating Python environment ^(this can take a minute^)...
 for %%V in (3.14 3.13 3.12) do if not exist ".venv\Scripts\python.exe" py -%%V -m venv .venv <nul >nul 2>&1
+
+rem No supported Python yet: offer to install it with winget (part of Windows 10 and 11), only after you say yes.
+if exist ".venv\Scripts\python.exe" goto :have_venv
+where winget >nul 2>&1
+if errorlevel 1 goto :no_winget
+echo.
+echo Python 3.12, 3.13 or 3.14 was not found. Setup can install Python 3.14 for you now
+echo with winget, the installer that comes with Windows ^(about 30 MB, from python.org^).
+choice /c YN /n /m "Install Python 3.14? [Y/N] "
+if errorlevel 2 goto :no_winget
+call winget install --id Python.Python.3.14 --exact --source winget --scope user --accept-source-agreements --accept-package-agreements
+rem The new Python is not on this window's PATH yet, so look where it was put.
+for %%P in ("%LOCALAPPDATA%\Programs\Python\Python314\python.exe" "%ProgramFiles%\Python314\python.exe") do if not exist ".venv\Scripts\python.exe" if exist %%P %%P -m venv .venv
+:no_winget
 if not exist ".venv\Scripts\python.exe" py -3 -m venv .venv
 if not exist ".venv\Scripts\python.exe" python -m venv .venv
 if not exist ".venv\Scripts\python.exe" (
@@ -17,6 +31,7 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
+:have_venv
 ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)"
 if errorlevel 1 (
   echo Python 3.12, 3.13 or 3.14 is required ^(3.13 or 3.14 recommended^); some locked packages do not support other versions.
@@ -28,6 +43,18 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+
+rem Git is optional, but without it there are no automatic snapshots and no one-click undo.
+where git >nul 2>&1
+if not errorlevel 1 goto :git_done
+where winget >nul 2>&1
+if errorlevel 1 goto :git_done
+echo.
+echo Git for Windows was not found. The app uses it for automatic snapshots and one-click undo.
+choice /c YN /n /m "Install Git now with winget? [Y/N] "
+if errorlevel 2 goto :git_done
+call winget install --id Git.Git --exact --source winget --accept-source-agreements --accept-package-agreements
+:git_done
 
 echo %~dp0 | findstr /i /c:"OneDrive" >nul
 if not errorlevel 1 (

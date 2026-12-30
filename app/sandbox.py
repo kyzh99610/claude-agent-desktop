@@ -124,7 +124,10 @@ def write_protected(path, text: str) -> None:
         pass
     if supported():
         set_label(tmp, PROTECT)
-    tmp.write_text(text, encoding="utf-8")
+    with open(tmp, "r+b") as f:
+        f.write(text.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())       # 先真的写到硬盘再换过去：不然正好断电时，换上去的可能是一份空文件（key 就没了）
     os.replace(tmp, path)          # 改名时文件的安全标记跟着走
 
 

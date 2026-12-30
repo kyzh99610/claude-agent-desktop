@@ -31,7 +31,7 @@ _LOWER = {k.lower(): k for k in LANGS}
 # 英文的单复数：“1 files” → “1 file”（只认这些词，$1、11 不算）
 _ONE_RE = re.compile(r"(^|[^\d.,$])1 (step|tool call|call|file|chat|item|time|request|record|day|hour|minute|second"
                      r"|turn|token|round|reviewer|checker|check|place|change|folder|skill|tool|message|line|error"
-                     r"|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result)s\b")
+                     r"|session|goal|helper|problem|issue|finding|server|row|attempt|question|task|part|page|result|snapshot)s\b")
 
 
 def match_lang(name: str) -> str:

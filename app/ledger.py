@@ -164,6 +164,8 @@ def _write_rows(path, rows: list[dict]) -> None:
         elif tail not in (b"\n", b"\r"):
             f.write("\r\n")
         w.writerows(rows)
+        f.flush()
+        os.fsync(f.fileno())       # 断电也不丢这一笔（花费上限靠它算）
 
 
 def _read(path) -> list[dict]:

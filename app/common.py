@@ -163,6 +163,30 @@ def folder_fits_snapshots(p: Path) -> bool:
     return True
 
 
+SNAPSHOT_MB_CHOICES = (0, 50, 100, 200, 500)       # 单个文件超过多少 MB 就不存档；0 = 不限
+
+
+def _snapshot_mb(raw: str) -> int:
+    try:
+        return max(0, int(raw.strip() or 0))
+    except ValueError:
+        return 0
+
+
+def write_safely(path: Path, text: str) -> None:
+    """改写一个文件：先写临时文件、真的落到硬盘，再换过去。写到一半断电，留下的还是原来那份，不会是半截或者空的。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def load_workspaces() -> dict:
     try:
         data = json.loads(WORKSPACES_FILE.read_text(encoding="utf-8"))
@@ -177,7 +201,7 @@ def remember_workspace(path: Path, snap: bool) -> None:
     key = str(path)
     recent = [r for r in data.get("recent", []) if isinstance(r, dict) and r.get("path") != key]
     data["recent"] = ([{"path": key, "snap": snap}] + recent)[:8]
-    WORKSPACES_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_safely(WORKSPACES_FILE, json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def _pick_workspace() -> tuple[Path, str]:
@@ -346,6 +370,8 @@ def load_settings() -> dict:
         "protect_app_data": g("PROTECT_APP_DATA", "1").strip() != "0",
         # 自动更新（updater.py）：每天看一次 GitHub 上的新版本，下载、核对签名，下次打开时装上。默认开
         "auto_update": g("AUTO_UPDATE", "1").strip() != "0",
+        "auto_resume": g("AUTO_RESUME", "1").strip() != "0",
+        "snapshot_max_mb": _snapshot_mb(g("SNAPSHOT_MAX_FILE_MB", "0")),
         # 界面语言：zh / en；没设过跟 Windows 的显示语言走
         # 界面语言：语言代码；空的 = 跟随系统
         "language": normalize(g("LANGUAGE")),
@@ -435,6 +461,9 @@ def _local_time(utc_text: str) -> str:
         return utc_text
 
 
+NO_NETWORK = _t("连不上 Anthropic 服务器（或者等太久没有回应）：检查一下网络，或者代理 / VPN 是不是开着、能不能用。")
+
+
 def api_error_help(text: str, status: int | None = None) -> tuple[str, str | None] | None:
     """把 Claude 程序报的 API 错误翻译成大白话。返回（说明，建议的按钮：settings / new / None）；认不出就返回 None。
     这些原文是用假的本机服务器让 Claude 程序实际报出来的（tests/test_errors.py 里有原样的例子）。"""
@@ -469,6 +498,8 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
     if status == 529 or "overloaded" in low:
         return (_t("Anthropic 服务器太忙（过载），自动重试了几次还是不行。过几分钟再发一次就好；"
                 "着急的话可以先换成 Sonnet 试试。")), None
+    if status == 502 and "connection error" in low:      # 本机转发（keyproxy）连不上时给的 502：是你这边的网络，不是他们的服务器
+        return NO_NETWORK, None
     if (status or 0) >= 500 or "internal server error" in low:
         return _t('Anthropic 服务器暂时出了问题（{0}），一般过一会儿就好，稍后再发一次。', status or '5xx'), None
     if status == 404 or "not_found_error" in low:
@@ -482,8 +513,31 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
     if any(k in low for k in ("connection refused", "econnrefused", "connection error", "unable to connect",
                               "fetch failed", "enotfound", "etimedout", "network", "timed out", "timeout",
                               "getaddrinfo", "name resolution")):
-        return _t("连不上 Anthropic 服务器（或者等太久没有回应）：检查一下网络，或者代理 / VPN 是不是开着、能不能用。"), None
+        return NO_NETWORK, None
     return None
+
+
+def is_transient(text: str, status: int | None = None) -> str:
+    """这个错误是不是过一会儿就会好（断网、服务器繁忙）：是就返回一句短的说法，不是（key、额度、权限的问题）返回空。"""
+    low = (text or "").lower()
+    if status is None:
+        m = re.search(r"(?:error code|api error):?\s*(\d{3})\b", low)
+        status = int(m.group(1)) if m else None
+    if any(k in low for k in ("credit balance", "usage limit", "spend limit", "certificate", "ssl", "maximum buffer size",
+                              "prompt is too long", "not logged in")) or status in (400, 401, 403, 404, 413):
+        return ""
+    if status == 529 or "overloaded" in low:
+        return _t("Anthropic 服务器繁忙")
+    if status == 429 or "rate limit" in low or "rate_limit" in low:
+        return _t("请求被限流")
+    if ((status or 0) >= 500 or "internal server error" in low) and not (status == 502 and "connection error" in low):
+        return _t("服务器出错（{0}）", status or "5xx")
+    if status in (408, 502) or any(k in low for k in (
+            "connection refused", "econnrefused", "econnreset", "connection error", "connection reset", "unable to connect",
+            "fetch failed", "enotfound", "etimedout", "network", "timed out", "timeout", "getaddrinfo", "name resolution",
+            "socket hang up", "connection closed", "proxy")):
+        return _t("连不上 Anthropic 服务器")
+    return ""
 
 
 def api_client(s: dict):

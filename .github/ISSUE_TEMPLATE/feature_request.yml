@@ -1,0 +1,15 @@
+name: Idea / 想要一个功能
+description: Something missing or awkward to use. / 缺了什么，或者哪里用着别扭
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / 你想做什么？
+      description: Describe the situation, not only the feature. / 说说当时的情况，不只是要什么功能。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help? / 怎样会更好？

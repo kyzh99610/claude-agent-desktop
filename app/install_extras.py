@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from i18n_lite import _t  # noqa: E402
+from i18n_lite import UI_LANG, _t  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_VENV = ROOT / ".venv-tools"
@@ -205,8 +205,17 @@ def install_skills() -> bool:
     return True
 
 
+def shortcut_path(desktop: Path, lang: str) -> Path:
+    """中文界面叫“Claude 助手”，别的语言叫“Claude Helper”（窗口里、说明书里也是这么叫的）。
+    桌面上已经有其中一个就更新它，不再多放一个。"""
+    names = ["Claude 助手.lnk", "Claude Helper.lnk"]
+    if not lang.startswith("zh"):
+        names.reverse()
+    return next((desktop / n for n in names if (desktop / n).exists()), desktop / names[0])
+
+
 def create_shortcut() -> bool:
-    """在桌面放一个“Claude 助手”快捷方式（不弹黑色命令行窗口）。"""
+    """在桌面放一个快捷方式（不弹黑色命令行窗口）。"""
     say(_t("[6/6] 创建桌面快捷方式…"))
     pythonw = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     icon = ROOT / "app" / "gui" / "icon.ico"
@@ -221,7 +230,7 @@ def create_shortcut() -> bool:
     if not desktop:
         say(_t("      找不到桌面文件夹，跳过。可以直接双击 gui.bat。"))
         return False
-    lnk = Path(desktop) / "Claude 助手.lnk"
+    lnk = shortcut_path(Path(desktop), UI_LANG)
     tmp = Path(desktop) / "Claude-Assistant-tmp.lnk"   # 创建快捷方式的系统组件不认中文文件名：先用英文名，再改名
 
     def q(p) -> str:  # PowerShell 单引号字符串
