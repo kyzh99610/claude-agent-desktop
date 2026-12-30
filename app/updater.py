@@ -38,7 +38,7 @@ else:                                   # 装更新的进程：不加载 common�
     def _t(key: str, *args) -> str:
         return key.format(*args) if args else key
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 APP_ID = "claude-agent-desktop"
 REPO = "kyzh99610/claude-agent-desktop"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
