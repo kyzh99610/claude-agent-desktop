@@ -113,7 +113,8 @@ def refresh_body(raw: bytes) -> bytes | None:
 
 def _error(status: int, message: str) -> web.Response:
     return web.json_response({"type": "error", "error": {"type": "permission_error" if status == 403 else "authentication_error",
-                                                         "message": message}}, status=status)
+                                                         "message": message}}, status=status,
+                             headers={"x-should-retry": "false"})
 
 
 class KeyProxy:
@@ -123,9 +124,14 @@ class KeyProxy:
         self.pids: dict[int, int | None] = {}      # 进程号 → 启动时间（核对时用：进程号会被别的进程重复用）
         self.url, self.port = "", 0
         self.refused = 0
+        self.last_data: dict[object, float] = {}   # 正在进行的请求 → 最后一次收到数据的时间（心跳也算）
         self.kept: dict | None = None              # 主对话的上一次请求（只在内存里，续缓存时原样再读一遍）
         self._runner = None
         self._session: ClientSession | None = None
+
+    def quiet_since(self) -> float | None:
+        """正在等服务器回应时，最后一次收到数据是什么时候；没有请求在等就是 None（比如正在跑命令）。"""
+        return max(self.last_data.values(), default=None)
 
     async def start(self) -> "KeyProxy":
         global ACTIVE
@@ -205,6 +211,14 @@ class KeyProxy:
         headers["x-api-key"] = key
         body = await request.read()
         at = time.time()                          # 缓存保留多久从请求开始算
+        call = object()
+        self.last_data[call] = at
+        try:
+            return await self._forward(request, headers, body, at, call)
+        finally:
+            self.last_data.pop(call, None)
+
+    async def _forward(self, request: web.Request, headers: dict, body: bytes, at: float, call: object) -> web.StreamResponse:
         try:
             # 不跟着跳转走：跳到别的网站时 aiohttp 会把带 key 的请求头一起带过去（2026-12-13 安全测试实测）
             up_cm = self._session.request(request.method, UPSTREAM + request.path_qs, headers=headers, data=body,
@@ -221,8 +235,13 @@ class KeyProxy:
             resp = web.StreamResponse(status=up.status, headers={k: v for k, v in up.headers.items() if k.lower() not in DROP_RESP})
             if up.headers.get("content-encoding"):
                 resp.headers["content-encoding"] = up.headers["content-encoding"]
+            if up.status in (401, 403):
+                # key 失效、没权限：重试多少次都一样。不说的话 Claude 程序当成临时故障，重试 10 次、等两三分钟才报错，
+                # 页面上还写着“通常是临时的，不用管它”（2026-12-30 实测）
+                resp.headers["x-should-retry"] = "false"
             await resp.prepare(request)
             async for chunk in up.content.iter_any():
+                self.last_data[call] = time.time()
                 await resp.write(chunk)
             await resp.write_eof()
             return resp

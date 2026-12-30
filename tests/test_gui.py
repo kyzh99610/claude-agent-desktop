@@ -266,7 +266,7 @@ class TwoWindows(unittest.IsolatedAsyncioTestCase):
             sent.append(payload)
         r.emit = emit
 
-        async def slow_close():
+        async def slow_close(wait=True):
             await asyncio.sleep(0.4)
         r.close_client = slow_close
         await asyncio.gather(gui.on_ws_message(object(), {"type": "new"}),
@@ -430,7 +430,7 @@ class GoalQueue(unittest.IsolatedAsyncioTestCase):
 
     async def slow_switch(self, during):
         """换对话（关旧程序）要一会儿：这段时间里做 during 里的事"""
-        async def slow_close():
+        async def slow_close(wait=True):
             await asyncio.sleep(0.3)
         self.r.close_client = slow_close
 

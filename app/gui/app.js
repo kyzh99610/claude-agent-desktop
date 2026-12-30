@@ -598,7 +598,9 @@
         // 被拦下的命令原样完整显示：点“允许”时你同意的就是你看到的全部内容
         const cmdBox = it.block_cmd ? `<pre class="cmd notice-cmd">${esc(it.block_cmd)}</pre>` : '';
         const actLabel = it.used ? (it.action === 'allow_blocked' ? T('已让它重试') : T('已发出')) : actions[it.action];
-        const el = h(`<div class="notice ${esc(it.level)}">${icon(ic)}<div>${esc(it.text)}${cmdBox}${(it.action && actions[it.action]) || retryBtn ? `<div class="row" style="margin-top:8px">${it.action && actions[it.action] ? `<button class="btn small" data-a="act" ${it.used ? 'disabled' : ''}>${actLabel}</button>` : ''}${retryBtn}</div>` : ''}</div></div>`);
+        const text = esc(it.text).replace(/https:\/\/(platform\.claude\.com|status\.claude\.com)(\/[\w/-]*)?/g,
+          (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);     // 只认官方网址：别的来路的字不变成链接
+        const el = h(`<div class="notice ${esc(it.level)}">${icon(ic)}<div>${text}${cmdBox}${(it.action && actions[it.action]) || retryBtn ? `<div class="row" style="margin-top:8px">${it.action && actions[it.action] ? `<button class="btn small" data-a="act" ${it.used ? 'disabled' : ''}>${actLabel}</button>` : ''}${retryBtn}</div>` : ''}</div></div>`);
         const rb = $('[data-a=retry]', el);
         // 带上这条提示的位置：后台只重试出这个错的那一轮（以前点旧提示条上的“重试”，重发的是最近一轮）
         if (rb) rb.onclick = () => meta.busy ? toast(T('等它做完再重试'), 'error')
@@ -905,7 +907,9 @@
     $('#typing').hidden = !show;
     if (show) {
       const running = last && last.kind === 'tool' && last.status === 'running';
-      $('#typing-text').textContent = running ? T('正在干活') : T('思考中');
+      const quiet = meta.quiet_since ? Math.round(Date.now() / 1000 - meta.quiet_since) : 0;
+      $('#typing-text').textContent = running ? T('正在干活') : !quiet ? T('思考中')
+        : L`思考中 · 服务器 ${quiet} 秒没有回应了，可能是网络断了。满 5 分钟它会自己重试；等不及就点停止，再发一次`;
     }
     const st = $('#status');
     st.hidden = !meta.busy;
@@ -938,12 +942,24 @@
     st.dataset.tip = 'live';
     if (!document.hasFocus()) document.title = `⏳ ${state === 'wait' ? T('等你确认') : elapsed()}${cost} · ${baseTitle}`;
   }
-  setInterval(() => { if (meta.busy) updateLive(); }, 1000);
+  setInterval(() => { if (meta.busy) (meta.quiet_since ? updateTyping : updateLive)(); }, 1000);
   function lastSentence() {
     const a = [...items].reverse().find((x) => x && x.kind === 'assistant' && !x.hidden && (x.text || '').trim());
     if (!a) return '';
     const parts = a.text.replace(/[#*`>|-]/g, ' ').split(/(?<=[。！？!?\n])/).map((x) => x.trim()).filter(Boolean);
     return short(parts[parts.length - 1] || '', 80);
+  }
+  // 一轮停下时电脑弹的通知：以前不管结果都写“做完了”，花到上限、出错、在等你回答也是（2026-12-30 发现）
+  let goalInTurn = false;
+  function endNote(m) {
+    const name = short(m.title || T('对话'), 30);
+    const last = [...items].reverse().find((x) => x && (x.kind === 'user' || (x.kind === 'notice' && x.level === 'error')));
+    const err = last && last.kind === 'notice' ? last.text : '';
+    const g = goalInTurn && m.goal;
+    const why = short(err || (g && g.reason) || '', 120), tail = why ? PUNCT.colon + why : '';
+    if (g && g.status === 'waiting') return L`「${name}」在等你回答${tail}`;
+    if (err || (g && ['stopped', 'budget', 'stalled'].includes(g.status))) return L`「${name}」没做完就停下了${tail}`;
+    return L`「${name}」做完了${lastSentence() ? PUNCT.colon + lastSentence() : ''}`;
   }
   function notify(body) {
     if (document.hasFocus()) return;
@@ -961,7 +977,8 @@
   function setMeta(m) {
     const prev = meta;
     meta = m;
-    if (prev.busy && !m.busy) notify(L`「${short(m.title || T('对话'), 20)}」做完了${lastSentence() ? PUNCT.colon + lastSentence() : ''}`);
+    if (m.busy && m.goal && m.goal.status === 'active') goalInTurn = true;
+    if (prev.busy && !m.busy) { notify(endNote(m)); goalInTurn = false; }
     if (prev.busy && !m.busy && !$('#usage-view').hidden) loadUsage();   // 开着用量页时一轮做完：这一轮刚记进账本，重新读一次
     // 验收通过、核对也做完了才算完成（核对还在做时先不提醒）
     const finished = (g) => g && g.status === 'done' && g.verify !== 'running';
@@ -1279,9 +1296,15 @@
         if (a === 'rename') return renameSession(s);
         if (a === 'delete') return deleteSession(s);
         showUsage(false);
-        if (s.id === meta.session_id) return;
+        // 上一次点的还没打开完就又点了别的（包括点回原来那个）：以最后一次点的为准（以前点回去会被忽略，停在另一个对话）
+        if (s.id === (opening || meta.session_id)) return;
         if (meta.busy) return toast(T('Agent 正在干活，等它做完或先点停止'), 'error');
-        send({ type: 'open', id: s.id });
+        if (send({ type: 'open', id: s.id })) {
+          opening = s.id;
+          markActiveSession();                             // 一点就高亮，不用等打开完
+          clearTimeout(openTimer);
+          openTimer = setTimeout(() => { opening = ''; markActiveSession(); }, 8000);     // 没打开成（比如已经被删掉）：退回去
+        }
         $('#app').classList.remove('side-open');
       };
       el.onkeydown = (e) => {
@@ -1340,8 +1363,10 @@
     loadSessions();
   }
   $('#sess-tidy').onclick = () => { tidy = tidy ? null : new Set(); renderSessions(); };
+  let opening = '', openTimer = 0;       // 刚点了、还没打开完的对话
   function markActiveSession() {
-    document.querySelectorAll('.sess').forEach((el) => el.classList.toggle('active', el.dataset.id === meta.session_id));
+    if (opening && opening === meta.session_id) opening = '';
+    document.querySelectorAll('.sess').forEach((el) => el.classList.toggle('active', el.dataset.id === (opening || meta.session_id)));
   }
   $('#session-search').oninput = renderSessions;
 
@@ -2283,9 +2308,9 @@
       svg += `<rect class="hit" data-i="${i}" x="${PAD_L + slot * i}" y="${PAD_T}" width="${slot}" height="${H - PAD_T - PAD_B}" rx="4" aria-label="${esc(d.date)}：${esc(fmtMoney(totals[i]))}"/>`;
     });
     svg += '</svg>';
-    el.innerHTML = svg + '<div class="tip" hidden></div>';
+    el.innerHTML = svg + '<div class="chart-tip" hidden></div>';
     chartKeys(el);
-    const tip = $('.tip', el);
+    const tip = $('.chart-tip', el);
     el.querySelectorAll('.hit').forEach((hit) => {
       hit.addEventListener('mouseenter', () => {
         const d = days[hit.dataset.i];
@@ -2657,9 +2682,9 @@
       if (i % every === 0 || i === series.length - 1) svg += L`<text class="axis" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">第 ${i + 1} 次</text>`;
       svg += L`<rect class="hit" data-i="${i}" x="${PAD_L + slot * i}" y="${PAD_T}" width="${slot}" height="${H - PAD_T - PAD_B}" aria-label="第 ${i + 1} 次：${esc(fmtMoney(d.cost))}"/>`;
     });
-    el.innerHTML = svg + '</svg><div class="tip" hidden></div>';
+    el.innerHTML = svg + '</svg><div class="chart-tip" hidden></div>';
     chartKeys(el);
-    const tip = $('.tip', el);
+    const tip = $('.chart-tip', el);
     el.querySelectorAll('.hit').forEach((hit) => {
       hit.addEventListener('mouseenter', () => {
         const d = series[hit.dataset.i], P = d.parts || {};
@@ -2911,11 +2936,12 @@
     const done = plan.filter((p) => p.status === 'completed').length;
     const now = plan.find((p) => p.status === 'in_progress');
     const all = done === plan.length;
-    box.querySelector('summary').innerHTML = L`${all ? icon('check', 'ok') : now ? '<span class="spin"></span>' : icon('layout')}<b>计划 ${done}/${plan.length}</b>`
-      + `<span class="plan-now">${all ? T('全部完成') : now ? T('正在：') + esc(now.active || now.subject) : ''}</span>`
+    const spin = meta.busy ? '<span class="spin"></span>' : icon('layout');      // 停下以后别再转圈，看着像还在干
+    box.querySelector('summary').innerHTML = L`${all ? icon('check', 'ok') : now ? spin : icon('layout')}<b>计划 ${done}/${plan.length}</b>`
+      + `<span class="plan-now">${all ? T('全部完成') : now ? (meta.busy ? T('正在：') + esc(now.active || now.subject) : esc(now.subject)) : ''}</span>`
       + `<span class="meter"><i style="width:${Math.max(4, (done / plan.length) * 100)}%"></i></span>${icon('down', 'chev')}`;
     box.querySelector('.plan-items').innerHTML = plan.map((p) => `<div class="plan-item ${esc(p.status)}">`
-      + `${p.status === 'completed' ? icon('check') : p.status === 'in_progress' ? '<span class="spin"></span>' : icon('dot')}<span>${esc(p.subject)}</span></div>`).join('');
+      + `${p.status === 'completed' ? icon('check') : p.status === 'in_progress' && meta.busy ? '<span class="spin"></span>' : icon('dot')}<span>${esc(p.subject)}</span></div>`).join('');
     if (!box.dataset.init) { box.dataset.init = '1'; box.open = store.get('planOpen', false); box.addEventListener('toggle', () => store.set('planOpen', box.open)); }
     box.hidden = false;
   }
@@ -2948,6 +2974,7 @@
         : verifying ? T('<button class="btn small" data-a="stop" data-tip="只停核对：目标照样算完成，排着的照常做">停止核对</button>')
         : g.status === 'done' ? L`<button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`
         : L`<button class="btn small primary" data-a="resume" data-tip="再给一份预算和 10 次机会，接着完成这个目标">继续目标</button><button class="icon-btn" data-a="hide" title="收起" aria-label="收起">${icon('x')}</button>`}`;
+    if (g.reason && !live) $('.goal-meta', bar).title = g.reason;      // 条上只放得下 50 个字：鼠标停上去看全
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
       const a = b.dataset.a;
       // 没连上时 send() 已经提示“还没连上后台”：别再弹“已停止”，后台其实还在跑、还在花钱

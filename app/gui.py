@@ -103,6 +103,7 @@ KEEP_EVERY = 57 * 60
 KEEP_LATEST = 59 * 60
 PREFIX_TOKENS = 13_000
 APPROVAL_IDX = 4                    # wanted_params() 里审批模式的位置（只切换审批模式时只改这一项）              # 系统提示 + 工具说明（实测约 1.3 万，各个对话共用，压缩不掉）
+QUIET_AFTER = 45                    # 服务器这么多秒没有任何回应，就在“思考中”旁边说一声
 HIDDEN_TAG = "__hidden"
 ARCHIVED_TAG = "archived"      # 整理对话时“归档”的：不在侧边栏列出，能在“已归档”里找回
 RESTART = threading.Event()            # 换了工作文件夹：当前进程退出，新进程用新文件夹接着服务
@@ -937,6 +938,7 @@ class Runner:
         self.task: asyncio.Task | None = None
         self.queue: list[dict] = []       # Agent 忙的时候你发的消息，排队等着
         self.connect_lock = asyncio.Lock()
+        self.closing: dict[asyncio.Task, str | None] = {}     # 正在后台退出的旧程序 → 它是哪个对话的
         self.client_params: tuple | None = None   # 当前 Agent 进程是用什么设置启动的
         self._tasks: set[asyncio.Task] = set()
         self.shot_cancel = False
@@ -977,6 +979,7 @@ class Runner:
         self.result_ok = False
         self.first_display = ""
         self.pending_title: str | None = None
+        self.untitled: str | None = None      # 还没起成标题：用这句话起，成了就清掉
         self.resumed = session_id is not None
         self.think_idx: int | None = None
         self.live_cost = 0.0                  # 本轮实时估算的花费（从流式数据算）
@@ -1015,8 +1018,10 @@ class Runner:
         self.silent_tools = 0                 # 上次跟用户说话以来，主 agent 调了几次工具
         self.nudges = 0                       # 本轮已经提醒它说进展几次了
         self.turn_started = 0.0
+        self.quiet_since = 0.0        # 服务器从什么时候起没有任何回应（不到 QUIET_AFTER 秒是 0）
         self.last_live_emit = 0.0
         self.last_cap_check = 0.0             # 这一轮里上次按实时花费查每月 / 每日上限的时间
+        self.cap_idx: int | None = None       # “花到上限了”那条说明在第几条
         self.cap_stop_sent = False            # 这一轮已经因为每月 / 每日上限停过了
         self.goal: dict | None = None         # /goal 的目标和进度
         self.plan: dict[str, dict] = {}       # Agent 的任务清单（计划）
@@ -1079,6 +1084,7 @@ class Runner:
             "goal": self.goal and {**self.goal, "shown": shown_goal(self.goal.get("text") or "")},
             "plan": list(self.plan.values()), "planning": self.planning,
             "turn_started": self.turn_started if self.busy else 0,
+            "quiet_since": self.quiet_since if self.busy else 0,
             # 这一轮的结果到了、钱已经记进账本：不再报“进行中”的钱（以前收尾、核对那几秒里额度和目标条把这一轮算两遍，
             # 2026-12-05 审查发现）。self.live_cost 本身不清零，finish_verify 还要用它算核对花了多少
             "live_cost": 0.0 if self.result_seen else round(self.live_cost, 5),
@@ -1164,6 +1170,7 @@ class Runner:
             log(f"warm: {e!r}")
 
     async def _connect(self) -> None:
+        await self.wait_closed()          # 上一个对话的程序还在退出：等它写完记录再接着同一份记录往下写
         params = self.wanted_params()
         s = dict(self.s, cache_1h=False) if self.short_cache else self.s
         if s.get("sandbox", True):
@@ -1241,20 +1248,35 @@ class Runner:
             left.append(self.s["daily_cap"] - ledger.spent_today())
         return max(0.05, min(left))
 
-    async def close_client(self) -> None:
+    async def close_client(self, wait: bool = True) -> None:
+        """wait=False：换对话时用。旧程序退出要约 1 秒，不用等它就能先把新对话显示出来（2026-12-30 实测）。"""
         async with self.connect_lock:      # 等正在进行的预先启动结束，再关掉
-            await self._close()
+            await self._close(wait)
 
-    async def _close(self) -> None:
+    async def _close(self, wait: bool = True) -> None:
         client, self.client = self.client, None
         self.client_params = None
+        job, self.job = self.job, None
+        if client or job:
+            task = asyncio.create_task(self._shut(client, job))
+            self.closing[task] = self.session_id
+            task.add_done_callback(lambda t: self.closing.pop(t, None))
+        if wait:
+            await self.wait_closed()
+
+    async def _shut(self, client, job) -> None:
         if client:
             try:
                 await asyncio.wait_for(client.disconnect(), 15)
             except Exception as e:  # noqa: BLE001
                 log(f"disconnect: {e!r}")
-        job, self.job = self.job, None
         sandbox.release(job)         # Agent 留在后台的程序（沙盒里的）一起结束
+
+    async def wait_closed(self, sid: str | None = None) -> None:
+        """等还在后台退出的旧程序真正结束：它退出时还会往对话记录里写几行。sid：只等这个对话的。"""
+        tasks = [t for t, s in list(self.closing.items()) if sid is None or s == sid]
+        if tasks:
+            await asyncio.wait(tasks)
 
     # ---- 页面发来的操作 ----
     # 换对话的过程中要等好几步（关掉旧的 Claude 程序、读历史）：这段时间标记“正在切换”，
@@ -1267,7 +1289,7 @@ class Runner:
     async def new_chat(self, keep_queue: bool = False) -> None:
         prev, self.switching = self.switching, True   # 别的操作里顺带调用时，不提前清掉外面的标记
         try:
-            await self.close_client()
+            await self.close_client(wait=False)
             if not keep_queue:
                 self.forget_goal_model()
             dropped = [] if keep_queue else list(self.queue)
@@ -1296,13 +1318,16 @@ class Runner:
                     await self.toast(ws, SESSION_GONE, "error")
                 await self.emit({"op": "sessions_changed"})
                 return
-            await self.close_client()
+            await self.close_client(wait=False)
+            await self.wait_closed(sid)       # 刚离开又点回来的对话：它的记录还在写，等写完再读
             self.forget_goal_model()
             dropped = list(self.queue)
             self.reset_state(sid)
             self.items, self.plan = await asyncio.to_thread(history_items, sid)
             if info:
                 self.title = session_title(info)
+                if not info.custom_title:      # 以前没起成标题的（那时额度用完、断网）：下一轮做完补上
+                    self.untitled = next((x.get("text") for x in self.items if x.get("kind") == "user"), None)
             # 上下文大小按记录里最后一次请求估：以前打开后显示 0，在很长的旧对话里换模型也不提醒“缓存要重写、多花钱”
             self.context_tokens = HIST_CTX.pop(sid, 0)
             self.cost_offset = await asyncio.to_thread(ledger.session_cost, sid)   # 这个对话之前已经花的
@@ -1315,7 +1340,18 @@ class Runner:
         self.busy = True
         self.task = asyncio.create_task(self._job(coro))
 
+    async def watch_quiet(self) -> None:
+        """服务器很久没有任何回应（连心跳都没有）时告诉页面：以前断线了也只显示“思考中”，看不出是在想还是卡住了。"""
+        while True:
+            await asyncio.sleep(5)
+            at = keyproxy.ACTIVE.quiet_since() if keyproxy.ACTIVE else None
+            at = at if at and time.time() - at >= QUIET_AFTER else 0.0
+            if at != self.quiet_since:
+                self.quiet_since = at
+                await self.emit_meta()
+
     async def _job(self, coro) -> None:
+        watch = asyncio.create_task(self.watch_quiet())
         try:
             await coro
         except asyncio.CancelledError:
@@ -1324,6 +1360,8 @@ class Runner:
             log(traceback.format_exc())
             await self.notice("error", explain_exception(e))
         finally:
+            watch.cancel()
+            self.quiet_since = 0.0
             self.task = None
             try:
                 await self.after_job()
@@ -2008,7 +2046,7 @@ class Runner:
             # 先于“花到预算”：验收员要你回答的问题照样给你看（以前花到 90% 时只说到预算了，问题被吞掉，也没法直接回复）
             near = spent >= g.get("budget", 1e9) * 0.9
             g["status"], g["reason"] = "waiting", say
-            await self.update(idx, status="needs_user", text=_t('需要你回答：{0}。回复后会自动继续这个目标。', say)
+            await self.update(idx, status="needs_user", text=one_stop(_t('需要你回答：{0}。回复后会自动继续这个目标。', say))
                               + (_t('（目标预算也快用完了：约 ${0:.2f} / ${1:g}）', spent, g['budget']) if near else ""))
             await self.emit_meta()
             return {}
@@ -2104,7 +2142,7 @@ class Runner:
         started = time.time()
         self.turn_started = started
         self.live_cost = 0.0
-        self.last_cap_check, self.cap_stop_sent = started, False
+        self.last_cap_check, self.cap_stop_sent, self.cap_idx = started, False, None
         self.live_streams = {}
         self.live_reqs = []
         self.live_ids, self.live_sub, self.sub_keys = set(), {}, {}
@@ -2324,6 +2362,20 @@ class Runner:
         if any([self.add_sub_usage(mid, model, u) for mid, model, u in rows]):
             await self.check_live_budget()
 
+    async def cap_notice(self, text: str) -> None:
+        """花到上限、程序自己叫停的说明。记住它在哪：停下来之前还会冒出几步，最后要挪到最下面。"""
+        self.cap_idx = len(self.items)
+        await self.notice("tip", text)
+
+    async def stopped_notice(self) -> None:
+        """这一轮被停下了。花到上限停的：把原因放到最后；以前最后只有一句“已停止”，原因压在前面几步上面，回来看不明白。"""
+        idx, self.cap_idx = self.cap_idx, None
+        if idx is None or idx >= len(self.items):
+            await self.notice("info", _t("已停止。"))
+            return
+        await self.update(idx, hidden=True)
+        await self.notice("tip", self.items[idx]["text"])
+
     async def check_live_budget(self) -> None:
         g = self.goal
         over = g and g.get("spent", 0) + self.live_cost >= g.get("budget", 1e9) and not self.interrupted
@@ -2332,13 +2384,13 @@ class Runner:
             g["status"] = "budget"
             g["reason"] = _t('花到预算了（约 ${0:.2f} / ${1:g}）', g.get('spent', 0) + self.live_cost, g['budget'])
             g["cut"] = True                     # 没经过验收就停了：成品可能已经差不多了
-            await self.notice("tip", _t('目标模式花到预算 ${0:g} 了，先停下来。觉得值得继续就点顶部的“继续目标”。', g['budget']))
+            await self.cap_notice(_t('目标模式花到预算 ${0:g} 了，先停下来。觉得值得继续就点顶部的“继续目标”。', g['budget']))
             self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的目标照常做
             stopping = True
         elif over and g["status"] == "done" and g.get("verify") == "running" and not g.get("verify_stop"):
             # 核对也算在目标预算里：花到了就停下核对（目标本身已经验收通过，照样算完成）
             g["verify_stop"] = True
-            await self.notice("tip", _t('核对花到目标预算 ${0:g} 了，先停下。目标本身已经验收通过。', g['budget']))
+            await self.cap_notice(_t('核对花到目标预算 ${0:g} 了，先停下。目标本身已经验收通过。', g['budget']))
             self.bg(self.stop(user=False))
             stopping = True
         if stopping:
@@ -2352,7 +2404,7 @@ class Runner:
                 self.cap_stop_sent = True
                 if g and g["status"] == "active":
                     g["status"], g["reason"], g["cut"] = "budget", hit[2], True
-                await self.notice("tip", _t('{0}，这一轮先停下。', hit[1]) + ledger.cap_tail(
+                await self.cap_notice(_t('{0}，这一轮先停下。', hit[1]) + ledger.cap_tail(
                     hit, _t("可以在设置里调高每月上限。"), _t("明天会自动恢复，也可以在设置里调高每日上限。")))
                 self.bg(self.stop(user=False))
         if time.time() - self.last_live_emit > 1.0:
@@ -2642,7 +2694,10 @@ class Runner:
                 # 第一轮里你已经自己改了名：不再改回“接续：…”（2026-12-09 定时审查发现）
                 self.bg(self.apply_title(self.session_id, title, keep_custom=True))
             elif not self.resumed:
-                self.bg(self.auto_title(self.session_id, self.first_display or prompt))
+                self.untitled = self.first_display or prompt
+        if self.untitled and self.session_id:     # 上次没起成（额度用完、断网）的，这一轮做完再试一次
+            text, self.untitled = self.untitled, None
+            self.bg(self.auto_title(self.session_id, text))
         if self.goal and self.goal["status"] == "active" and getattr(self, "goal_in_turn", False):
             # 这一轮结束时目标还是“进行中”，说明最后一次停下没有经过验收（被停止、出错，或者连续继续的次数到上限）
             if msg.subtype == "error_max_budget_usd" and not self.interrupted:
@@ -2674,7 +2729,7 @@ class Runner:
             await self.emit_meta()
         if msg.is_error or msg.subtype != "success":
             if self.interrupted:
-                await self.notice("info", _t("已停止。"))
+                await self.stopped_notice()
             else:
                 hit = (await asyncio.to_thread(ledger.spend_cap_hit, self.s)
                        if msg.subtype == "error_max_budget_usd" else None)     # 是哪个上限到了：说清楚
@@ -2686,7 +2741,7 @@ class Runner:
         def gen() -> str:
             r = api_client(self.s).messages.create(
                 model="claude-haiku-5-5", max_tokens=60, output_config={"effort": "low"},
-                messages=[{"role": "user", "content": TITLE_PROMPT + text[:2000]}])
+                messages=[{"role": "user", "content": TITLE_PROMPT + without_command(text)[:2000]}])
             cost = (r.usage.input_tokens * 0.10 + r.usage.output_tokens * 0.50) / 1e6
             ledger.record("title", sid, cost, {"input": r.usage.input_tokens, "output": r.usage.output_tokens},
                           "claude-haiku-5-5")
@@ -2695,8 +2750,10 @@ class Runner:
             title = await asyncio.to_thread(gen)
         except Exception as e:  # noqa: BLE001
             log(f"auto title: {e!r}")
+            if sid == self.session_id:
+                self.untitled = text
             return
-        title = clean_title(title)[:24]
+        title = cut_title(clean_title(title))
         if title:   # 第一轮还在跑时你已经自己改了名字：不拿自动起的盖掉
             await self.apply_title(sid, title, keep_custom=True)
 
@@ -2978,6 +3035,11 @@ SET_MODEL_TIMEOUT = 10      # 让 Claude 程序换模型最多等几秒（测试
 # 历史对话
 # ---------------------------------------------------------------------------
 
+def one_stop(text: str) -> str:
+    """“简单还是困难？。”：填进去的话自己带了问号、感叹号，后面就不要再跟句号。"""
+    return re.sub(r"([?？!！…])[.。]", r"\1", text)
+
+
 def clean_title(text: str) -> str:
     """Haiku 起的标题偶尔带格式：“**标题：建材审查**”“会话标题：船只渡海审查”“瘟疫审查标题”（侧边栏实际见过），去掉这些。"""
     t = " ".join(str(text or "").split())
@@ -2988,13 +3050,64 @@ def clean_title(text: str) -> str:
     return t.strip(" 。.：:")
 
 
+def cut_title(t: str) -> str:
+    """中文 24 个字够了；英文按 48 个字母算，在词和词之间断（以前一律 24，切成“Windpost v0.3.5 Autonomo”）。"""
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", t):
+        return t[:24]
+    return t if len(t) <= 48 else t[:49].rsplit(" ", 1)[0].rstrip(" ,;:-")[:48]
+
+
+def without_command(text: str) -> str:
+    """去掉开头的 /goal、/audit、/plan：以前起标题时连命令一起发，起成了“Goal Command Usage”。"""
+    return re.sub(r"^\s*/(goal|audit|plan)\b\s*", "", str(text or ""), flags=re.I) or str(text or "")
+
+
+def prompt_title(text: str) -> str:
+    """没起成标题的对话显示你打的那句话，不是发给模型的整段内部说明（“目标：… 请自主工作，直到…”）。
+    对话列表里拿到的原话只有前 200 个字、换行变成了空格，所以按开头认，不像 history_display 那样对整段。"""
+    t = " ".join(str(text or "").split())
+    for head in ("目标：", "继续完成这个目标："):
+        if t.startswith(head):
+            t = t[len(head):]
+            for tpl in (AUDIT_PROMPT, GOAL_PROMPT, "{goal}上次停下的原因："):
+                t = t.split(tpl.split("{goal}", 1)[1].strip()[:9], 1)[0]
+            break
+    return without_command(t.split(" ".join(PLAN_TAIL.split()), 1)[0]).strip()
+
+
 def session_title(info) -> str:
-    raw = info.custom_title or info.summary or info.first_prompt or _t("新对话")
+    raw = info.custom_title or prompt_title(info.first_prompt or info.summary) or _t("新对话")
     # 只清理看得出是模型带了格式的（**、#、“标题：”开头）。以前对你自己改的名字也清理：
     # “修改网页标题”变成“修改网页”、“《三体》读书笔记”变成“三体读书笔记”，侧边栏和顶栏对不上
     looks_formatted = re.search(r"\*\*|^\s*#|^\s*(会话|对话)?(标题|title)\s*[：:]", raw, re.I)
     t = clean_title(raw) if looks_formatted else " ".join(str(raw).split())
     return short(t or _t("新对话"), 60)
+
+
+_ACTIVE: dict[str, tuple[int, int]] = {}      # 对话 → (文件修改时间, 最后一次说话的时间)
+
+
+def last_activity(info) -> int:
+    """最后一次真正说话的时间（毫秒）。不用文件修改时间：只是点开看看、改名、置顶也会往记录里写几行，
+    以前翻一遍旧对话，它们就全跑到“今天”最上面（2026-12-30 发现）。这几行没有时间，所以取记录末尾最后一个时间。"""
+    mtime = info.last_modified
+    hit = _ACTIVE.get(info.session_id)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    at = mtime
+    try:
+        from claude_agent_sdk._internal import sessions as sdk_sessions
+        path = sdk_sessions._resolve_session_file_path(info.session_id, str(WORKSPACE))
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 256 * 1024))
+            stamps = re.findall(rb'"timestamp":"(\d{4}-[^"]{10,30})"', f.read())
+        if stamps:
+            said = dt.datetime.fromisoformat(stamps[-1].decode("ascii").replace("Z", "+00:00"))
+            at = min(mtime, int(said.timestamp() * 1000))
+    except Exception as e:  # noqa: BLE001   读不了就还用文件修改时间
+        log(f"last activity: {e!r}")
+    _ACTIVE[info.session_id] = (mtime, at)
+    return at
 
 
 def list_sessions_json(archived: bool | None = False) -> list[dict]:
@@ -3006,9 +3119,9 @@ def list_sessions_json(archived: bool | None = False) -> list[dict]:
         is_archived = info.tag == ARCHIVED_TAG
         if archived is not None and is_archived != archived:
             continue
-        out.append({"id": info.session_id, "title": session_title(info), "updated": info.last_modified,
+        out.append({"id": info.session_id, "title": session_title(info), "updated": last_activity(info),
                     "pinned": info.tag == "pinned", "archived": is_archived})
-    return out
+    return sorted(out, key=lambda x: x["updated"], reverse=True)
 
 
 HIST_CTX: dict[str, int] = {}     # 读历史时顺便记下：这个对话最后一次请求的上下文大小（打开后显示、换模型时提醒用）
@@ -3533,6 +3646,7 @@ async def api_sessions_bulk(request):
             await RUNNER.new_chat()
         try:
             if action == "delete":
+                await RUNNER.wait_closed(sid)
                 await asyncio.to_thread(delete_session, sid, str(WORKSPACE))
                 forget_last_session(sid)
             else:
@@ -3570,6 +3684,8 @@ def forget_last_session(sid: str) -> None:
 
 async def session_op(fn, *args):
     """改名、置顶、删除一个对话。它已经不在了（另一个窗口删掉了）：以前弹出 SDK 的英文原文“Session … not found …”"""
+    if RUNNER is not None:
+        await RUNNER.wait_closed(args[0])     # 它的程序还在退出、还会往记录里写几行：删早了会又冒出来
     try:
         await asyncio.to_thread(fn, *args)
     except Exception as e:  # noqa: BLE001

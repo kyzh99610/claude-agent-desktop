@@ -608,10 +608,11 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .chart .hit:hover { fill: var(--hover); opacity: .55; }
 .chart .hit:focus { outline: none; }
 .chart .hit:focus-visible { fill: var(--hover); opacity: .55; stroke: var(--accent); stroke-width: 2; }
-.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; min-width: 170px; z-index: 5; }
-.tip b { display: block; margin-bottom: 4px; }
-.tip .tr { display: flex; justify-content: space-between; gap: 14px; }
-.tip .tr i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
+/* 图表上的悬浮框。以前叫 .tip，和对话里“提示”那一级的说明（.notice.tip）重名：那些说明全被挪到屏幕外，从来看不到（2026-12-30 发现） */
+.chart-tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; min-width: 170px; z-index: 5; }
+.chart-tip b { display: block; margin-bottom: 4px; }
+.chart-tip .tr { display: flex; justify-content: space-between; gap: 14px; }
+.chart-tip .tr i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
 .u-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .u-table th { text-align: right; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .u-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -746,7 +747,7 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .goal-bar .goal-meta { color: var(--muted); flex: none; white-space: nowrap; }
 .goal-bar.done { border-color: var(--ok); }
 .goal-bar.done b { color: var(--ok); }
-.goal-bar.stopped { border-color: var(--warn-line); background: var(--warn-soft); }
+.goal-bar.stopped, .goal-bar.waiting { border-color: var(--warn-line); background: var(--warn-soft); }
 .goal-bar .btn, .goal-bar .icon-btn { flex: none; }
 /* 上下文明细：一条按上限算的长条（三种颜色 + 自动压缩的位置），下面是图例和几张小表 */
 .ctx-detail h3 { font-size: 14px; margin: 18px 0 8px; }
