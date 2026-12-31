@@ -77,8 +77,8 @@ By default a chat stops at $20, a goal at $10 and a day at $20. All of these can
 
 - [User guide](docs/guide.md): every feature, how it saves money, the security design in detail
 - [What's new](CHANGELOG.md): changes in each version
-- [Security](SECURITY.md): what is protected, what isn't, and how to report a problem
-- [Contributing](CONTRIBUTING.md): run it from source, run the tests, improve a translation
+- [Security](.github/SECURITY.md): what is protected, what isn't, and how to report a problem
+- [Contributing](.github/CONTRIBUTING.md): run it from source, run the tests, improve a translation
 
 Found a bug or missing something? [Open an issue](https://github.com/kyzh99610/farsail/issues/new/choose). English and Chinese are both fine.
 

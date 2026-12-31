@@ -1,5 +1,5 @@
-# 自检：每次推送到 main、每个 PR 都在 Windows 上跑一遍 tests（和双击 test.bat 一样，不发 API 请求、不花钱）
-# Self-test on every push to main and every pull request: the same tests as test.bat (no API calls, no cost)
+# 自检：每次推送到 main、每个 PR 都在 Windows 上跑一遍 tests（和双击 dev/test.bat 一样，不发 API 请求、不花钱）
+# Self-test on every push to main and every pull request: the same tests as dev/test.bat (no API calls, no cost)
 name: tests
 
 on:

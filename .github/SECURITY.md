@@ -25,7 +25,7 @@ Only the latest release gets fixes. The app updates itself unless you turned tha
 - **What you send to Anthropic.** Anything the agent reads becomes part of a request to the Claude API.
 - **With the sandbox turned off**, only the command rules remain. They catch common mistakes, not a determined attacker.
 
-The [user guide](docs/guide.md#security-design) explains how each part works and how it was tested.
+The [user guide](../docs/guide.md#security-design) explains how each part works and how it was tested.
 
 ---
 
@@ -37,4 +37,4 @@ The [user guide](docs/guide.md#security-design) explains how each part works and
 
 **保护不了什么：** Windows 凭据管理器里存的密码；你用户文件夹里的普通文档，Agent 改不了，但大多能读到；Agent 读过的内容都会发给 Claude API；关掉沙盒以后，只剩命令规则，防得住失误，防不住存心攻击。
 
-细节见[使用手册的“安全设计”](docs/guide.zh-CN.md#安全设计)。
+细节见[使用手册的“安全设计”](../docs/guide.zh-CN.md#安全设计)。

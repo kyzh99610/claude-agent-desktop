@@ -22,7 +22,7 @@ Copies made with git don't update themselves; use `git pull`. Files in `app/gui/
 ## Tests
 
 ```powershell
-.\test.bat
+.\dev\test.bat
 ```
 
 The tests don't contact Anthropic, cost nothing, and use temporary folders instead of your chats and logs. GitHub runs them on Python 3.12, 3.13 and 3.14 for every push and pull request.
@@ -37,7 +37,8 @@ The tests don't contact Anthropic, cost nothing, and use temporary folders inste
 | `app/sandbox.py`, `app/keyproxy.py` | Windows sandbox, and the proxy that keeps the real key away from the agent |
 | `app/snapshots.py`, `app/recovery.py` | Snapshots and undo; picking up unfinished work after a crash |
 | `app/i18n/`, `app/gui/i18n/` | Translations of the backend and the window |
-| `tests/` | Tests |
+| `cli/` | Command-line chat, batch processing, environment check |
+| `dev/`, `tests/` | Release script and test runner; the tests |
 
 ## Translations
 
@@ -60,6 +61,6 @@ New text in the app needs all nine translations. If you can't write them all, sa
 
 - **报问题：** [到这里选一个模板](https://github.com/kyzh99610/farsail/issues/new/choose)。设置 → 更多设置 → **复制诊断信息** 会把版本、系统、设置和最近的日志复制下来，key、路径和用户名已经去掉，贴之前扫一眼就行。
 - **从源码运行：** 用上面的命令，克隆后双击 `setup.bat`，再双击 `gui.bat`。用 git 下载的副本不会自动更新，用 `git pull`。改 `app/gui/` 里的文件，在窗口里按 Ctrl+R 就生效；改 Python 文件要关掉再打开。
-- **跑测试：** 双击 `test.bat`。不联网、不花钱，也不碰你的对话和日志。
+- **跑测试：** 双击 `dev/test.bat`。不联网、不花钱，也不碰你的对话和日志。
 - **改翻译：** 中文是原文，其他九种语言是 AI 翻的，母语的人改一改帮助很大。只改值、不改键，`{0}` 和 HTML 标签要留着。
 - **发 PR：** 一次只改一件事，写一句为什么；修问题时加一条测试；别把 key、对话内容、个人路径放进来。

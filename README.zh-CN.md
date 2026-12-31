@@ -20,7 +20,7 @@
 <a href="https://github.com/kyzh99610/farsail/releases/latest/download/farsail.zip"><b>下载</b></a> ·
 <a href="#安装">安装</a> ·
 <a href="docs/guide.zh-CN.md">使用手册</a> ·
-<a href="CHANGELOG.zh-CN.md">更新记录</a>
+<a href="docs/CHANGELOG.zh-CN.md">更新记录</a>
 </p>
 
 <p align="center">
@@ -76,9 +76,9 @@
 ## 更多
 
 - [使用手册](docs/guide.zh-CN.md)：每个功能怎么用、怎么省钱、安全设计的细节
-- [更新记录](CHANGELOG.zh-CN.md)：每个版本改了什么
-- [安全说明](SECURITY.md)：保护了什么、保护不了什么、发现漏洞怎么报（英文，末尾有中文）
-- [参与改进](CONTRIBUTING.md)：从源码运行、跑测试、改翻译（英文，末尾有中文）
+- [更新记录](docs/CHANGELOG.zh-CN.md)：每个版本改了什么
+- [安全说明](.github/SECURITY.md)：保护了什么、保护不了什么、发现漏洞怎么报（英文，末尾有中文）
+- [参与改进](.github/CONTRIBUTING.md)：从源码运行、跑测试、改翻译（英文，末尾有中文）
 
 发现问题，或者缺什么功能，[到这里说一声](https://github.com/kyzh99610/farsail/issues/new/choose)，中文英文都行。
 
