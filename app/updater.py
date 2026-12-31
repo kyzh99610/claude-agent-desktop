@@ -38,7 +38,7 @@ else:                                   # 装更新的进程：不加载 common�
     def _t(key: str, *args) -> str:
         return key.format(*args) if args else key
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 APP_ID = "claude-agent-desktop"          # 改名叫 Farsail 以前的名字。写在签名里，以前的版本靠它认更新：不能改
 NAME = "farsail"                         # 安装包文件名用的
 REPO = "kyzh99610/farsail"               # 1.3.7 及以前是 kyzh99610/claude-agent-desktop，GitHub 会自动跳转

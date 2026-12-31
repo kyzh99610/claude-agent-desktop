@@ -54,6 +54,7 @@ import sandbox  # noqa: E402
 import shortcut  # noqa: E402
 import snapshots  # noqa: E402
 import updater  # noqa: E402
+import winicon  # noqa: E402
 from aiohttp import WSMsgType, web  # noqa: E402
 from chat import HANDOFF_FILE, HANDOFF_PROMPT, HANDOFF_RESUME, LAST_SESSION, describe_tool, short  # noqa: E402
 from claude_agent_sdk import (  # noqa: E402
@@ -5365,6 +5366,20 @@ def running_server() -> dict | None:
         return None
 
 
+async def icon_loop() -> None:
+    """开着窗口时，保证任务栏上是清晰的图标（见 winicon.py）。出错只记一次日志，不影响别的。"""
+    failed = False
+    while True:
+        await asyncio.sleep(1)
+        if RUNNER.clients:
+            try:
+                await asyncio.to_thread(winicon.refresh, WINDOW_PROFILE)
+            except Exception:  # noqa: BLE001
+                if not failed:
+                    log(traceback.format_exc())
+                failed = True
+
+
 def pick_port(wait: bool = False) -> int:
     """wait：换工作文件夹后重启时，等旧进程把端口让出来（最多 15 秒），已经打开的窗口才能连回同一个地址。"""
     deadline = time.time() + (15 if wait else 0)
@@ -5411,6 +5426,7 @@ async def serve(no_window: bool) -> None:
     window = None if no_window else open_window(PORT)
     awake, ledger_seen = False, (ledger.stamp(), dt.date.today())
     update_task = asyncio.create_task(update_loop())
+    icon_task = asyncio.create_task(icon_loop())
     try:
         while True:
             await asyncio.sleep(2)
@@ -5454,6 +5470,7 @@ async def serve(no_window: bool) -> None:
             RUNNER.frozen = True
             await asyncio.to_thread(recovery.save, {**d, "kind": "later"})
         update_task.cancel()
+        icon_task.cancel()
         snap_task.cancel()
         if UPDATING:
             # 点了“现在更新”：交给装更新的进程（它等这个进程退出、换文件，再像换文件夹那样重新起来，窗口自动重连、刷新）

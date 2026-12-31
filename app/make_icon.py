@@ -1,5 +1,7 @@
 """生成 app/gui/icon.ico（桌面快捷方式用的图标）。和 icon.svg 是同一个图案。
 
+各种缩放比例（100% 到 300%）用到的大小都放进去，Windows 不用自己缩放。
+
 用法：.venv-tools\\Scripts\\python.exe app\\make_icon.py   （需要 Pillow，setup 时已装在 .venv-tools 里）
 """
 
@@ -51,7 +53,7 @@ def main() -> None:
         ImageDraw.Draw(layer).polygon([(x * k, y * k) for x, y in shape], fill=(255, 255, 255, alpha))
         img = Image.alpha_composite(img, layer)
     img = img.resize((256, 256), Image.LANCZOS)
-    img.save(OUT, sizes=[(z, z) for z in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
+    img.save(OUT, sizes=[(z, z) for z in (16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 128, 256)])
     print("wrote", OUT)
 
 

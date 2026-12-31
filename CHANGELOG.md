@@ -4,6 +4,11 @@
 
 Full notes for each version are on the [releases page](https://github.com/kyzh99610/farsail/releases).
 
+## 1.4.2
+
+- **Sharp taskbar icon**: the window's icon on the taskbar was a small one stretched to twice its size, so it looked blurry. It is now shown at the exact size for your screen scaling, from 100% to 300%
+- While it works in the background, the time and cost in the window title change once a minute instead of every second. The status line in the window still counts every second
+
 ## 1.4.1
 
 - **A tidier folder**: only `setup.bat` (install) and `gui.bat` (open the app) stay at the top. Command-line chat, batch processing and the environment check moved into `cli`, and the self-test into `dev`. If you made shortcuts to them, make them again

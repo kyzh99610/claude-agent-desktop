@@ -1001,15 +1001,26 @@
     const s = Math.max(0, Math.round(Date.now() / 1000 - meta.turn_started));
     return clock(s);
   }
+  // 窗口标题每变一次，Edge 都会把任务栏图标换回它放大的小图标（发糊，2026-12-31 发现）。
+  // 所以标题里的时间和花费一分钟才更新一次，内容没变就不写；状态条照样每秒走
+  function setTitle(t) { if (document.title !== t) document.title = t; }
+  let workTitle = { key: '', text: '' };
+  function liveTitle(state, cost) {
+    const s = meta.turn_started ? Math.max(0, Math.round(Date.now() / 1000 - meta.turn_started)) : 0;
+    const min = Math.floor(s / 60), key = [state === 'wait', min, baseTitle].join('|');
+    const time = state === 'wait' ? T('等你确认') : min ? fmtDur(min * 60) : '';
+    if (key !== workTitle.key) workTitle = { key, text: '⏳ ' + (time ? time + cost + ' · ' : '') + baseTitle };
+    return workTitle.text;
+  }
   function updateLive() {
     const st = $('#status');
-    if (!meta.busy) { if (document.title.startsWith('⏳')) document.title = baseTitle; return; }
+    if (!meta.busy) { if (document.title.startsWith('⏳')) setTitle(baseTitle); return; }
     const state = st.dataset.state;
     const label = state === 'wait' ? L`${icon('shield')}等你确认` : `<span class="spin"></span>${state === 'plan' ? T('出方案中（只读）') : T('工作中')}`;
     const cost = meta.live_cost ? L` · 约 ${fmtMoney(meta.live_cost)}` : '';
     st.innerHTML = `${label} · ${elapsed()}${cost}`;
     st.dataset.tip = 'live';
-    if (!document.hasFocus()) document.title = `⏳ ${state === 'wait' ? T('等你确认') : elapsed()}${cost} · ${baseTitle}`;
+    if (!document.hasFocus()) setTitle(liveTitle(state, cost));
   }
   setInterval(() => { if (meta.busy) (meta.quiet_since ? updateTyping : updateLive)(); }, 1000);
   function lastSentence() {
@@ -1033,7 +1044,7 @@
   }
   function notify(body) {
     if (document.hasFocus()) return;
-    document.title = '● ' + baseTitle;
+    setTitle('● ' + baseTitle);
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
         const n = new Notification(T('远航'), { body, icon: '/static/icon.svg', tag: 'claude-assistant' });
@@ -1041,7 +1052,7 @@
       } catch { /* 忽略 */ }
     }
   }
-  window.addEventListener('focus', () => { document.title = baseTitle; });
+  window.addEventListener('focus', () => setTitle(baseTitle));
 
   // ------------------------------------------------------------------ 顶栏、侧栏状态
   function setMeta(m) {
@@ -1058,7 +1069,7 @@
     }
     $('#title').textContent = m.title || T('新对话');
     baseTitle = (m.title ? m.title + ' - ' : '') + T('远航');
-    if (document.hasFocus() || !document.title.startsWith('●')) document.title = baseTitle;
+    if (document.hasFocus() || !/^(●|⏳)/.test(document.title) || (!m.busy && document.title.startsWith('⏳'))) setTitle(baseTitle);
     const mod = models.find((x) => x.id === m.model) || models.find((x) => x.id === baseModel(m.model)) || { name: m.model, note: '' };
     const btn = $('#model-btn');
     btn.innerHTML = `${esc(mod.name)} <small>${esc(mod.note)}</small>${icon('down')}`;
