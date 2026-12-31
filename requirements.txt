@@ -1,3 +1,4 @@
+# What setup.bat installs for the app itself. The libraries the agent uses in its scripts are listed in app/install_extras.py
 claude-agent-sdk==0.2.205
 anthropic~=2.8.0
 python-dotenv~=1.2.4
