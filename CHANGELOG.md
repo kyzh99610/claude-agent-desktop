@@ -1,8 +1,15 @@
-**English** | [中文](CHANGELOG.zh-CN.md)
+**English** | [中文](docs/CHANGELOG.zh-CN.md)
 
 # What's new
 
 Full notes for each version are on the [releases page](https://github.com/kyzh99610/farsail/releases).
+
+## 1.4.1
+
+- **A tidier folder**: only `setup.bat` (install) and `gui.bat` (open the app) stay at the top. Command-line chat, batch processing and the environment check moved into `cli`, and the self-test into `dev`. If you made shortcuts to them, make them again
+- **Updates leave your batch instructions alone**: every update used to put the built-in text back into `batch/prompt.txt`. From this version on, updates don't touch the `batch` folder
+- The first time you use batch processing, it creates the folder with example instructions in your language and opens it for your files. That first run costs nothing
+- Command-line windows show the new name too
 
 ## 1.4.0
 

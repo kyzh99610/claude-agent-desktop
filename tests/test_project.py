@@ -37,7 +37,7 @@ class Code(unittest.TestCase):
 
     def test_bat_files_use_windows_line_endings(self):
         """.bat 必须是 Windows 换行（不然双击时命令会被拆错）"""
-        for f in sorted(ROOT.glob("*.bat")):
+        for f in sorted([*ROOT.glob("*.bat"), *(ROOT / "cli").glob("*.bat"), *(ROOT / "dev").glob("*.bat")]):
             with self.subTest(file=f.name):
                 data = f.read_bytes()
                 self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
@@ -100,7 +100,7 @@ class NothingPrivate(unittest.TestCase):
 
 class Docs(unittest.TestCase):
     """GitHub 页面：首页短、说明书在 docs 里；文件之间的链接、小标题的跳转、图片都要对得上"""
-    PAGES = ("README.md", "README.zh-CN.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "CHANGELOG.zh-CN.md",
+    PAGES = ("README.md", "README.zh-CN.md", ".github/SECURITY.md", ".github/CONTRIBUTING.md", "CHANGELOG.md", "docs/CHANGELOG.zh-CN.md",
              "docs/guide.md", "docs/guide.zh-CN.md")
 
     @staticmethod
@@ -136,7 +136,7 @@ class Docs(unittest.TestCase):
 
     def test_changelog_covers_this_version(self):
         import updater
-        for page in ("CHANGELOG.md", "CHANGELOG.zh-CN.md"):
+        for page in ("CHANGELOG.md", "docs/CHANGELOG.zh-CN.md"):
             self.assertIn(f"## {updater.VERSION}\n", (ROOT / page).read_text(encoding="utf-8"), page)
 
     def test_download_link_matches_the_release_script(self):

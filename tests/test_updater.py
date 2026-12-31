@@ -73,12 +73,12 @@ class Versions(unittest.TestCase):
 class Paths(unittest.TestCase):
     def test_safe_paths(self):
         for good in ("app/gui.py", "README.md", ".env.example", ".gitignore", ".github/workflows/tests.yml",
-                     "batch/input/示例-省钱小贴士.txt", "docs/screenshots/a.png", "tests/test_x.py"):
+                     "cli/batch.bat", "docs/screenshots/a.png", "tests/test_x.py"):
             self.assertTrue(updater.safe_path(good), good)
         for bad in ("../x.py", "app/../../x", "/etc/passwd", "C:/Windows/x", "C:x", "app\\gui.py", "a//b", "./a",
                     ".env", ".env.local", ".venv/Scripts/python.exe", ".venv-tools/x", ".claude-home/settings.json",
                     ".claude-private/gui-token", ".CLAUDE-PRIVATE/x", "workspace/a.txt", "logs/gui.log", ".git/config",
-                    ".tools-node/node.exe", "node_modules/x", "batch/state.json", "batch/output/a", "batch/input/mine.txt",
+                    ".tools-node/node.exe", "node_modules/x", "batch/state.json", "batch/output/a", "batch/input/mine.txt", "batch/prompt.txt",
                     "app/con.py", "app/NUL", "app/x.", "app/ x.py", "WORKSP~1/CLAUDE.md", ".CLAUD~1/gui-token",
                     "app/x.py:stream", ""):
             self.assertFalse(updater.safe_path(bad), bad)
@@ -224,7 +224,7 @@ class Apply(Base):
 
     def test_files_are_replaced_and_user_data_is_untouched(self):
         new = {**BASE, "app/gui.py": b"print('new gui')\n", "app/new.py": b"new", "README.md": b"new readme"}
-        self.stage_release(new, removed=["tests/test_gone.py", "notes-never-shipped.txt", "batch/prompt.txt"])
+        self.stage_release(new, removed=["tests/test_gone.py", "notes-never-shipped.txt"])
         pip = mock.Mock(return_value=(True, ""))
         res = updater.apply(self.root, self.stage, pip=pip)
         self.assertTrue(res["ok"])

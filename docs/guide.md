@@ -38,7 +38,7 @@ Everything the app does, in detail. Button names are in English with the Chinese
    - Copy the key right away. You can't see it again after closing the dialog.
 4. Double-click **Farsail** on the desktop (setup creates this shortcut, named 远航 when the app is in Chinese; otherwise double-click `gui.bat`). The settings window opens the first time. Paste the key and click "Verify and save" (验证并保存). Verification is free.
 
-To check that everything works, double-click `check.bat`. The first 6 checks are free (check 6 looks at the extra tools); check 7 sends one real request for about 1 cent.
+To check that everything works, double-click `cli/check.bat`. The first 6 checks are free (check 6 looks at the extra tools); check 7 sends one real request for about 1 cent.
 
 **Updating (automatic from v1.2.0)**: once a day the app checks GitHub for a new version. If there is one, it's downloaded in the background and installed the next time you open the app (about 10–20 seconds; the window opens by itself). When "New version … is ready" shows at the bottom left, you can also click "Update now" (现在更新) to install it right away. To turn automatic updates off, go to Settings → More settings → Updates, and click "Check now" (现在检查) when you want. v1.1.0 and earlier don't have this yet, so update those once by hand: close the app, copy the new files over the old ones, then double-click `setup.bat`. Copies downloaded with git don't update themselves; use `git pull`.
 
@@ -192,10 +192,10 @@ Settings → More settings shows how much space the snapshots take. In a project
 
 | File | What it does |
 |---|---|
-| `chat.bat` / `resume.bat` | Command-line chat (same settings as the app) / continue the last chat. Ctrl+C in the command-line version exits the whole program (it can't stop just one turn); double-click `resume.bat` to continue |
-| `batch.bat` | Batch processing at half price: put files into `batch/input/`, write the instructions in `batch/prompt.txt`, results go to `batch/output/`. `batch/input/` contains one sample file (示例-省钱小贴士.txt); delete it before processing your own files. Failed files get a reason in the results |
-| `check.bat` | Check the environment |
-| `test.bat` | Self-test: hundreds of checks (security rules, spending caps, snapshots and undo, error messages, the app backend…). It doesn't contact Anthropic, costs nothing, and leaves nothing in your chat history or logs. Run it after changing code or updating |
+| `cli/chat.bat` / `cli/resume.bat` | Command-line chat (same settings as the app) / continue the last chat. Ctrl+C in the command-line version exits the whole program (it can't stop just one turn); double-click `resume.bat` to continue |
+| `cli/batch.bat` | Batch processing at half price. The first run creates the `batch` folder and opens it: put files into `batch/input/`, write the instructions in `batch/prompt.txt`, then run it again. Results go to `batch/output/`. Failed files get a reason in the results |
+| `cli/check.bat` | Check the environment |
+| `dev/test.bat` | Self-test: hundreds of checks (security rules, spending caps, snapshots and undo, error messages, the app backend…). It doesn't contact Anthropic, costs nothing, and leaves nothing in your chat history or logs. Run it after changing code or updating |
 | `setup.bat` | Install or repair (safe to rerun) |
 
 ---
@@ -349,18 +349,17 @@ For demanding one-off work use Opus; for large or repeated runs Sonnet is better
 No. It doesn't save money on your few words: every turn already carries tens of thousands of tokens of instructions and history, and your message is a tiny part. Its value is making vague requests clear so the agent gets it right the first time, with fewer detours and less rework — that's where the real saving is. Use it for long, casual requests with many requirements; send "what is 5 squared" directly.
 
 **The window doesn't open**
-Look at `logs/gui.log`, or run `check.bat` first.
+Look at `logs/gui.log`, or run `cli/check.bat` first.
 
 ---
 
 ## Folder layout
 
 ```
-gui.bat                 Desktop app (recommended)
-chat.bat / resume.bat   Command-line chat / continue the last chat
-batch.bat               Batch processing (half price)
-check.bat / setup.bat   Check the environment / install or repair
-test.bat                Self-test (free): makes sure changes didn't break security rules and spending caps
+setup.bat               Install or repair
+gui.bat                 Open the app
+cli/                    Command line: chat.bat, resume.bat (continue the last chat), batch.bat (half price), check.bat (check the environment)
+dev/test.bat            Self-test (free): makes sure changes didn't break security rules and spending caps
 tests/                  The self-tests
 .env                    Your settings and API key (never share it; not committed to git)
 app/                    Code: gui.py backend, gui/ frontend, common.py config, ledger.py accounting, snapshots.py snapshots
