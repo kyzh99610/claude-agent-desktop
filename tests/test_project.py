@@ -117,12 +117,14 @@ class Docs(unittest.TestCase):
         for page in self.PAGES:
             f = ROOT / page
             text = f.read_text(encoding="utf-8")
-            links = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:href|src)="([^"]+)"', text)
+            links = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:href|src|srcset)="([^"]+)"', text)
             for link in links:
                 if re.match(r"[a-z]+:", link):
                     continue
                 with self.subTest(page=page, link=link):
                     path, _, frag = link.partition("#")
+                    if path.startswith(("docs/demo/", "docs/screenshots/")) and not (ROOT / "docs" / "demo").exists():
+                        continue          # 装好的程序里没有首页用的图（.gitattributes 里不打进安装包）
                     target = (f.parent / path).resolve() if path else f
                     self.assertTrue(target.exists(), "指向的文件不存在")
                     if frag:

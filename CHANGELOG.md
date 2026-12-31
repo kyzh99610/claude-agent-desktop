@@ -4,6 +4,21 @@
 
 Full notes for each version are on the [releases page](https://github.com/kyzh99610/claude-agent-desktop/releases).
 
+## 1.3.7
+
+**Limits no longer end a task**
+- At your daily cap, the task pauses and continues after midnight. The queue is kept; it used to be dropped. Raise the cap in Settings and it continues within seconds
+- At a Console spend limit, the app says when it resets, links to the page where you can raise it, and continues by itself if that is within a day
+
+**Fewer wasted steps**
+- The agent can read long command output that was saved to a file. The app's own security rule used to block that
+- Code that contains a function called `shutdown` is no longer blocked as a shutdown command
+- A command may run for up to 30 minutes instead of 10, so long tests and recordings aren't cut off
+- When a documentation server can't be reached, your first message no longer waits up to 30 seconds
+
+**Small windows**
+- The goal bar takes two rows instead of three, the chat title is readable while the agent works, and a new chat opens at the top
+
 ## 1.3.6
 
 **Long tasks survive trouble**

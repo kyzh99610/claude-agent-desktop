@@ -107,6 +107,7 @@ PREFIX_TOKENS = 13_000
 APPROVAL_IDX = 4                    # wanted_params() 里审批模式的位置（只切换审批模式时只改这一项）              # 系统提示 + 工具说明（实测约 1.3 万，各个对话共用，压缩不掉）
 JOURNAL_EVERY = 10                  # 干活时每隔几秒把“做到哪了”记到磁盘（recovery.py）
 AUTO_WAIT = (60, 120, 300, 600, 900, 1800)     # 断网、服务器繁忙停下后，隔多久自动接着做（一直没进展就越等越久）
+LIMIT_WAIT = 25 * 3600     # 消费上限、每日上限在这么久以内会恢复的，到时候自动接着做；更久的留着等你点
 AUTO_TRIES, AUTO_TOTAL = 10, 30     # 连续这么多次一点进展都没有、或者一件事一共接了这么多次：不再自动接
 RESUME_HEAD = "（接着做："            # 发给模型的“接着做”开头；重新打开对话时按它认出来，不显示整段说明
 QUIET_AFTER = 45                    # 服务器这么多秒没有任何回应，就在“思考中”旁边说一声
@@ -865,6 +866,11 @@ def usd(v: float) -> str:
     return f"${v:.2f}" if v >= 0.1 or v == 0 else f"${v:.3f}" if v >= 0.01 else f"${v:.4f}"
 
 
+def next_midnight() -> float:
+    """今晚零点（多留半分钟）：每日上限从这时起重新算"""
+    return dt.datetime.combine(dt.date.today() + dt.timedelta(days=1), dt.time(0, 0, 30)).timestamp()
+
+
 def resume_why(p: dict) -> str:
     """告诉模型为什么断的（发给模型的话，不翻译）。"""
     if p["kind"] == "crash":
@@ -970,6 +976,7 @@ def clean_user_text(text: str) -> str:
 class Runner:
     job = None      # 沙盒里的 Claude 程序所在的“作业”（sandbox.contain）
     saving = False  # 这一轮说完了，正在存档
+    fail_until, fail_limit = 0.0, ""      # 因为上限停下的：几时恢复；是哪种上限（console：Anthropic 那边的；day：你设的每日上限）
     paused: dict | None = None    # 没做完、等着接着做的事（recovery.py）：断网停下的到时间自动接着做，死机断掉的等你点
     frozen = False                # 程序正在退出：磁盘上记的“没做完的事”不再动
     probing = False
@@ -1229,6 +1236,9 @@ class Runner:
             await self.wait_sandbox()
             # 别的程序重写过的密钥文件会丢掉标记（比如 Claude Code 重写 ~/.claude.json，2026-12-13 安全测试发现）：每次连之前再标一遍（很快）
             await asyncio.to_thread(sandbox.protect_user_secrets, SANDBOX_USER_SECRETS, log)
+        await asyncio.to_thread(common.check_docs, s)
+        if common.DOCS_DOWN:
+            log(f"docs servers unreachable, skipped: {', '.join(sorted(common.DOCS_DOWN))}")
         opts = build_options(s, can_use_tool=self.can_use_tool, resume=self.session_id, stderr=log_stderr)
         # 单个对话的花费上限按整个对话算：重新连接时只给剩下的额度；也不超过这个月、今天剩下的额度
         # （一个 /goal 会在一轮里接着干好几次，中间不经过“发消息前检查”，这里兜底）
@@ -1527,37 +1537,91 @@ class Runner:
         """这一轮因为断网、服务器繁忙停下（Claude 程序自己重试 10 次还是不行）：以前就这么算了，半夜断一次网，
         整晚的活都停在那里。现在先不算结束，隔一会儿自动接着做；目标的预算、每日上限照样管着。"""
         why, self.fail = self.fail, ""
+        until, self.fail_until = self.fail_until, 0.0
+        limit, self.fail_limit = self.fail_limit, ""
         moved, self.moved = self.moved, False
         self.tries = 0 if moved else self.tries
-        if (not why or self.user_stopped or self.interrupted or not self.s.get("auto_resume", True) or self.planning
+        if (not why or self.user_stopped or (self.interrupted and limit != "day") or not self.s.get("auto_resume", True) or self.planning
                 or self.turn_kind != "normal" or not self.last_turn or self.tries >= AUTO_TRIES or self.total_tries >= AUTO_TOTAL
-                or (g and (g.get("status") not in ("active", "stopped") or g.get("by_user")))):
+                or (g and (g.get("status") not in (("active", "stopped", "budget") if limit == "day" else ("active", "stopped"))
+                           or g.get("by_user")))):
             self.tries = self.total_tries = 0
             return False
         self.turn_open = True                # 按“正在做”的样子记下来
         if g:
             g["status"], g["reason"] = "active", ""
+            g.pop("cut", None)
         d = self.journal()
         self.turn_open = False
-        d.update(kind="auto", why=why, live=0.0, next=time.time() + AUTO_WAIT[min(self.tries, len(AUTO_WAIT) - 1)],
-                 since=time.time(), tries=self.tries + 1, total=self.total_tries + 1)
-        self.paused, self.queue, self.queue_run, self.busy = d, [], None, False
+        self.pause_with(d, why, until, limit)
+        d.update(tries=self.tries + 1, total=self.total_tries + 1)
         if g:
             g["status"], g["reason"] = "paused", why
-        log(f"auto resume in {round(d['next'] - time.time())}s: {why} (try {d['tries']})")
+        said = False
         for i in range(len(self.items) - 1, -1, -1):       # “稍后再发一次”+“重试”按钮换成一句：恢复后会自动接着做
             it = self.items[i]
             if it.get("kind") == "user":
                 break
-            if it.get("kind") != "notice":
+            if it.get("kind") != "notice" or it.get("hidden"):
                 continue
-            if it.get("level") == "error":
-                await self.update(i, level="tip", action=None, text=_t("{0}，先停在这里。恢复以后会自动接着做，不用守着。", why))
+            if it.get("level") == "error" or (limit == "day" and it.get("level") == "tip" and not said):
+                said = True
+                if d["kind"] == "auto":
+                    await self.update(i, level="tip", action=None, text=self.pause_text(d))
             elif it.get("label"):                          # “自动重试也没成，原因看下面”：下面那句已经说清楚了
                 await self.update(i, hidden=True)
+        if not said and limit:
+            await self.notice("tip", self.pause_text(d))
         if not self.result_seen:             # 没走到结算（那里会存档）：把做到一半的改动先存上，算 Agent 的，不算成你的
             await asyncio.to_thread(snapshots.snapshot_agent_turn, self.turn, self.last_turn[0])
         await self.sync_journal()
+        return True
+
+    def pause_with(self, d: dict, why: str, until: float, limit: str) -> None:
+        """记下“先停在这里”：断网这类隔一会儿看一次；到了上限的等它恢复，要等一天以上的不自动开始，等你点。"""
+        now = time.time()
+        soon = now + AUTO_WAIT[min(self.tries, len(AUTO_WAIT) - 1)]
+        d.update(kind="auto" if until - now <= LIMIT_WAIT else "later", why=why, live=0.0, limit=limit, since=max(now, until),
+                 cap=self.s.get("daily_cap"),
+                 next=max(until + 60, soon) if until and limit != "day" else until or soon)
+        self.paused, self.queue, self.queue_run, self.busy = d, [], None, False
+        log(f"{d['kind']} resume in {round(d['next'] - now)}s: {why} (try {d.get('tries', 0) + 1})")
+
+    def pause_text(self, d: dict) -> str:
+        if d["limit"] == "day":
+            return _t("{0}，先停在这里。过了零点会自动接着做，排着的也都留着。想现在就接着做，在设置里调高每日上限就行。", d["why"])
+        if d["limit"]:
+            return _t("{0}，先停在这里。{1} 恢复，到时候会自动接着做，不用守着。想现在就接着做：在 {2} 调高上限，再点上面的“现在就试”。",
+                      d["why"], common.clock_time(d["next"] - 60), common.LIMITS_URL)
+        return _t("{0}，先停在这里。恢复以后会自动接着做，不用守着。", d["why"])
+
+    def note_limit(self, text: str) -> None:
+        """这一轮是被 Anthropic 那边的消费上限拦下的：记下几时恢复，收尾时先暂停（hold），不算“出错停下”。"""
+        got = None if self.fail else common.spend_limit(text)
+        if got and got[1]:
+            self.fail, self.fail_until, self.fail_limit = got[0], got[1], "console"
+
+    def note_day_cap(self, hit) -> None:
+        """到了你设的每日上限：这一轮收尾时先暂停，过了零点自动接着做（以前就这么停了，还说“明天会自动恢复”）。"""
+        if hit and hit[0] == "day":
+            self.fail, self.fail_until, self.fail_limit = hit[2], next_midnight(), "day"
+
+    def short_today(self) -> bool:
+        """钱不够是因为今天已经花掉一些（过了零点就够了），不是每日上限本身就太低。"""
+        return self.money_left(new_session=True)[0][1] == _t("今天的额度") and ledger.spent_today() > 0.01
+
+    async def queue_until_tomorrow(self, first: dict, why: str) -> bool:
+        """排着的下一个目标今天的钱不够了：整队留到零点以后再开始。以前嘴上说“留给明天”，其实整队丢掉了。"""
+        if not self.s.get("auto_resume", True) or self.user_stopped:
+            return False
+        self.queue.insert(0, first)
+        self.turn_open = False
+        d = self.journal()
+        self.tries = 0
+        self.pause_with(d, why, next_midnight(), "day")
+        await self.notice("tip", self.pause_text(d))
+        await self.sync_journal()
+        await self.emit_meta()
         return True
 
     def paused_meta(self) -> dict | None:
@@ -1567,12 +1631,14 @@ class Runner:
         g, t = p["goal"], p["turn"] or {}
         text = (shown_goal(g["text"]) if g else t.get("display") or t.get("plan") or t.get("prompt")
                 or (queue_label(p["queue"][0]) if p["queue"] else ""))
-        return {"kind": p["kind"], "why": p["why"], "text": short(text, 200), "goal": bool(g), "last": round(p["at"] * 1000),
+        return {"kind": p["kind"], "why": p["why"], "limit": p.get("limit") or "", "text": short(text, 200), "goal": bool(g), "last": round(p["at"] * 1000),
                 "next": round(p["next"] * 1000), "queued": len(p["queue"]) - (0 if g or p["turn"] else 1),
                 "spent": g.get("spent") if g else None, "here": bool(p["sid"]) and p["sid"] == self.session_id}
 
     def probe(self) -> bool:
         """现在连得上吗（只问一句模型列表，不花钱）。key、额度这类问题不算连不上：接着做，让它报出真正的原因。"""
+        if not self.s["api_key"]:       # 没有 key 时发请求报的是“连不上”，会一直当成断网等下去：接着做，让它说清楚缺 key
+            return True
         import anthropic
         try:
             common.api_client(self.s).with_options(timeout=15, max_retries=0).models.list(limit=1)
@@ -1582,10 +1648,23 @@ class Runner:
             pass
         return True
 
+    def waits_for_limit(self) -> bool:
+        """正在等上限恢复，到时候会自己接着做（最多一天，见 LIMIT_WAIT）"""
+        p = self.paused
+        return p is not None and p["kind"] == "auto" and bool(p.get("limit")) and time.time() < p["next"]
+
     async def auto_tick(self) -> None:
         """到时间了：先看连不连得上，连得上就接着做；还不行就过一分钟再看，最多等 12 小时。"""
         p = self.paused
-        if p is None or p["kind"] != "auto" or self.busy or self.switching or self.probing or time.time() < p["next"]:
+        if p is None or p["kind"] != "auto" or self.busy or self.switching or self.probing:
+            return
+        if p.get("limit") == "day":       # 每日上限：过了零点，或者你在设置里调高了，就接着做
+            if time.time() < p["next"] and self.s.get("daily_cap") == p.get("cap"):
+                return
+            if await asyncio.to_thread(ledger.spend_cap_hit, self.s) or self.paused is not p or self.busy:
+                return
+            p["cap"] = self.s.get("daily_cap")      # 调高以后万一正好断网：按下面的间隔再试，不要每两秒试一次
+        elif time.time() < p["next"]:
             return
         self.probing = True
         try:
@@ -2000,7 +2079,9 @@ class Runner:
         if chained:
             await self.start_queued_goal(nxt["text"], force=bool(nxt.get("force")))
         elif nxt:
-            await self.send(nxt["text"], nxt["files"], nxt.get("display"))     # 先接上下一件事，中间不出现空档
+            hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+            if not (hit and hit[0] == "day" and await self.queue_until_tomorrow(nxt, hit[2])):
+                await self.send(nxt["text"], nxt["files"], nxt.get("display"))     # 先接上下一件事，中间不出现空档
         else:
             self.busy = False
         if self.queue_run and not chained and not self.queue:
@@ -2082,11 +2163,17 @@ class Runner:
         还没到、但剩的钱估计不够做完一个目标（没人看着，做到一半停下就白花了）：也先不开始，留给明天。
         force：你点过“仍然开始”的，不再估钱够不够（花费上限照常查）。"""
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
+        first = {"text": text, "files": [], "goal": True, "force": force}
+        if hit and hit[0] == "day" and await self.queue_until_tomorrow(first, hit[2]):
+            return
         if hit:
             await self.drop_queue(text, f"{hit[1]}。" + ledger.cap_tail(hit, _t("可以在设置里调高每月上限。"),
                                                                         _t("每日上限明天会自动恢复，也可以在设置里调高。")))
             return
         short_of = None if force else await asyncio.to_thread(self.goal_shortfall, True, is_audit(text))
+        if short_of and await asyncio.to_thread(self.short_today) and await self.queue_until_tomorrow(
+                first, _t("今天剩的钱估计不够做完下一个目标")):
+            return
         if short_of:
             await self.drop_queue(text, _t('{0}。没人看着的时候做到一半停下，花的钱就白花了，所以排着的先不开始。', short_of))
             return
@@ -2450,6 +2537,7 @@ class Runner:
         self.result_seen = False
         self.result_ok = False
         self.fail, self.moved, self.turn_open = "", False, True
+        self.fail_until, self.fail_limit = 0.0, ""
         self.goal_in_turn = bool(self.goal and self.goal["status"] == "active")
         self.followup_goal, self.next_followup = getattr(self, "next_followup", None), None
         self.turn_kind = "compact" if prompt.startswith("/compact") else "normal"
@@ -2475,6 +2563,10 @@ class Runner:
             return
         blocked = await self.over_limit(prompt)
         if blocked:
+            hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s) if self.queue else None
+            if hit and hit[0] == "day" and self.s.get("auto_resume", True) and not self.user_stopped:
+                await self.queue_until_tomorrow(self.queue.pop(0), hit[2])
+                self.busy = True        # 只是每日上限到了：你刚发的这句没发出去，排着的留到零点以后
             dropped = list(self.queue)
             self.queue.clear()          # 排队的消息也先不发，不然每条都要提示一遍
             await self.release_buttons(dropped + [{"text": prompt, "display": display}])
@@ -2503,6 +2595,7 @@ class Runner:
         except ResultError as e:
             if not self.result_seen:
                 self.fail = common.is_transient(str(e))
+                self.note_limit(str(e))
                 await self.notice("error", explain_exception(e))
             await self.close_client()       # 进程可能已经退出，下一句话重新连接
         except SandboxNotReady as e:
@@ -2512,7 +2605,9 @@ class Runner:
             log(traceback.format_exc())
             # 干到一半 Claude 程序自己退出了（崩溃、内存不够）：也当成过一会儿能好的，重新连上接着做
             self.fail = common.is_transient(str(e)) or (_t("Claude 程序意外退出")
-                                                        if isinstance(e, ProcessError) and self.live_reqs else "")
+                                                        if isinstance(e, ProcessError) and self.live_reqs
+                                                        and not common.spend_limit(str(e)) else "")
+            self.note_limit(str(e))
             await self.notice("error", explain_exception(e))
             await self.close_client()   # 进程可能坏了，下一句话重新连
         finally:
@@ -2704,6 +2799,7 @@ class Runner:
             hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s, self.live_cost)
             if hit and not self.interrupted and not self.cap_stop_sent:
                 self.cap_stop_sent = True
+                self.note_day_cap(hit)
                 if g and g["status"] == "active":
                     g["status"], g["reason"], g["cut"] = "budget", hit[2], True
                 await self.cap_notice(_t('{0}，这一轮先停下。', hit[1]) + ledger.cap_tail(
@@ -3047,8 +3143,11 @@ class Runner:
                 hit = (await asyncio.to_thread(ledger.spend_cap_hit, self.s)
                        if msg.subtype == "error_max_budget_usd" else None)     # 是哪个上限到了：说清楚
                 text, action = explain_result(msg, self.s["budget"], hit)
+                self.note_day_cap(hit)
                 if msg.subtype != "error_max_budget_usd":
-                    self.fail = common.is_transient(" ".join(msg.errors or []) + " " + (msg.result or ""), msg.api_error_status)
+                    said = " ".join(msg.errors or []) + " " + (msg.result or "")
+                    self.fail = common.is_transient(said, msg.api_error_status)
+                    self.note_limit(said)
                 await self.notice("error", text, action)
 
     async def auto_title(self, sid: str, text: str) -> None:
@@ -5312,6 +5411,9 @@ async def serve(no_window: bool) -> None:
                 log(traceback.format_exc())
             if RUNNER.clients:
                 WATCH.touch(True)
+                continue
+            if RUNNER.waits_for_limit():     # 关着窗口等每日上限、消费上限恢复：下面的 12 小时从恢复以后才开始算，免得等到一半就退出
+                WATCH.last = time.time()
                 continue
             idle = time.time() - WATCH.last
             # 还在干活、或者还有排着的目标时关了窗口：后台接着做完（以前只等 10 分钟就退出，排队的目标全没了）。

@@ -1,4 +1,9 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 *.png binary
+*.webp binary
 *.ico binary
+# GitHub 首页用的图，程序用不到：不打进安装包和自动更新
+docs/demo export-ignore
+docs/screenshots export-ignore
+docs/social-preview.png export-ignore

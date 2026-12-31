@@ -23,7 +23,13 @@
 <a href="CHANGELOG.zh-CN.md">更新记录</a>
 </p>
 
-![目标进行中：上面是预算，下面是计划和排队的任务](docs/screenshots/zh-goal-light.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/demo/zh-dark.webp">
+    <img src="docs/demo/zh-light.webp" width="860" alt="一个目标从头到尾：输入 /goal，Agent 写文件、在浏览器里测试、通过验收，最后写明花费，还能一键撤销">
+  </picture>
+</p>
+<p align="center"><sub>一个目标从头做到尾。加快了速度，数据是演示用的。</sub></p>
 
 Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK），装进了一个普通的聊天窗口。你用大白话说要做什么，它会读写文件、运行命令、上网查资料，杂活交给更便宜的模型。费用走你自己的 Claude API key，比如部分订阅每月附带的 API 额度。
 
@@ -32,7 +38,7 @@ Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK�
 ## 它能做什么
 
 - **长任务能干到底。** 输入 `/goal` 加上你要的结果，它会一直干到验收通过，或者预算用完。可以排好几个目标，放着过夜跑。
-- **断了能接着做。** 断网、服务器繁忙时，它等一会儿自动接上。电脑死机或停电了，下次打开会问你要不要接着做，目标、预算、排队的任务都还在。
+- **断了能接着做。** 断网、服务器繁忙，或者到了每日上限，它等一会儿自动接上。电脑死机或停电了，下次打开会问你要不要接着做，目标、预算、排队的任务都还在。
 - **花钱看得见。** 每一轮都写明花了多少、缓存命中多少。每个对话、每个目标、每天、每月都能设上限。
 - **改错了能撤销。** 每一轮都自动存档，能看到具体改了哪些文件，最近一轮可以一键撤销。
 - **key 不会漏给它。** 命令在 Windows 沙盒里跑，读不到你的 API key、浏览器密码和 SSH 密钥。清空硬盘这类命令一律拦下。
@@ -50,7 +56,7 @@ Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK�
 
 1. **[下载最新版](https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip)**，解压到一个普通文件夹，比如 `C:\Claude助手`。不要放在 OneDrive 同步的文件夹里。
 2. 双击 **`setup.bat`**。电脑上没有 Python 或 Git 的话，它会问你要不要帮你装上。
-3. 打开 [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys) 创建一个 API key：**Scope** 选 **Default**，创建后马上复制，它只显示这一次。
+3. 打开 [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys) 创建一个 API key：**Scope** 选 **Default**，创建后马上复制，它只显示这一次。
 4. 双击桌面上的 **Claude 助手**，粘贴 key，点“验证并保存”。验证是免费的。
 
 以后有新版本会自动装上：程序每天看一次 GitHub，只装带有本项目签名的更新。装不上或者打不开，看[详细安装步骤](docs/guide.zh-CN.md#安装约-5-分钟)和[常见问题](docs/guide.zh-CN.md#常见问题)。
@@ -63,12 +69,9 @@ Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK�
 
 ## 适不适合你
 
-| | |
-|---|---|
-| **适合** | 手里有 API 额度要用，想让长任务自己跑，又想看清楚花了多少 |
-| **不适合** | 主要是聊天，或者边聊边写代码。用 Claude 桌面版或 Claude Code 更好，它们走订阅 |
+**适合**：手里有 API 额度要用，想让长任务自己跑，又想看清楚花了多少。
 
-只能在 Windows 上用。
+**不太适合**：主要是聊天，或者边聊边写代码。用 Claude 桌面版或 Claude Code 更好，它们走订阅。另外，它只能在 Windows 上用。
 
 ## 更多
 

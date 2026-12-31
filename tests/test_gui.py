@@ -366,18 +366,28 @@ class GoalQueue(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.r.busy)
         self.assertEqual(len(self.r.queue), 1)
 
-    async def test_cap_reached_drops_the_whole_queue(self):
-        """到了每日上限：排着的目标都不开始，提示留在当前对话里"""
+    async def test_cap_reached_keeps_the_queue_until_midnight(self):
+        """到了每日上限：排着的目标都不开始，整队留到零点以后（2026-12-31 以前是丢掉，要你第二天重新发）"""
         import ledger
         ledger.record("gui", "x", 25.0, {}, "claude-opus-5-5")
         self.r.queue = [{"text": "目标一", "files": [], "goal": True}, {"text": "目标二", "files": [], "goal": True}]
         await self.finish_current_job()
         self.assertEqual(self.started, [])
-        self.assertEqual(self.r.queue, [])
         self.assertFalse(self.r.busy)
+        self.assertEqual([q["text"] for q in self.r.paused["queue"]], ["目标一", "目标二"])
+        self.assertIn("过了零点会自动接着做", next(i["text"] for i in self.r.items if i["kind"] == "notice"))
+
+    async def test_cap_reached_with_auto_continue_off_lists_them(self):
+        """关掉了自动接着做：还是老样子，都不开始，写清楚是哪几个，第二天好重新发"""
+        import ledger
+        ledger.record("gui", "x", 25.0, {}, "claude-opus-5-5")
+        self.r.s["auto_resume"] = False
+        self.r.queue = [{"text": "目标一", "files": [], "goal": True}, {"text": "目标二", "files": [], "goal": True}]
+        await self.finish_current_job()
+        self.assertEqual((self.started, self.r.queue, self.r.paused), ([], [], None))
         note = next(i["text"] for i in self.r.items if i["kind"] == "notice")
         self.assertIn("2 件事", note)
-        self.assertIn("/goal 目标一", note)          # 写清楚是哪几个，第二天好重新发
+        self.assertIn("/goal 目标一", note)
         self.assertIn("/goal 目标二", note)
 
     async def test_summary_after_the_last_queued_goal(self):

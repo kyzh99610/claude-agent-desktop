@@ -32,7 +32,7 @@ Everything the app does, in detail. Button names are in English with the Chinese
    - the browser tool (Playwright) and the headless Chromium it uses inside the security sandbox (about 290 MB)
    - Anthropic's official skills: Word, Excel, PowerPoint, PDF, web design, document co-authoring, poster design, themes, and making new skills
    - markitdown: turns Word / PowerPoint / Excel / PDF into plain text, so reading documents costs fewer tokens
-3. Create an API key at <https://platform.claude.com/settings/keys>:
+3. Create an API key at <https://platform.claude.com/keys/api-keys>:
    - Pick the right organization at the top left: the one your credits belong to.
    - Click **Create key**. Set **Scope** to **Default** (the default workspace), **not Organization**. **Expires**: "Never" is easiest; if you choose 30 days, the app reminds you before it expires.
    - Copy the key right away. You can't see it again after closing the dialog.
@@ -104,7 +104,7 @@ Example: `/goal Merge the three sales sheets in uploads into one Excel file, sum
 
 - Every time the agent wants to stop, the cheapest model, Haiku, acts as the **judge** (about 0.05 cents each time). It only accepts evidence; "I'm done" without proof doesn't count. If something is missing, the agent is told what and continues. The goal card shows the judge's one-line note to you (for example "No report file yet, asking it to check"); the detailed reasons go only to the model.
 - It stops after at most 10 continuations; at the goal budget (default $10, set in Settings: no new continuation at 90%, immediate stop at 100%); or after 3 stalls in a row on the same thing. Click "Continue goal" (继续目标) for another round of budget and continuations. If it needs information only you have, it asks and continues after your answer. The goal bar at the top shows progress and spend.
-- **You can send /goal while it is busy**: goals queue up, and each one runs in a fresh chat (no leftover context, cheaper). At the daily or monthly cap no new goal starts (the skipped ones are listed by name), so you can queue several before bed and read the results in the morning. To save money, let /goal use Sonnet in Settings: it switches at the start and switches back afterwards.
+- **You can send /goal while it is busy**: goals queue up, and each one runs in a fresh chat (no leftover context, cheaper). At the daily cap nothing new starts: the queue is kept and goes on after midnight. At the monthly cap the rest is dropped and listed by name. So you can queue several before bed and read the results in the morning. To save money, let /goal use Sonnet in Settings: it switches at the start and switches back afterwards.
 - **Automatic check after acceptance** (on by default): the main model sends checkers who get only the deliverable's path, not the reasoning behind it, and verify each claim against code, data and web pages. Every flagged item the main model first opens itself (checkers are wrong sometimes too), then fixes: wrong claims corrected or removed, half-right ones made precise, uncertain ones marked doubtful, with counts at the top.
   - **Default is the deep check** (one deep checker, Sonnet). Standard check = three parallel Haiku checkers (about $0.3 per report). In paired runs on 4 features (2026-11-20), after a deep check 12% of items still needed fixing (9 of 78) versus 30% after a standard check (21 of 69); deep was better in every pair. Sonnet and Opus as deep checker were about equal (15% vs 16%) and Sonnet costs less than half, so Sonnet is the default (a full check is about $0.7–1.3; Opus about $1.6–2.2).
   - If there isn't enough budget for a deep check (Sonnet needs $1.5 left, Opus $2.5), it falls back to the standard check; with less than that ($0.5 with Haiku checkers) it skips checking.
@@ -112,7 +112,7 @@ Example: `/goal Merge the three sales sheets in uploads into one Excel file, sum
   - Tasks without factual claims (a table, a one-line code fix) skip checking by themselves.
   - Checking reduces errors; it does not make a report error-free. In one recheck, 43 of 119 already-checked items still needed partial correction. Check important conclusions yourself.
   - Checking cost counts toward the goal budget. A "Stop checking" button only stops the check. If checking was cut short, the goal still counts as done and the card offers "Finish the check" (补上核对) or, if the checkers already finished, "Continue fixing" (接着改), which doesn't pay for the checkers again.
-- **Cost estimate before starting**: based on what this model's recent goals usually cost (median, needs at least 3), it asks "start anyway?" when today's or this month's remaining credit is lower. Queued goals nobody is watching are held for tomorrow instead of stopping halfway. A goal stopped by a cap is labelled so and lists the files it already wrote.
+- **Cost estimate before starting**: based on what this model's recent goals usually cost (median, needs at least 3), it asks "start anyway?" when today's or this month's remaining credit is lower. Queued goals nobody is watching wait until after midnight instead of stopping halfway. A goal stopped by a cap is labelled so and lists the files it already wrote.
 
 **Why /audit splits the work**: on 2026-11-30 / 12-01 the assistant reviewed an old version of its own code alone and fully found only 6 of 21 known problems, though none of its 31 reported items was wrong: precise, but it misses things, mostly hidden in "checked, no problem" sections or in chains across files. In a scored test on 2026-12-03 (same two answer keys), /audit fully found 5 of 10 security problems (3 partly; one reviewer alone: 3 + 1) and 6 of 11 money problems (1 partly; alone: 5 + 1). None of its 50 items was false. It costs about $10 and half an hour per review, three times the money and twice the time of a single reviewer, and both missed 6, so don't rely on it alone for important code.
 
@@ -127,7 +127,7 @@ Example: `/goal Merge the three sales sheets in uploads into one Excel file, sum
 - **Saving tips** based on your usage
 - **Per-turn request details** ("Request details" (请求明细) at the end of each turn): how many requests the turn made, main model or helper, which model, input / cache read / cache write / output, hit rate, time to first token, tokens per second, cost; where the money went and how much the cache saved. Cache writes are priced by their real tier (1-hour = 2× input price, 5-minute = 1.25×)
 
-Numbers are estimated locally from official prices and only cover this app. Your [Console bill](https://platform.claude.com/cost) is what counts. If they differ, click "Calibrate from the web balance" (按网页余额校准) in the dashboard and enter the remaining balance shown on the web; from then on the display and the caps use the real figure. The spend at the bottom left refreshes with the ledger (the command-line version and batch jobs count too).
+Numbers are estimated locally from official prices and only cover this app. Your [Console bill](https://platform.claude.com/spending/cost) is what counts. If they differ, click "Calibrate from the web balance" (按网页余额校准) in the dashboard and enter the remaining balance shown on the web; from then on the display and the caps use the real figure. The spend at the bottom left refreshes with the ledger (the command-line version and batch jobs count too).
 
 > The Console home page's "spent this month / balance" is nearly real-time; the Cost page says "Data as of …" and lags an hour or two. Calibrate with the balance.
 
@@ -174,13 +174,15 @@ Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku
 | What happened | What the app does |
 |---|---|
 | The network drops, or Anthropic's servers are overloaded | The Claude program retries 10 times. If that fails, the task pauses and a bar at the top counts down to the next try: 1 minute at first, up to 30 minutes when nothing gets through. A free request checks the connection first, so waiting costs nothing. "Try now" skips the wait and "No thanks" ends it. The goal budget and the daily cap still apply. It gives up after 10 tries in a row without progress, or 12 hours, and then waits for you |
+| Your daily cap is reached | The task pauses, the queue is kept, and both go on after midnight. To go on now, click "Raise the cap" (调高上限) in the bar: it continues within seconds of saving a higher cap |
+| A spend limit you set in the Console is reached | The bar shows when it resets and links to the page where you can raise it. If that is within a day, the task goes on by itself; otherwise it waits for you |
 | The PC freezes, loses power, or the app is killed | While it works, the app saves every 10 seconds what it is doing, what it has spent and what is queued. The next time you open it, a bar offers "Continue" (接着做). It never starts by itself, so nothing is spent before you say so. The agent is told that the last steps may be half done and checks the files first |
 | You switch to another chat while it is waiting | It stops counting down and waits for you to click "Continue" |
 | You send a message in that chat | Your message goes first. A paused goal shows as stopped, and you can continue it |
 | A power cut damaged the snapshots | They are repaired the next time the app opens or saves. At worst the last save is lost; your own files aren't touched |
 | The app window says it isn't running | Double-click the desktop icon. The window you still have open reconnects by itself |
 
-Turn automatic continuing off in Settings → More settings → "Outages and crashes" (断网和死机). A wrong key, no credit or a reached cap doesn't count as an outage: those stop right away and say why.
+Turn automatic continuing off in Settings → More settings → "Outages, crashes and limits" (断网、死机、到了上限). A wrong key, no credit or the monthly cap doesn't count as an outage: those stop right away and say why.
 
 ### Disk space and problem reports
 
@@ -219,7 +221,7 @@ Settings → More settings shows how much space the snapshots take. In a project
 | Per-chat spending cap (default $20, enforced by the Claude program itself, helper spend included, stops on the spot in tests); messages after the cap are refused without another request | A chat costs at most a little over $20 (for reference: one medium code review with Opus is about $1.7) |
 | /goal budget (default $10, at most the per-chat cap): no continuation at 90%, immediate stop at 100%; at most 10 continuations, stop after 3 stalls in a row | Goals can't run forever |
 | Monthly cap (defaults to the monthly credit): once the app has spent this much this month, no new messages; a reminder at 80% | Spending doesn't spill onto the bank card linked in the Console |
-| Daily cap (default $20, 0 = no limit): at today's cap no new messages, the running goal stops, queued goals don't start; resets the next day. Today's spend is shown at the bottom left | One day can't eat a big part of the month |
+| Daily cap (default $20, 0 = no limit): at today's cap no new messages; the running goal and the queue pause and go on after midnight. Today's spend is shown at the bottom left | One day can't eat a big part of the month |
 | Auto titles and environment checks use Haiku | Under 0.01 cents each |
 | Message Batches API | Half price |
 | A warning with the extra cost before changing effort (measured: on Opus it rewrites the conversation part of the cache once; on Haiku it doesn't) | No surprise costs; cheapest right after starting a new chat or compacting |

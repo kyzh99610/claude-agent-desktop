@@ -23,7 +23,13 @@ It works in a folder you choose, shows what every turn costs, and lets you undo 
 <a href="CHANGELOG.md">What's new</a>
 </p>
 
-![A goal in progress: the budget is at the top, the plan and the queue are at the bottom](docs/screenshots/en-goal-light.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/demo/en-dark.webp">
+    <img src="docs/demo/en-light.webp" width="860" alt="A goal from start to finish: you type /goal, the agent writes the files, tests them in a browser, passes the acceptance check, and shows the cost and an undo button">
+  </picture>
+</p>
+<p align="center"><sub>One goal from start to finish, sped up, with made-up data.</sub></p>
 
 Claude Helper runs the same agent as Claude Code (through the Claude Agent SDK) in an ordinary chat window. You ask in plain words. It reads and writes files, runs commands, looks things up on the web, and hands routine work to cheaper models. You pay with your own Claude API key, for example with the monthly API credits included in some Claude plans.
 
@@ -32,7 +38,7 @@ It is an independent open-source project, not made by Anthropic.
 ## What it does
 
 - **Finishes long jobs.** Type `/goal` and what you want. It works until an acceptance check passes or the budget runs out. You can queue several goals and leave them overnight.
-- **Picks up where it left off.** If the network drops or the servers are busy, it waits and continues by itself. If the PC freezes or loses power, it asks whether to continue the next time you open it, with the goal, budget and queue intact.
+- **Picks up where it left off.** If the network drops, the servers are busy or your daily cap is reached, it waits and continues by itself. If the PC freezes or loses power, it asks whether to continue the next time you open it, with the goal, budget and queue intact.
 - **Shows the money.** Every turn shows its cost and cache hit rate. You set limits per chat, per goal, per day and per month.
 - **Lets you undo.** Each turn is snapshotted, so you can see exactly which files changed and take the last turn back with one click.
 - **Keeps your key to itself.** Commands run in a Windows sandbox that can't read your API key, browser passwords or SSH keys. Wiping drives and similar commands are always blocked.
@@ -50,7 +56,7 @@ You need Windows 10 or 11 and about 3 GB of free space. The first install takes 
 
 1. **[Download the latest version](https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip)** and unzip it into an ordinary folder such as `C:\ClaudeHelper`. Don't use a folder that OneDrive syncs.
 2. Double-click **`setup.bat`**. If Python or Git is missing, it offers to install them for you.
-3. Create an API key at [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys). Set **Scope** to **Default** and copy the key; it is shown only once.
+3. Create an API key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys). Set **Scope** to **Default** and copy the key; it is shown only once.
 4. Double-click **Claude Helper** on your desktop, paste the key and click **Verify and save**. Checking the key is free.
 
 New versions install themselves after that: the app checks GitHub once a day and accepts only updates that carry the project's signature. If something doesn't work, see the [detailed install steps](docs/guide.md#install-about-5-minutes) and the [FAQ](docs/guide.md#faq).
@@ -63,12 +69,9 @@ By default a chat stops at $20, a goal at $10 and a day at $20. All of these can
 
 ## Is this for you?
 
-| | |
-|---|---|
-| **A good fit** | You have API credits to use, you want long tasks to run on their own, and you want to see what they cost |
-| **Not a good fit** | You mostly chat or write code interactively. The Claude desktop app and Claude Code are better for that and run on your subscription |
+**Yes**, if you have API credits to use, want long tasks to run on their own, and want to see what they cost.
 
-It runs only on Windows.
+**Probably not**, if you mostly chat or write code interactively. The Claude desktop app and Claude Code are better for that and run on your subscription. Claude Helper also runs only on Windows.
 
 ## Learn more
 

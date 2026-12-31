@@ -351,6 +351,7 @@ html:not([lang^="zh"]) .side-btn { flex: 1 1 calc(50% - 3px); min-width: 0; whit
 .notice.warn { background: var(--warn-soft); border-color: var(--warn-line); }
 .notice.warn > .ic { color: var(--warn); }
 .notice > div { flex: 1; min-width: 0; }
+.notice a:not(.btn) { color: var(--accent); overflow-wrap: anywhere; }
 /* 很长、不带空格的路径、网址、命令：自动折行，不把页面撑出横向滚动条 */
 .notice, .goal-line, .purpose, .q-title, .q-opt { overflow-wrap: anywhere; }
 .decided code { max-width: min(520px, 60vw); }
@@ -758,6 +759,8 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .goal-bar.done b { color: var(--ok); }
 .goal-bar.stopped, .goal-bar.waiting { border-color: var(--warn-line); background: var(--warn-soft); }
 .goal-bar .btn, .goal-bar .icon-btn { flex: none; }
+#resume-bar .goal-text { flex: 1 1 140px; min-width: 60px; }
+#resume-bar .goal-meta { flex: 0 1 auto; white-space: normal; text-align: right; }
 /* 上下文明细：一条按上限算的长条（三种颜色 + 自动压缩的位置），下面是图例和几张小表 */
 .ctx-detail h3 { font-size: 14px; margin: 18px 0 8px; }
 .ctx-sum { margin: 0 0 14px; line-height: 1.7; }
@@ -803,7 +806,10 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .slash-args { font-style: normal; font-weight: 400; color: var(--faint); }
 /* 窄窗口：目标的状态和花费换到第二行显示（以前直接藏掉，“花到上限了 / 卡住了 / 核对没做完”都看不到） */
 @media (max-width: 860px) { .goal-line { margin-left: 0; } .goal-bar { margin: 0 12px 4px; flex-wrap: wrap; row-gap: 2px; }
-  .goal-bar .goal-meta { flex: 1 1 100%; white-space: normal; font-size: 12px; } }
+  .goal-bar .goal-text { flex: 1 1 160px; }
+  /* 状态排到按钮后面，单独占第二行：以前按钮（或者一个孤零零的叉）被挤到第三行 */
+  .goal-bar .goal-meta, #resume-bar .goal-meta { order: 1; flex: 1 1 100%; white-space: normal; text-align: left; font-size: 12px; }
+  .picker-btn small { display: none; } }      /* 模型的说明点开就有：让出地方给对话标题，以前只剩“Build a b…” */
 
 /* 回答里可点击的文件路径 */
 .md code.path-link { cursor: pointer; color: var(--accent); text-decoration: underline dotted; text-underline-offset: 3px; }

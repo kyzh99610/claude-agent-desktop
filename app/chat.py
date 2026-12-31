@@ -21,7 +21,7 @@ try:
     import ledger  # noqa: E402
     import sandbox  # noqa: E402
     import snapshots  # noqa: E402
-    from common import (CLAUDE_HOME, LOGS, PRICES, WORKSPACE, api_error_help, build_options,  # noqa: E402
+    from common import (CLAUDE_HOME, LOGS, PRICES, WORKSPACE, api_error_help, build_options, check_docs,  # noqa: E402
                         command_policy, load_settings, model_price, read_spend_caps, require_api_key)
 
     from claude_agent_sdk import (  # noqa: E402
@@ -426,6 +426,7 @@ async def run_session(resume: str | None = None, first_prompt: str | None = None
             if missing:      # 上次按 Ctrl+C 停下的那一轮没记上：补上（每月、每日上限才算得准）
                 print(_t('{0}  补记了上次中断那一轮没记上的 ${1:.4f}。{2}', GRAY, missing, RESET))
         STATE.session_id = resume
+    check_docs(S)
     options = build_options(S, can_use_tool=can_use_tool, resume=resume, stderr=log_stderr)
     if model:
         # 2026-12-02 审查发现：以前重连（过了午夜、别处又花了钱）时按设置里的默认模型重建，/model 换成 Haiku 的
@@ -523,7 +524,7 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
     elif cmd == "/cost":
         print(_t('  本次对话：${0:.4f}（上限 ${1:g}）', STATE.cost_seen, S['budget']))
         print(f"  {ledger.cycle_summary()}")
-        print(_t("  实际账单：https://platform.claude.com/cost"))
+        print(_t("  实际账单：https://platform.claude.com/spending/cost"))
     elif cmd == "/context":
         cu = await client.get_context_usage()
         point = cu.get("autoCompactThreshold") or S["compact_at"]

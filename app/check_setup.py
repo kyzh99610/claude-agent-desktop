@@ -109,7 +109,7 @@ def main() -> int:
     try:
         ids = {m.id for m in client.models.list()}
     except anthropic.AuthenticationError:
-        print(_t('{0} key 无效（401）。去 https://platform.claude.com/settings/keys 重新创建一个。', BAD))
+        print(_t('{0} key 无效（401）。去 https://platform.claude.com/keys/api-keys 重新创建一个。', BAD))
         return 1
     except anthropic.APIConnectionError as e:
         print(_t('{0} 连不上 Anthropic 服务器：{1}。检查网络或代理。', BAD, e))

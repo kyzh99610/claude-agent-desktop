@@ -953,15 +953,17 @@
 
   // 自动滚动：只有你停在底部附近时才跟着滚
   let stick = true;
+  const hasContent = () => items.some((x) => x && !x.hidden);
   scrollEl.addEventListener('scroll', () => {
-    stick = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 120;
+    stick = !hasContent() || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 120;
     $('#to-bottom').hidden = stick;
   });
   function afterChange() {
-    const hasContent = items.some((x) => x && !x.hidden);
-    $('#welcome').hidden = hasContent;
+    const any = hasContent();
+    $('#welcome').hidden = any;
     updateTyping();
-    if (stick) requestAnimationFrame(() => { scrollEl.scrollTop = scrollEl.scrollHeight; });
+    // 新对话从头看起：窗口矮的时候，滚到底会把标题和前几张卡片滚没了
+    if (stick) requestAnimationFrame(() => { scrollEl.scrollTop = any ? scrollEl.scrollHeight : 0; });
   }
   function updateTyping() {
     const last = [...items].reverse().find((x) => x && !x.hidden);
@@ -1750,7 +1752,7 @@
 
   // ------------------------------------------------------------------ 设置
   const EFFORT_LABELS = { low: T('低'), medium: T('中'), high: T('高'), xhigh: T('很高'), max: T('最高') };
-  async function openSettings(keyFirst = false) {
+  async function openSettings(keyFirst = false, field = '') {
     let s;
     try { s = (await api('/api/settings')).settings; } catch (e) { return toast(e.message, 'error'); }
     if (s.models) models = s.models;
@@ -1771,7 +1773,7 @@
         <div class="set-group">基本</div>
         <div class="set-sec ${keyFirst || !s.key_masked ? 'highlight' : ''}">
           <h3>${icon('key')} API key</h3>
-          <p>在 <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com/settings/keys</a> 创建。Scope 选 Default，创建后马上复制。</p>
+          <p>在 <a href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener">platform.claude.com/keys/api-keys</a> 创建。Scope 选 Default，创建后马上复制。</p>
           <div class="key-now">${keyInfo}</div>
           <div class="row"><input id="k-key" class="input" type="password" placeholder="粘贴新的 key（sk-ant- 开头）" autocomplete="off">
             <select id="k-days" class="input" title="创建 key 时选的有效期，用来提前提醒你">
@@ -1867,8 +1869,8 @@
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，浏览器工具改用无窗口的 Chromium</span></label>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-protect_app_data" type="checkbox" ${s.more.protect_app_data ? 'checked' : ''}><span>保护浏览器和聊天软件的数据（推荐）：沙盒里的 Agent 读不到 Edge、Chrome 等浏览器存的 cookie 和密码，也读不到聊天软件、VS Code、密码管理器的登录信息。你自己用这些软件不受影响；万一哪个浏览器存不住登录状态了，关掉这个试试</span></label>
             <div class="card-tip" style="margin:0 0 10px">现在：${esc(s.sandbox_status || '')}</div>
-            <h4>断网和死机</h4>
-            <label class="switch" style="margin-bottom:10px;font-size:13.5px"><input id="more-auto_resume" type="checkbox" ${s.more.auto_resume ? 'checked' : ''}><span>断网、服务器繁忙停下后，自动接着做（推荐）：隔一会儿看一次，连上了就从断的地方继续；目标预算和每日上限照样管着。电脑死机或断电的，重新打开时会问你要不要接着做</span></label>
+            <h4>断网、死机、到了上限</h4>
+            <label class="switch" style="margin-bottom:10px;font-size:13.5px"><input id="more-auto_resume" type="checkbox" ${s.more.auto_resume ? 'checked' : ''}><span>断网、服务器繁忙停下后，自动接着做（推荐）：隔一会儿看一次，连上了就从断的地方继续。到了每日上限的，过了零点接着做，排着的也都留着；到了 Console 的消费上限、一天以内会恢复的，恢复后接着做。目标预算和每日上限照样管着。电脑死机或断电的，重新打开时会问你要不要接着做</span></label>
             <h4>更新</h4>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-auto_update" type="checkbox" ${s.more.auto_update ? 'checked' : ''}><span>自动更新（推荐）：每天看一次 GitHub 上有没有新版本，有就在后台下载、核对签名，下次打开程序时装上。只换程序自己的文件，你的 key、对话和工作文件夹不动</span></label>
             <div class="card-tip" style="margin:0 0 10px"><span id="update-status">现在：${esc(s.update_status || '')}</span> <button id="update-check" class="btn small">现在检查</button></div>
@@ -1895,6 +1897,7 @@
     });
     settingsNav(m);
     if (keyFirst || !s.key_masked) setTimeout(() => $('#k-key', m).focus(), 50);
+    else if (field) setTimeout(() => { const f = $(field, m); f.scrollIntoView({ block: 'center' }); f.focus(); f.select(); }, 50);
     const zoomNow = String(store.get('zoom', 1));
     m.querySelectorAll('#zoom-seg button').forEach((b) => {
       b.classList.toggle('on', b.dataset.v === zoomNow);
@@ -2334,7 +2337,7 @@
         <div class="u-card"><h2>省钱小贴士</h2><p class="u-sub">根据你的用量</p>${tips(u)}</div>
       </div>
       <div class="u-card viz"><h2>调用记录</h2><p class="u-sub">${L`最近 100 条，每轮对话每个模型一行。想看<b>每一次</b>请求的缓存、用时和花费构成，点 ${`<button class="link" id="to-activity">${T('请求明细')}</button>`}。`}</p><div class="table-scroll">${recentTable(u)}</div></div>
-      <div class="u-note">这些数字由本机记录、按官方价格估算，只统计这套程序的用量。实际扣费以 <a href="https://platform.claude.com/cost" target="_blank" rel="noopener">Console 账单</a> 为准；对不上时点上面的“按网页余额校准”。</div>`;
+      <div class="u-note">这些数字由本机记录、按官方价格估算，只统计这套程序的用量。实际扣费以 <a href="https://platform.claude.com/spending/cost" target="_blank" rel="noopener">Console 账单</a> 为准；对不上时点上面的“按网页余额校准”。</div>`;
     drawDaily($('#daily-chart'), u);
     $('#to-activity').onclick = () => openActivity({ range: usageRange === 'all' ? 'all' : usageRange });
     $('#calibrate').onclick = async () => {
@@ -3110,13 +3113,17 @@
     const p = meta.resume, bar = $('#resume-bar');
     if (!p || meta.busy) { bar.hidden = true; return; }
     const auto = p.kind === 'auto', secs = Math.max(0, Math.ceil((p.next - Date.now()) / 1000));
-    const facts = [auto ? (secs ? L`${p.why}，${clock(secs)} 后自动接着做` : L`${p.why}，正在看能不能连上…`)
+    const facts = [auto && p.limit ? L`${p.why}，${fmtTime(p.next)} 自动接着做` : auto ? (secs ? L`${p.why}，${clock(secs)} 后自动接着做` : L`${p.why}，正在看能不能连上…`)
       : p.kind === 'crash' ? L`${fmtTime(p.last)} 断开（电脑死机、断电或程序被关掉）` : p.why || T('还没接着做')];
     if (p.spent) facts.push(L`已花 ${fmtMoney(p.spent)}`);
     if (p.queued > 0) facts.push(L`还排着 ${p.queued} 件`);
     bar.innerHTML = L`${icon(auto ? 'clock' : 'alert')}<b>${auto ? T('先暂停') : T('上次没做完')}</b><span class="goal-text" title="${esc(p.text)}">${esc(p.text)}</span>
       <span class="goal-meta">${esc(facts.join(' · '))}</span>
-      <button class="btn small primary" data-a="resume_go">${auto ? T('现在就试') : T('接着做')}</button><button class="btn small" data-a="resume_drop">不用了</button>`;
+      ${auto && p.limit === 'day' ? `<button class="btn small primary" data-cap="1">${T('调高上限')}</button>`
+        : (auto && p.limit ? `<a class="btn small" href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener">${T('去调高上限')}</a>` : '')
+          + `<button class="btn small primary" data-a="resume_go">${auto ? T('现在就试') : T('接着做')}</button>`}<button class="btn small" data-a="resume_drop">不用了</button>`;
+    const cap = bar.querySelector('[data-cap]');
+    if (cap) cap.onclick = () => openSettings(false, '#daily-cap');
     bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => { if (send({ type: b.dataset.a })) bar.querySelectorAll('button').forEach((x) => { x.disabled = true; }); });
     bar.hidden = false;
   }

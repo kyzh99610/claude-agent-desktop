@@ -890,7 +890,7 @@ class GoalForecast(WithTempLedger):
         self.assertEqual(self.r.queue, [])
 
     async def test_queued_goals_wait_for_tomorrow(self):
-        """排队的目标没人看着：钱估计不够就先都不开始，列出名字"""
+        """排队的目标没人看着：今天剩的钱估计不够就先都不开始，整队留到零点以后（2026-12-31 以前是丢掉、只列出名字）"""
         self.past_goals(0.9, 1.2, 1.5)
         self.spend_this_month(1.5)
         started = []
@@ -902,12 +902,10 @@ class GoalForecast(WithTempLedger):
         self.r.busy = True
         await self.r.start_queued_goal("目标一")
         self.assertEqual(started, [])
-        self.assertEqual(self.r.queue, [])
+        self.assertEqual([q["text"] for q in self.r.paused["queue"]], ["目标一", "目标二"])
         self.assertFalse(self.r.busy)
         note = next(i["text"] for i in self.r.items if i["kind"] == "notice")
-        self.assertIn("今天的额度只剩", note)
-        self.assertIn("/goal 目标一", note)
-        self.assertIn("/goal 目标二", note)
+        self.assertIn("过了零点会自动接着做", note)
 
 
 class GoalEnd(WithTempLedger):

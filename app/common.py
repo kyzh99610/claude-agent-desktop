@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -448,6 +449,37 @@ def is_workspace_error(text: str) -> bool:
     return "workspace" in low and ("scoped" in low or "anthropic-workspace-id" in low or "not found" in low)
 
 
+LIMITS_URL = "https://platform.claude.com/spending/spend-limits"      # 组织和工作区的消费上限（2026-12 起在这一页）
+
+
+def spend_limit(text: str) -> tuple[str, float] | None:
+    """是不是 Anthropic 那边的消费上限到了（不是本程序的每日 / 每月上限）：是就返回（一句短的说法，几时恢复；不知道是 0）。"""
+    import datetime as dt
+    low = (text or "").lower()
+    if "usage limit" not in low and "spend limit" not in low and "enforced_spend_limit_reached" not in low:
+        return None
+    m = re.search(r"regain access on (\d{4}-\d{2}-\d{2})(?:\s+at\s+(\d{2}:\d{2}))?", text, re.IGNORECASE)
+    tier = "monthly api usage threshold" in low or "enforced_spend_limit_reached" in low
+    when = 0.0
+    try:
+        if m:
+            when = dt.datetime.fromisoformat(f"{m.group(1)}T{m.group(2) or '00:00'}+00:00").timestamp()
+        elif tier:                # 账户等级的上限：每月 1 号 00:00 UTC 重新算
+            n = dt.datetime.now(dt.timezone.utc)
+            when = dt.datetime(n.year + n.month // 12, n.month % 12 + 1, 1, tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        pass
+    return (_t("到了这个账户等级的每月用量上限") if tier else _t("到了这个工作区在 Console 的消费上限")
+            if "workspace" in low else _t("到了 Console 的 API 消费上限")), when
+
+
+def clock_time(at: float) -> str:
+    """时间点写成“12月1日 08:00”（各语言的日期写法在对照表里）"""
+    import datetime as dt
+    t = dt.datetime.fromtimestamp(at)
+    return _t("{0}月{1}日 {2}", t.month, t.day, f"{t:%H:%M}")
+
+
 def _local_time(utc_text: str) -> str:
     """“2026-12-01 at 00:00 UTC” → 换成你电脑的本地时间（“12月1日 08:00”）；看不懂就原样返回。"""
     import datetime as dt
@@ -480,10 +512,17 @@ def api_error_help(text: str, status: int | None = None) -> tuple[str, str | Non
                 "可以去 https://platform.claude.com/settings/billing 查看。")), None
     if is_workspace_error(text or ""):
         return WORKSPACE_HELP, "settings"
-    if "usage limit" in low or "spend limit" in low:
+    limit = spend_limit(text or "")
+    if limit:
+        # 以前一律指到 settings/limits：工作区的上限不在那一页，2026-12-29 有人找了 11 分钟、同一句话发了 4 遍
+        why, at = limit
         m = re.search(r"regain access on ([^.]+)", text, re.IGNORECASE)
-        when = _t('，{0} 恢复', _local_time(m.group(1))) if m else ""
-        return (_t('到了你在 Console 设的 API 消费上限{0}。要接着用，去 https://platform.claude.com/settings/limits 调高上限。', when)), None
+        why += _t('，{0} 恢复', clock_time(at) if at else _local_time(m.group(1))) if at or m else ""
+        if "monthly api usage threshold" in low or "enforced_spend_limit_reached" in low:
+            return _t('{0}。想提高，去 https://platform.claude.com/spending/rate-limits 点“Request tier increase”申请。', why), None
+        if "workspace" in low:
+            return (_t('{0}。要接着用：打开 https://platform.claude.com/spending/spend-limits ，在“Workspace limits”下面选这个工作区，把“Monthly spend limit”调高。', why)), None
+        return _t('{0}。要接着用：打开 https://platform.claude.com/spending/spend-limits ，把“Monthly spend limit”调高。', why), None
     if "organization has been disabled" in low or "organization is disabled" in low:
         return _t("你的 Anthropic 组织被停用了，API 暂时用不了。去 Console 看看有没有通知，或者联系 Anthropic 支持。"), None
     if status == 403 or "does not have permission" in low:
@@ -648,7 +687,10 @@ DELETE_WRAPPERS = {"command", "builtin", "exec", "env", "time", "nohup", "nice",
 FORBIDDEN = [
     # format 只拦“格式化磁盘”（format C:），不拦 PowerShell 的 Format-Table / Format-List 和 git log --format
     (r"(?<![-\w])format(\.com)?\s+[a-z]:|\b(format-volume|clear-disk|initialize-disk|diskpart|bcdedit|vssadmin"
-     r"|cipher\s+/w|shutdown|takeown)\b", _t("磁盘、系统或开关机相关的危险操作")),
+     r"|cipher\s+/w|takeown|(stop|restart)-computer)\b"
+     # shutdown 只拦“当命令用、带参数”的（shutdown /s、['shutdown', '/s']、& shutdown $x）：以前这个词出现就拦，
+     # Agent 改游戏代码里一个叫 shutdown() 的函数，整条命令被当成“关机”拦下（2026-12-28 真实任务里碰到）
+     r"|\bshutdown(\.exe)?[\s,\[(@]+[-/]+\w|(^|[;&|\n({]\s*)shutdown(\.exe)?\s+[$%@]", _t("磁盘、系统或开关机相关的危险操作")),
     (r"\breg(\.exe)?\s+(add|delete|import)\b|\bset-itemproperty\b[^\n]*hk(lm|cu):", _t("修改注册表")),
     (r"\bschtasks\b[^\n]*/create|\bregister-scheduledtask\b", _t("创建开机或定时任务")),
     (r"\bset-executionpolicy\b|\bsetx\b", _t("修改系统设置或永久环境变量")),
@@ -1066,6 +1108,17 @@ def protected_reason(p: Path) -> str | None:
     return None
 
 
+def saved_output(p: Path, sid: str) -> bool:
+    """命令输出太长（超过 BASH_MAX_OUTPUT_LENGTH）时，Claude 程序把全文存进 .claude-home/projects/<文件夹>/<对话>/tool-results/，
+    只给模型看开头，让它自己去读那个文件。以前这里也算“程序自己的文件夹”，一读就被拦：2026-12-27 起的真实任务里
+    存了 38 次、去读 9 次、9 次全被拦，只能把命令重跑一遍。现在放行读和搜，只限这个对话自己的那个文件夹（p 是解析过链接的真实路径）。"""
+    try:
+        parts = p.relative_to((CLAUDE_HOME / "projects").resolve()).parts
+    except (ValueError, OSError):
+        return False
+    return len(parts) >= 3 and bool(sid) and parts[1].lower() == sid.lower() and parts[2] == "tool-results"
+
+
 def _deny(reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
@@ -1078,8 +1131,11 @@ async def guard_paths(input_data, tool_use_id, context):
     - 不能改自动存档用的 .git。"""
     name = input_data.get("tool_name") or ""
     ti = input_data.get("tool_input") or {}
+    sid = str(input_data.get("session_id") or "")
     if name in ("Bash", "PowerShell"):
         verdict, reason = command_policy(ti.get("command", ""), shell="powershell" if name == "PowerShell" else "bash")
+        if verdict == "forbid" and re.search(r"[\\/]tool-results\b", str(ti.get("command") or "")):
+            return _deny(_t("存下来的命令输出在程序自己的文件夹里，用命令读不到。请用 Read 工具打开那个文件（可以用 offset、limit 一段一段看），或者用 Grep 工具在里面搜，不用重跑命令。"))
         if verdict == "forbid":
             return _deny(_t('这条命令被安全规则拦下（{0}）。请换一种更安全的做法；确实需要的话，先向用户解释并请用户自己操作。', reason))
         return {}
@@ -1108,7 +1164,7 @@ async def guard_paths(input_data, tool_use_id, context):
         if re.search(r"\.e\*|\.env|claude-home|sk-ant|anthropic_api_key", pattern, re.IGNORECASE):
             return _deny(_t("不能搜索密钥相关的内容。"))
         for scope in scopes:
-            why = _scope_problem(scope)
+            why = None if name == "Grep" and saved_output(scope, sid) else _scope_problem(scope)
             if why:
                 return _deny(why)
         return {}
@@ -1123,7 +1179,7 @@ async def guard_paths(input_data, tool_use_id, context):
             return _deny(_t("不支持 \\\\?\\ 和网络共享这类特殊路径写法，请用普通路径。"))
         cands = _candidates(raw)
         for p in cands:
-            why = protected_reason(p)
+            why = None if name == "Read" and saved_output(p, sid) else protected_reason(p)
             if why:
                 return _deny(why)
         content = str(ti.get("content") or ti.get("new_string") or ti.get("new_source") or "")
@@ -1446,6 +1502,37 @@ BROWSER_READONLY = [f"mcp__browser__{t}" for t in (
 DOCS_MCP = {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"},
             "mslearn": {"type": "http", "url": "https://learn.microsoft.com/api/mcp"},
             "deepwiki": {"type": "http", "url": "https://mcp.deepwiki.com/mcp"}}
+DOCS_DOWN: set[str] = set()      # 刚才连不上的（check_docs 填），这次连接先不接它们
+
+
+def check_docs(s: dict, wait: float = 1.5) -> None:
+    """连接之前看一眼上面几个网站通不通。Claude 程序会等它们都有结果才开始干活：有一个连不上，
+    发出去的第一句话就要干等将近 30 秒（2026-12-31 实测），以后每次重新连接都再等一遍。平时只花几十毫秒。"""
+    import socket
+    import threading
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    DOCS_DOWN.clear()
+    if not s.get("docs_mcp") or urllib.request.getproxies():     # 走代理上网的，直接连不上不说明问题：不查，靠 MCP_TIMEOUT 兜底
+        return
+    up: set[str] = set()
+
+    def look(name: str, url: str) -> None:
+        u = urlsplit(url)
+        try:
+            socket.create_connection((u.hostname, u.port or (443 if u.scheme == "https" else 80)), timeout=wait).close()
+            up.add(name)
+        except OSError:
+            pass
+
+    todo = [threading.Thread(target=look, args=(k, v["url"]), daemon=True) for k, v in DOCS_MCP.items()]
+    for t in todo:
+        t.start()
+    end = time.monotonic() + wait
+    for t in todo:                                # 查域名可能卡很久，没有自己的时限：到点就不等了
+        t.join(max(0.0, end - time.monotonic()))
+    DOCS_DOWN.update(set(DOCS_MCP) - set(up))
 
 
 def key_helper_command() -> str:
@@ -1650,7 +1737,7 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
             raise UnsafeProjectSettings(hazards)
     # 浏览器工具：沙盒里用无界面 Chromium，跟着 Claude 程序一起在低级别下跑（不放到沙盒外面：那等于开了个口子，
     # Agent 能直接调它的“上传本地文件”“执行代码”）；没装那份 Chromium 时沙盒里就不提供
-    mcp = {**(browser_mcp(sandbox_tmp() if proxy else None) if s["browser"] else {}), **(DOCS_MCP if s.get("docs_mcp") else {})}
+    mcp = {**(browser_mcp(sandbox_tmp() if proxy else None) if s["browser"] else {}), **({k: v for k, v in DOCS_MCP.items() if k not in DOCS_DOWN} if s.get("docs_mcp") else {})}
     allowed = (list(AUTO_ALLOWED) + [f"mcp__{k}" for k in DOCS_MCP if k in mcp]
                + (BROWSER_READONLY if "browser" in mcp else []))
     shell = "PowerShell" if proxy else SHELL_TOOL
@@ -1719,6 +1806,11 @@ def build_options(s: dict, *, can_use_tool=None, resume: str | None = None, stde
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(s["compact_at"]),
             # 省 token：命令输出最多读回 15000 字符（默认 30000）
             "BASH_MAX_OUTPUT_LENGTH": "15000",
+            # 一条命令最多跑 30 分钟（默认 10 分钟）：不让它放到后台跑，录像、完整测试这类慢活常常刚好到 10 分钟被砍掉，
+            # 前面的白跑（2026-12-28、29 的真实任务里 6 次）。具体等多久还是模型自己定，平时默认 2 分钟
+            "BASH_MAX_TIMEOUT_MS": "1800000",
+            # 外接工具最多等 10 秒（默认 30 秒）：平时 0.2 秒就连上，连不上的别拖住你的第一句话
+            "MCP_TIMEOUT": "10000",
             # 关掉遥测、自动更新等非必要联网
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # 只用上面定义的三个便宜帮手，去掉沿用主模型（最贵）的内置通用帮手
