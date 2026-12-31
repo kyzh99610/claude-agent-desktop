@@ -24,15 +24,13 @@ def cubic(p0, c1, c2, p3, n=24):
     return pts
 
 
-def star(cx, cy, r):
-    """四角星：和 SVG 里的曲线一样（控制点比例 0.113 / 0.62 / 0.38 / 0.887）。"""
-    a, b, c, d = 0.113 * r, 0.62 * r, 0.38 * r, 0.887 * r
-    pts = []
-    pts += cubic((cx, cy - r), (cx + a, cy - r + b), (cx + c, cy - r + d), (cx + r, cy))
-    pts += cubic((cx + r, cy), (cx + r - b, cy + a), (cx + r - d, cy + c), (cx, cy + r))
-    pts += cubic((cx, cy + r), (cx - a, cy + r - b), (cx - c, cy + r - d), (cx - r, cy))
-    pts += cubic((cx - r, cy), (cx - r + b, cy - a), (cx - r + d, cy - c), (cx, cy - r))
-    return pts
+def boat():
+    """小帆船：主帆、前帆、船身，和 icon.svg 里的三条路径一样。"""
+    main_sail = cubic((34, 10.5), (43, 20.1), (48.6, 31.1), (50, 43)) + [(34, 43)]
+    jib = cubic((30, 18), (25.8, 28), (20.8, 36.4), (14, 43)) + [(30, 43)]
+    hull = (cubic((52.5, 47), (49.9, 52.2), (45.3, 55), (39.5, 55))
+            + cubic((24.5, 55), (18.7, 55), (14.1, 52.2), (11.5, 47)))
+    return (main_sail, 255), (jib, 204), (hull, 255)
 
 
 def main() -> None:
@@ -48,11 +46,12 @@ def main() -> None:
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=round(16 * k), fill=255)
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     img.paste(grad, (0, 0), mask)
-    draw = ImageDraw.Draw(img)
-    draw.polygon([(x * k, y * k) for x, y in star(30, 28, 15)], fill=(255, 255, 255, 255))
-    draw.polygon([(x * k, y * k) for x, y in star(46, 44.8, 6.8)], fill=(255, 255, 255, 220))
+    for shape, alpha in boat():
+        layer = Image.new("RGBA", (S, S), (255, 255, 255, 0))
+        ImageDraw.Draw(layer).polygon([(x * k, y * k) for x, y in shape], fill=(255, 255, 255, alpha))
+        img = Image.alpha_composite(img, layer)
     img = img.resize((256, 256), Image.LANCZOS)
-    img.save(OUT, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    img.save(OUT, sizes=[(z, z) for z in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
     print("wrote", OUT)
 
 

@@ -9,6 +9,7 @@ Full notes for each version are on the [releases page](https://github.com/kyzh99
 **The app is now called Farsail**
 - Claude Helper is now Farsail (远航 in Chinese). The old name was easy to mistake for Anthropic's own Claude desktop app
 - Automatic updates keep working, and your settings, chats and spending record stay as they are. The desktop icon gets the new name the first time you open this version
+- New icon: a sailboat
 
 **See what it is doing**
 - Before it acts, the agent often writes a sentence about what it found and what comes next. That now shows as text and stays visible when the steps are folded. It used to be folded away under a second "Thought for a few seconds", as if it had thought about the same thing twice

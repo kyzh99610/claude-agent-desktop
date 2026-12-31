@@ -19,6 +19,13 @@ def desktop_dir() -> Path | None:
     return Path(buf.value) if ok and buf.value else None
 
 
+def refresh_icons() -> None:
+    """图标的图案也换了：请 Windows 重新读一次，不然桌面上可能还是记着的旧图案。"""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x1000, None, None)      # SHCNE_ASSOCCHANGED，SHCNF_FLUSH
+
+
 def path_for(desktop: Path, lang: str) -> Path:
     """桌面上已经有其中一个就用它，不再多放一个。"""
     names = NAMES if lang.startswith("zh") else NAMES[::-1]
@@ -37,6 +44,7 @@ def rename_old(desktop: Path, lang: str, root: Path) -> Path | None:
             # 快捷方式里按 UTF-16 存着要打开的程序，前面的内容长短不定：两种对齐都看
             if any(mine in raw[i:].decode("utf-16-le", "ignore").lower() for i in (0, 1)):
                 (desktop / name).rename(new)
+                refresh_icons()
                 return new
         except OSError:
             continue

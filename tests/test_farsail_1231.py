@@ -25,6 +25,9 @@ class Icon(unittest.TestCase):
         self.d = Path(tempfile.mkdtemp(prefix="claude-test-"))
         self.addCleanup(_support.rmtree, self.d)
         self.root = Path(r"C:\some where\Claude API")
+        p = mock.patch.object(shortcut, "refresh_icons")      # 测试不去惊动真的桌面
+        self.refreshed = p.start()
+        self.addCleanup(p.stop)
 
     def names(self):
         return sorted(p.name for p in self.d.iterdir())
@@ -53,6 +56,7 @@ class Icon(unittest.TestCase):
         self.assertIsNone(shortcut.rename_old(self.d, "zh", self.root))
         self.assertEqual((self.d / "Farsail.lnk").read_bytes(), b"mine")
         self.assertIsNone(shortcut.rename_old(self.d / "nowhere", "zh", self.root))
+        self.refreshed.assert_not_called()
 
 
 class OldVersionsStillUpdate(unittest.TestCase):
