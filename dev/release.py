@@ -55,9 +55,9 @@ def build(out: Path, commit: str = "HEAD", key_file: Path = KEY) -> list[Path]:
     git("archive", "--format=zip", "-o", str(zip_path), sha)
     data = zip_path.read_bytes()
     names = updater.check_zip(data)              # 和装的时候同一套检查：发出去的一定装得上
-    # 以前发过、这一版没有了的文件：装更新时删掉（比如改名、删掉的测试，留着会在 test.bat 里出错）
+    # 以前发过、这一版没有了的文件：装更新时删掉（比如改名、删掉的测试，留着会在自检里出错）
     ever = {p for p in git("log", "--format=", "--name-only", "--no-renames", sha).splitlines() if p.strip()}
-    removed = sorted(p for p in ever - set(names) if updater.safe_path(p) and not p.startswith("batch/"))
+    removed = sorted(p for p in ever - set(names) if updater.safe_path(p))
     manifest = {"app": updater.APP_ID, "version": version, "commit": sha, "zip": zip_name, "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "removed": removed}
     raw = json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8")

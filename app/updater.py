@@ -38,7 +38,7 @@ else:                                   # 装更新的进程：不加载 common�
     def _t(key: str, *args) -> str:
         return key.format(*args) if args else key
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 APP_ID = "claude-agent-desktop"          # 改名叫 Farsail 以前的名字。写在签名里，以前的版本靠它认更新：不能改
 NAME = "farsail"                         # 安装包文件名用的
 REPO = "kyzh99610/farsail"               # 1.3.7 及以前是 kyzh99610/claude-agent-desktop，GitHub 会自动跳转
@@ -55,9 +55,10 @@ MAX_FILES = 5000
 MAX_UNPACKED = 300 * 1024 * 1024
 USER_AGENT = "farsail-updater"
 
-# 压缩包里不许出现的地方：你的数据和装好的环境（和 .gitignore 对应）。batch/input 里只许自带的示例
+# 压缩包里不许出现的地方：你的数据和装好的环境（和 .gitignore 对应）。
+# batch 整个是你的：1.4.0 及以前包里带着 batch/prompt.txt，每次更新都把你写的要求换回自带的
 _KEEP = re.compile(r"(?i)^(\.env(?!\.example$)[^/]*|\.venv[^/]*|\.claude-home|\.claude-private|workspace|logs|\.git"
-                   r"|\.tools-[^/]*|node_modules|batch/state\.json|batch/output|batch/input)(/|$)")
+                   r"|\.tools-[^/]*|node_modules|batch)(/|$)")
 _RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$")
 
 
@@ -84,7 +85,7 @@ def safe_path(path: str) -> bool:
     if any(p in ("", ".", "..") or p != p.strip() or p.endswith(".") or _RESERVED.match(p) or re.search(r"~\d", p)
            for p in parts):
         return False
-    if _KEEP.match(path) and not re.match(r"batch/input/示例-[^/]+$", path):
+    if _KEEP.match(path):
         return False
     return True
 

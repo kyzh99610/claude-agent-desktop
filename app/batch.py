@@ -1,6 +1,6 @@
 """批量处理（五折）：双击 batch.bat 运行。
 
-用法：
+用法（batch 文件夹第一次运行时自动建好）：
   1. 把要处理的文件放进 batch/input/（支持 txt、md、csv、json、html、代码文件、PDF、图片）
   2. 在 batch/prompt.txt 里写“对每个文件做什么”
   3. 双击 batch.bat，确认后提交。通常几分钟到 1 小时内完成，最长 24 小时。
@@ -354,7 +354,26 @@ def wait_and_collect(client: anthropic.Anthropic) -> None:
         print(_t("需要留意：\n  ") + "\n  ".join(problems))
 
 
+def first_run() -> bool:
+    """第一次用：建好 batch 文件夹和一份要求（按界面语言），打开给你放文件。这一次不提交、不花钱。
+    以前这些放在安装包里：要求只有中文，自动更新还会把你改过的换回去（2026-12-31 发现）"""
+    if INPUT.exists() or STATE_FILE.exists():
+        return False
+    INPUT.mkdir(parents=True)
+    if not PROMPT_FILE.exists():
+        PROMPT_FILE.write_text(_t("把这份文件总结成 3~5 条要点，每条一句话。最后用一句话说明这份文件适合谁看。") + "\n", encoding="utf-8")
+    print(_t("第一次用，已经建好文件夹：{0}\n  1. 把要处理的文件放进 input\n  2. 在 prompt.txt 里写对每个文件做什么（现在写的是总结要点）\n  3. 再双击一次 batch.bat。提交前会先告诉你大约花多少钱", BATCH_DIR))
+    if os.name == "nt":
+        try:
+            os.startfile(BATCH_DIR)
+        except OSError:
+            pass
+    return True
+
+
 def main() -> None:
+    if first_run():
+        return
     s = load_settings()
     require_api_key(s)
     for d in (INPUT, OUTPUT):
