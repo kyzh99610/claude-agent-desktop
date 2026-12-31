@@ -686,7 +686,7 @@ def explain_exception(e: Exception) -> str:
     if isinstance(e, CLINotFoundError):
         return _t("找不到 Claude 程序。请双击 setup.bat 重新安装。")
     if isinstance(e, ProcessError):
-        return _t('Agent 进程出错：{0}。可以先双击 check.bat 检查环境。', short(e, 200))
+        return _t('Agent 进程出错：{0}。可以先双击 cli/check.bat 检查环境。', short(e, 200))
     low = str(e).lower()
     if "not logged in" in low or "/login" in low:
         return _t("还没有可用的 API key。点左下角“设置”，粘贴你的 key。")

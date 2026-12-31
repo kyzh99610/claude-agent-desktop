@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Setup - Claude Agent
+title Farsail - Setup
 cd /d "%~dp0"
 
 rem Prefer a supported Python (3.14, then 3.13, then 3.12) even when a newer one such as 3.15 is installed:

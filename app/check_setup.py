@@ -144,7 +144,7 @@ def main() -> int:
     if problems:
         print(_t(' 有 {0} 项没通过，按上面的提示处理后再运行一次。', problems))
     else:
-        print(_t(" 全部就绪！双击 gui.bat 打开图形界面（命令行版是 chat.bat）。"))
+        print(_t(" 全部就绪！双击 gui.bat 打开图形界面（命令行版是 cli/chat.bat）。"))
     print("=" * 60)
     return 1 if problems else 0
 

@@ -547,7 +547,7 @@ async def handle_input(client: ClaudeSDKClient, text: str) -> tuple[str, str | N
 def banner() -> None:
     line = "=" * 64
     print(line)
-    print(_t(" Claude Agent —— 用 API 额度运行，不占 Ultra 订阅"))
+    print(_t(" 远航 —— 用 API 额度运行，不占 Ultra 订阅"))
     print(_t(' 主模型 {0}（effort {1}）｜帮手 scout / researcher / worker', S['main_model'], S['main_effort']))
     print(_t(' 工作文件夹 {0}', WORKSPACE))
     print(_t(' 单次对话上限 ${0:g}｜命令审批：{1}｜浏览器工具：{2}', S['budget'], _t('全部放行') if S['approval_mode'] == 'bypass' else _t('智能判断'), _t('开') if S['browser'] else _t('关')))
@@ -646,7 +646,7 @@ def main() -> None:
         sys.exit(1)
     except ProcessError as e:
         # Claude 程序崩溃也补记这一轮（2026-12-11 定时审查发现：以前只有 Ctrl+C 补记，崩溃那一轮的钱不进账本）
-        print(_t('{0}[Agent 进程出错]{1} {2}\n  详细日志：{3}\n  可以先双击 check.bat 检查环境。', RED, RESET, e, STDERR_LOG)
+        print(_t('{0}[Agent 进程出错]{1} {2}\n  详细日志：{3}\n  可以先双击 cli/check.bat 检查环境。', RED, RESET, e, STDERR_LOG)
               + (f"\n  {note}" if (note := backfill_note()) else ""))
         sys.exit(1)
 

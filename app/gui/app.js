@@ -1885,7 +1885,7 @@
             <div class="card-tip" style="margin:0 0 10px"><span id="storage-info">正在算占了多少…</span> <button id="storage-clean" class="btn small" hidden>清理旧存档</button></div>
             <h4>出问题时</h4>
             <div class="card-tip" style="margin:0 0 10px">诊断信息里有版本、系统、设置和最近的日志，没有 key、对话内容和文件路径。 <button id="diag-copy" class="btn small">复制诊断信息</button> <a class="btn small" href="https://github.com/kyzh99610/farsail/issues/new/choose" target="_blank" rel="noopener">${T('去 GitHub 反馈')}</a></div>
-            <h4>批量处理（batch.bat，五折）</h4>
+            <h4>批量处理（cli/batch.bat，五折）</h4>
             <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>
             <h4>额度</h4>
@@ -2528,7 +2528,7 @@
     if (t.hit !== null && t.hit < 0.6 && t.calls > 3) out.push(T('缓存命中率偏低：同一件事尽量在一个对话里连续做完，不要频繁开新对话再重复说明背景。'));
     if (t.hit !== null && t.hit >= 0.8) out.push(T('缓存命中率很高，重复内容只按约 5% 的价格计费，保持这个习惯。'));
     out.push(T('同一件事接着做留在原对话（缓存热着最省）；换一件事就点“新对话”。命中率再高，长对话每次请求也要把全部内容按约 5% 的价重读一遍。'));
-    out.push(T('一大堆文件做同样的事（总结、翻译、提取），用 batch.bat 批量处理，打五折。'));
+    out.push(T('一大堆文件做同样的事（总结、翻译、提取），用 cli/batch.bat 批量处理，打五折。'));
     return `<ul style="margin:0;padding-left:1.2em;font-size:13.5px;line-height:1.8">${out.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
   }
   function recentTable(u) {

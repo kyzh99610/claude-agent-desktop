@@ -708,7 +708,7 @@ FORBIDDEN = [
     (r"\b(rm|rmdir|rd|del|erase|remove-item|ri|mv|move|move-item)\b[^\n]*(^|[\s'\"\\/])\.git([\\/\s'\"]|$)"
      r"|\.git[\\/]+(hooks|config)\b|\bgit\s+config\b[^\n]*core\.(hookspath|fsmonitor)", _t("改动自动存档用的 .git")),
     # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西
-    (r"\.\.[\\/]+(app|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
+    (r"\.\.[\\/]+(app|cli|dev|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
      _t("修改或读取程序自己的文件")),
     (r"(^|[\s'\"=(,])\.\.[\\/]*\*|\.\.[\\/]+\.[^\\/\s]*[*?]", _t("用通配符在程序自己的文件夹里找东西")),
     # Agent 的命令行里有 CLAUDE_CONFIG_DIR（指向程序的配置文件夹），顺着它就能找到 .env
