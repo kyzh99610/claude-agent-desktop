@@ -2,22 +2,22 @@
 
 <p align="center"><img src="app/gui/icon.svg" width="84" alt=""></p>
 
-<h1 align="center">Claude 助手</h1>
+<h1 align="center">远航 Farsail</h1>
 
 <p align="center">
-在你自己的 Windows 电脑上干活的 AI 助手，不会编程也能用。<br>
+在你自己的 Windows 电脑上干活的 AI Agent，用的是 Claude，不会编程也能用。<br>
 它只在你选的文件夹里干活，每一轮花了多少钱都看得见，改错了能撤销。
 </p>
 
 <p align="center">
-<a href="https://github.com/kyzh99610/claude-agent-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/kyzh99610/claude-agent-desktop?label=%E6%9C%80%E6%96%B0%E7%89%88" alt="最新版"></a>
-<a href="https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml"><img src="https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml/badge.svg" alt="自检"></a>
+<a href="https://github.com/kyzh99610/farsail/releases/latest"><img src="https://img.shields.io/github/v/release/kyzh99610/farsail?label=%E6%9C%80%E6%96%B0%E7%89%88" alt="最新版"></a>
+<a href="https://github.com/kyzh99610/farsail/actions/workflows/tests.yml"><img src="https://github.com/kyzh99610/farsail/actions/workflows/tests.yml/badge.svg" alt="自检"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 和 11">
-<a href="LICENSE"><img src="https://img.shields.io/github/license/kyzh99610/claude-agent-desktop" alt="MIT 许可证"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/kyzh99610/farsail" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
-<a href="https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip"><b>下载</b></a> ·
+<a href="https://github.com/kyzh99610/farsail/releases/latest/download/farsail.zip"><b>下载</b></a> ·
 <a href="#安装">安装</a> ·
 <a href="docs/guide.zh-CN.md">使用手册</a> ·
 <a href="CHANGELOG.zh-CN.md">更新记录</a>
@@ -31,9 +31,9 @@
 </p>
 <p align="center"><sub>一个目标从头做到尾。加快了速度，数据是演示用的。</sub></p>
 
-Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK），装进了一个普通的聊天窗口。你用大白话说要做什么，它会读写文件、运行命令、上网查资料，杂活交给更便宜的模型。费用走你自己的 Claude API key，比如部分订阅每月附带的 API 额度。
+远航用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK），装进了一个普通的聊天窗口。你用大白话说要做什么，它会读写文件、运行命令、上网查资料，杂活交给更便宜的模型。费用走你自己的 Claude API key，比如部分订阅每月附带的 API 额度。
 
-这是独立的开源项目，不是 Anthropic 官方出的。
+这是独立的开源项目，不是 Anthropic 官方出的。1.3.7 及以前的版本叫“Claude 助手”。
 
 ## 它能做什么
 
@@ -54,10 +54,10 @@ Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK�
 
 需要 Windows 10 或 11，大约 3 GB 空间。第一次安装大概 5 到 10 分钟，看网速。
 
-1. **[下载最新版](https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip)**，解压到一个普通文件夹，比如 `C:\Claude助手`。不要放在 OneDrive 同步的文件夹里。
+1. **[下载最新版](https://github.com/kyzh99610/farsail/releases/latest/download/farsail.zip)**，解压到一个普通文件夹，比如 `C:\Farsail`。不要放在 OneDrive 同步的文件夹里。
 2. 双击 **`setup.bat`**。电脑上没有 Python 或 Git 的话，它会问你要不要帮你装上。
 3. 打开 [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys) 创建一个 API key：**Scope** 选 **Default**，创建后马上复制，它只显示这一次。
-4. 双击桌面上的 **Claude 助手**，粘贴 key，点“验证并保存”。验证是免费的。
+4. 双击桌面上的 **远航**，粘贴 key，点“验证并保存”。验证是免费的。
 
 以后有新版本会自动装上：程序每天看一次 GitHub，只装带有本项目签名的更新。装不上或者打不开，看[详细安装步骤](docs/guide.zh-CN.md#安装约-5-分钟)和[常见问题](docs/guide.zh-CN.md#常见问题)。
 
@@ -80,7 +80,7 @@ Claude 助手用的是和 Claude Code 一样的 Agent（通过 Claude Agent SDK�
 - [安全说明](SECURITY.md)：保护了什么、保护不了什么、发现漏洞怎么报（英文，末尾有中文）
 - [参与改进](CONTRIBUTING.md)：从源码运行、跑测试、改翻译（英文，末尾有中文）
 
-发现问题，或者缺什么功能，[到这里说一声](https://github.com/kyzh99610/claude-agent-desktop/issues/new/choose)，中文英文都行。
+发现问题，或者缺什么功能，[到这里说一声](https://github.com/kyzh99610/farsail/issues/new/choose)，中文英文都行。
 
 ## 许可证
 

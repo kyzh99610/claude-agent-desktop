@@ -141,8 +141,8 @@ class Docs(unittest.TestCase):
 
     def test_download_link_matches_the_release_script(self):
         import updater
-        name = f"{updater.APP_ID}.zip"
-        self.assertIn('f"{updater.APP_ID}.zip"', (ROOT / "dev" / "release.py").read_text(encoding="utf-8"))
+        name = f"{updater.NAME}.zip"
+        self.assertIn('f"{updater.NAME}.zip"', (ROOT / "dev" / "release.py").read_text(encoding="utf-8"))
         for page in ("README.md", "README.zh-CN.md"):
             self.assertIn(f"https://github.com/{updater.REPO}/releases/latest/download/{name}", (ROOT / page).read_text(encoding="utf-8"), page)
 

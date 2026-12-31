@@ -691,6 +691,10 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .steps-body .tool { margin: 3px 0; }
 .steps-body .tool.nested { margin-left: 18px; }
 .steps-body .decided { margin: 4px 0; }
+.step-note { margin: 10px 0 10px 42px; font-size: 14.5px; line-height: 1.6; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 760px; }
+.steps-body .step-note { margin: 7px 0 5px; padding: 0 10px; font-size: 13.5px; }
+.step-note .wait { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.step-note .wait:has(+ [data-stream]:not(:empty)) { display: none; }
 .think { margin: 3px 0; }
 .think > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); padding: 4px 10px; border-radius: 8px; background: var(--info-soft); }
 .think > summary::-webkit-details-marker { display: none; }

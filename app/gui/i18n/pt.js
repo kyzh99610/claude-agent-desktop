@@ -79,7 +79,7 @@
  "Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。": "O agente lê isto primeiro em toda nova conversa, em qualquer pasta de trabalho. Escreva as regras que você quer que ele sempre siga, uma por linha. Este texto é enviado toda vez, então quanto mais curto, mais barato.",
  "Agent 的计划清单：干长任务时，它会先把要做的事列成几步，做到哪一步就打勾。\n✓ 已完成　● 正在做　○ 还没开始。点这一行可以收起或展开。": "Lista do plano do agente: em tarefas longas, ele primeiro lista o que vai fazer em algumas etapas e marca cada uma ao concluir.\n✓ Concluída　● Em andamento　○ Ainda não começou. Clique nesta linha para recolher ou expandir.",
  "Agent 这一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。": "Os arquivos que o agente criou, modificou ou excluiu no workspace nesta rodada voltam ao que eram. O conteúdo da conversa não é afetado.",
- "Claude 助手": "Claude Helper",
+ "远航": "Farsail",
  "Claude 程序遇到网络断开、服务繁忙这类问题会自己重试。重试成功就不影响结果，也不收钱；连续失败才会在对话里报错。": "Quando o programa Claude encontra problemas como conexão interrompida ou servidor ocupado, ele tenta de novo por conta própria. Uma nova tentativa bem-sucedida não afeta o resultado e não é cobrada; só falhas repetidas mostram um erro na conversa.",
  "Haiku 三个（推荐）：一份约 $0.3": "Três Haiku (recomendado): cerca de $0.3 cada",
  "MCP 是给 Agent 外接的工具。这里的工具都是“按需加载”：平时只占几百 token 的简短说明，Agent 真要用时才把完整说明调出来（像 Claude Desktop 一样）。": "MCP são ferramentas externas para o agente. Todas as ferramentas aqui são \"carregadas sob demanda\": normalmente ocupam apenas uma descrição curta de algumas centenas de tokens, e a descrição completa só é trazida quando o agente realmente as usa (como no Claude Desktop).",
@@ -355,7 +355,7 @@
  "安全的直接做，有风险的才来问你。危险操作一律拦下，每轮自动存档可撤销。": "Ações seguras são feitas direto; só as arriscadas pedem sua aprovação. Ações perigosas são sempre bloqueadas, e cada rodada é salva em um instantâneo, que pode ser desfeito.",
  "完成": "Concluído",
  "官方价格，单位是每百万 token。下面是 1 美元能买多少 token，以及“如果所选时间里的用量全用这个模型”大概要花多少。": "Preços oficiais, por milhão de tokens. Abaixo: quantos tokens $1 compra e quanto custaria, aproximadamente, \"se todo o uso do período selecionado fosse com este modelo\".",
- "官方最久 1 小时。选更久的，助手会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。": "O máximo oficial é 1 hora. Para durar mais, o assistente relê o último pedido pouco antes de o cache expirar para renová-lo (sem gerar resposta), cerca de $0.02 por vez em uma conversa de 100K tokens; se você não voltar, esse dinheiro é perdido. Só a conversa aberta é renovada, com o programa e o sandbox de segurança ligados.",
+ "官方最久 1 小时。选更久的，远航会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。": "O máximo oficial é 1 hora. Para durar mais, o Farsail relê o último pedido pouco antes de o cache expirar para renová-lo (sem gerar resposta), cerca de $0.02 por vez em uma conversa de 100K tokens; se você não voltar, esse dinheiro é perdido. Só a conversa aberta é renovada, com o programa e o sandbox de segurança ligados.",
  "实时花费：边干边按官方价格估算（包括帮手模型），每秒更新；这一轮结束后以实际结算为准。": "Custo em tempo real: estimado pelos preços oficiais enquanto trabalha (incluindo os modelos dos ajudantes) e atualizado a cada segundo; quando a rodada termina, vale o valor realmente apurado.",
  "实测一次约 $10–11，默认 $15": "Cerca de $10–11 por execução nos testes; padrão $15",
  "实际均价 /百万{0}": "Preço médio real / milhão{0}",
@@ -846,7 +846,7 @@
  "连接断开，正在重新连接…": "Conexão perdida, reconectando…",
  "退出方案模式": "Sair do modo plano",
  "选 7 天前的（{0}）": "Selecionar com mais de 7 dias ({0})",
- "选“最新”的，以后助手支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。": "Com “mais recente”, a troca é automática quando o assistente passa a aceitar uma versão nova, pelo preço dela. Para ficar em uma versão, escolha pelo número.",
+ "选“最新”的，以后远航支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。": "Com “mais recente”, a troca é automática quando o Farsail passa a aceitar uma versão nova, pelo preço dela. Para ficar em uma versão, escolha pelo número.",
  "选择其他文件夹…": "Escolher outra pasta…",
  "逐条列出的 {0} +": "{0} detalhados +",
  "速度": "Velocidade",
@@ -913,5 +913,7 @@
  "；超过 {0}K 会提醒你换件事时开新对话": "; acima de {0}K, ele lembra você de abrir uma nova conversa quando mudar de tarefa",
  "🎯 目标达成": "🎯 Meta atingida",
  "🎯 目标达成（核对没做完）": "🎯 Meta atingida (a verificação não terminou)",
- "🖼 图片：{0}": "🖼 Imagem: {0}"
+ "🖼 图片：{0}": "🖼 Imagem: {0}",
+ "正在写进展…": "Escrevendo uma atualização…",
+ "Claude 助手从这一版起改名叫“远航”。设置和对话都没变，桌面图标也换成了新名字": "O Claude Helper agora se chama Farsail. Suas configurações e conversas não mudaram, e o ícone da área de trabalho tem o novo nome"
 };

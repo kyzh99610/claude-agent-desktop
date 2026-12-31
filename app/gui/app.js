@@ -480,9 +480,9 @@
     stick = true;
     afterChange();
   }
-  // 工具调用和思考归进一个可折叠的“工作过程”，聊天区更清爽
-  const isStep = (it) => it && !it.hidden && (it.kind === 'tool' || it.kind === 'thinking' || (it.kind === 'approval' && it.status !== 'pending'));
-  const stepCount = (g) => g.querySelector('.steps-body').children.length;
+  // 工具调用和思考归进一个可折叠的“工作过程”，聊天区更清爽。进展说明不归进去：折叠以后也要看得到
+  const isStep = (it) => it && !it.hidden && (it.kind === 'tool' || (it.kind === 'thinking' && !it.note) || (it.kind === 'approval' && it.status !== 'pending'));
+  const stepCount = (g) => g.querySelectorAll('.steps-body > :not(.step-note)').length;      // 里面偶尔有进展说明，不算一步
   function lastGroup() {
     let el = messagesEl.lastElementChild;
     while (el && el.hidden) el = el.previousElementSibling;
@@ -491,7 +491,7 @@
   function updateGroup(g) {
     if (!g) return;
     const body = g.querySelector('.steps-body');
-    const running = !!body.querySelector('.tool.running, .think.streaming');
+    const running = !!body.querySelector('.tool.running, .think.streaming, .step-note.streaming');
     const tools = body.querySelectorAll('.tool:not(.think-line)').length;
     g.querySelector('summary').innerHTML = L`${running ? '<span class="spin"></span>' : icon('check', 'ok')}工作过程 · ${stepCount(g)} 步${tools ? L`（${tools} 次工具调用）` : ''}${running ? T('，进行中') : ''}${icon('down', 'chev')}`;
   }
@@ -590,6 +590,9 @@
         return h(L`<div class="goal-line ${esc(it.status)}" data-tip="goal_check">${ic}<b>目标验收</b><span>${esc(it.text)}</span></div>`);
       }
       case 'thinking': {
+        // 动手前写给你看的一句“刚发现什么、接下来做什么”：它也放在思考里传回来，以前标成又一个“思考了 N 秒”、还折叠着。
+        // 一般排在工作过程外面；事后才认出来的（思考用量是 0）留在原来的位置
+        if (it.note) return h(`<div class="step-note ${it.streaming ? 'streaming' : ''}" ${it.streaming || (it.text || '').trim() ? '' : 'hidden'}>${it.streaming ? `<span class="wait"><span class="spin"></span>${T('正在写进展…')}</span>` : ''}<span data-stream>${esc((it.text || '').trim())}</span></div>`);
         const label = it.streaming ? T('思考中…') : it.seconds ? L`思考了 ${it.seconds} 秒` : T('思考过程');
         if (!it.streaming && !(it.text || '').trim()) return h(`<div class="tool think-line">${icon('spark')}<span class="tool-text">${label}</span></div>`);
         return h(`<details class="think ${it.streaming ? 'streaming' : ''}"><summary data-tip="think">${it.streaming ? '<span class="spin"></span>' : icon('spark')}${label}</summary><div class="think-text" data-stream>${esc(it.text)}</div></details>`);
@@ -991,7 +994,7 @@
     notifyAsked = true;
     Notification.requestPermission().catch(() => {});
   }
-  let baseTitle = T('Claude 助手');
+  let baseTitle = T('远航');
   // 运行中：状态条和窗口标题显示已用时间和实时花费（借鉴 Copilot / Grok / DeepSeek Harness）
   function elapsed() {
     if (!meta.turn_started) return '';
@@ -1033,7 +1036,7 @@
     document.title = '● ' + baseTitle;
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
-        const n = new Notification(T('Claude 助手'), { body, icon: '/static/icon.svg', tag: 'claude-assistant' });
+        const n = new Notification(T('远航'), { body, icon: '/static/icon.svg', tag: 'claude-assistant' });
         n.onclick = () => { window.focus(); n.close(); };
       } catch { /* 忽略 */ }
     }
@@ -1054,7 +1057,7 @@
       notify(half ? T('目标完成了，但核对没做完') : T('目标完成了！')); toast(half ? T('🎯 目标达成（核对没做完）') : T('🎯 目标达成'), 'ok', 4000);
     }
     $('#title').textContent = m.title || T('新对话');
-    baseTitle = (m.title ? m.title + ' - ' : '') + T('Claude 助手');
+    baseTitle = (m.title ? m.title + ' - ' : '') + T('远航');
     if (document.hasFocus() || !document.title.startsWith('●')) document.title = baseTitle;
     const mod = models.find((x) => x.id === m.model) || models.find((x) => x.id === baseModel(m.model)) || { name: m.model, note: '' };
     const btn = $('#model-btn');
@@ -1150,7 +1153,9 @@
       box.innerHTML = L`<span>已经更新到 v${esc(u.version)}</span>`;
       if (store.get('updated-shown', '') !== u.version) {
         store.set('updated-shown', u.version);
-        toast(L`已经更新到 v${u.version}`, 'ok', 6000);
+        const [a, b] = String(u.from || '').split('.').map(Number);
+        if (a === 1 && b < 4) toast(T('Claude 助手从这一版起改名叫“远航”。设置和对话都没变，桌面图标也换成了新名字'), 'ok', 15000);
+        else toast(L`已经更新到 v${u.version}`, 'ok', 6000);
       }
     } else if (u.state === 'failed') {
       box.innerHTML = T('<span>更新没装上，程序还是原来的版本。详情在 设置 → 更多设置</span>');
@@ -1789,7 +1794,7 @@
         <div class="set-sec">
           <h3>默认模型</h3><p>新对话默认用哪个。每个对话里也可以在右上角临时切换。价格是每百万 token 的输入 / 输出。</p>
           <div class="choices">${s.choices.map((x) => `<label class="choice"><input type="radio" name="model" value="${esc(x.id)}" ${x.id === s.main_model ? 'checked' : ''}><div><b>${esc(x.name)} · ${esc(x.note)}</b><span>${esc(x.price)}</span></div></label>`).join('')}</div>
-          <p class="model-latest">选“最新”的，以后助手支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。</p>
+          <p class="model-latest">选“最新”的，以后远航支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。</p>
           ${[s.main_model, s.goal_model, ...Object.values(s.more)].some((v) => /^claude-/.test(v)) ? L`<button id="all-latest" class="btn small">帮手也一起，全部用最新</button>` : ''}
         </div>
         <div class="set-sec">
@@ -1863,7 +1868,7 @@
     [1, T('1 小时（默认）：适合看一看、想一想再回复')], [2, T('约 2 小时：快过期时自动续 1 次')], [4, T('约 4 小时：最多续 3 次')],
     [8, T('约 8 小时：最多续 7 次')], [0, T('5 分钟：写缓存便宜些，但隔久了回复要重写缓存')],
   ].map(([v, t]) => `<option value="${v}" ${v === s.more.cache_hours ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
-            <div class="card-tip" style="margin:0 0 10px">官方最久 1 小时。选更久的，助手会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。</div>
+            <div class="card-tip" style="margin:0 0 10px">官方最久 1 小时。选更久的，远航会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。</div>
             <label class="switch" style="margin-bottom:8px;font-size:13.5px"><input id="more-idle_compact" type="checkbox" ${s.more.idle_compact ? 'checked' : ''}><span>闲置压缩：对话放着快 1 小时（缓存快过期）就先压缩，回来时不用按 2 倍价重写缓存</span></label>
             <h4>安全</h4>
             <label class="switch" style="margin-bottom:4px;font-size:13.5px"><input id="more-sandbox" type="checkbox" ${s.more.sandbox ? 'checked' : ''}><span>Windows 安全沙盒（推荐）：Agent 的命令在低级别沙盒里跑，读不到 API key；命令改用 PowerShell，浏览器工具改用无窗口的 Chromium</span></label>
@@ -1879,7 +1884,7 @@
             <div class="card-tip" style="margin:0 0 6px">大视频、安装包每改一次就多存一份，最占地方。不存档的文件照样会列在“做好的文件”里，只是不能一键撤销。</div>
             <div class="card-tip" style="margin:0 0 10px"><span id="storage-info">正在算占了多少…</span> <button id="storage-clean" class="btn small" hidden>清理旧存档</button></div>
             <h4>出问题时</h4>
-            <div class="card-tip" style="margin:0 0 10px">诊断信息里有版本、系统、设置和最近的日志，没有 key、对话内容和文件路径。 <button id="diag-copy" class="btn small">复制诊断信息</button> <a class="btn small" href="https://github.com/kyzh99610/claude-agent-desktop/issues/new/choose" target="_blank" rel="noopener">${T('去 GitHub 反馈')}</a></div>
+            <div class="card-tip" style="margin:0 0 10px">诊断信息里有版本、系统、设置和最近的日志，没有 key、对话内容和文件路径。 <button id="diag-copy" class="btn small">复制诊断信息</button> <a class="btn small" href="https://github.com/kyzh99610/farsail/issues/new/choose" target="_blank" rel="noopener">${T('去 GitHub 反馈')}</a></div>
             <h4>批量处理（batch.bat，五折）</h4>
             <div class="more-row"><span>模型</span>${moreSel('batch_model')}</div>
             <div class="more-row"><span>思考深度</span><select id="more-batch_effort" class="input">${s.efforts.map((e) => `<option value="${e}" ${e === s.more.batch_effort ? 'selected' : ''}>${EFFORT_LABELS[e] || e}</option>`).join('')}</select></div>

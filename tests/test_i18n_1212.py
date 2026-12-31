@@ -31,7 +31,7 @@ HAN = re.compile(r"[一-鿿]")
 NEEDS = re.compile("[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef“”‘’]")
 OTHER = [c for c in common.LANGS if c != "zh"]
 # 用户要照着输入的命令词（/review 深度 这类）和桌面快捷方式的名字，翻译里可以留着
-ALLOWED_ZH = re.compile(r"深度|标准|中文|目标：|快捷指令|语言|审代码|Claude 助手|简体中文|繁體中文")
+ALLOWED_ZH = re.compile(r"深度|标准|中文|目标：|快捷指令|语言|审代码|简体中文|繁體中文")
 # 只有简体才这么写的字：繁体中文、日文的译文里出现它们，多半是没翻或翻成了简体
 SIMPLIFIED_ONLY = re.compile(r"[这们设个时对话实说动认读开关选项钮显页网记录换输发进过还让]")
 # HTML 标签（命令行帮助里的 <task> 这种不算）

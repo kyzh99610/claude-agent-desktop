@@ -593,7 +593,7 @@ def require_api_key(settings: dict) -> None:
     if not key:
         # 以前让你去改 .env、还指向 README 里讲别的事的“第 2 步”（2026-12-02 审查发现）：key 在图形界面的设置里填
         print(_t("\n[还没填 API key]"))
-        print(_t("  1. 双击桌面上的“Claude 助手”（或者 gui.bat）"))
+        print(_t("  1. 双击桌面上的“远航”（或者 gui.bat）"))
         print(_t("  2. 在弹出的设置窗口（或左下角“设置”）里粘贴你的 key（sk-ant- 开头），点“验证并保存”"))
         print(_t("  3. 再运行一次。详细步骤见 README.zh-CN.md“安装”的第 3、4 步。"))
         sys.exit(1)
@@ -716,7 +716,7 @@ FORBIDDEN = [
     # 图形界面的本机端口：拿到页面口令就能自己批准自己的操作、改花费上限
     # （端口号单独出现也算，curl 的 127.0.0.1:[18765-18765] 这种网址通配写法以前能绕过；本机地址后面跟通配符的也拦）
     (rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b|(?<!\d){GUI_PORT}(?!\d)"
-     r"|(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[\[{]", _t("访问助手自己的控制台")),
+     r"|(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[\[{]", _t("访问远航自己的控制台")),
     # 存密码、密钥的地方；以及你电脑上 Claude Code 自己的登录信息（~/.claude）
     (r"[\\/]\.(ssh|aws|gnupg|azure|kube|docker|cargo)([\\/]|\b)|\.git-credentials|(^|[\s\\/'\"])[._]netrc\b"
      r"|\.npmrc\b|\.pypirc\b|\.credentials\.json|[\\/]gcloud([\\/]|\b)|[\\/]\.config[\\/]gh\b"
@@ -870,7 +870,7 @@ def command_policy(command: str, shell: str = "bash") -> tuple[str, str]:
         if any(re.search(pattern, t, re.IGNORECASE) for t in texts):
             return "forbid", reason
     if any(_port_hit(t) for t in (cmd, *forms)):
-        return "forbid", _t("访问助手自己的控制台")
+        return "forbid", _t("访问远航自己的控制台")
     walks = [_cd_walk(t) for t in (cmd, *forms)]
     where = "forbid" if "forbid" in walks else "outside" if "outside" in walks else ""
     if where == "forbid":
@@ -1142,7 +1142,7 @@ async def guard_paths(input_data, tool_use_id, context):
     if name in ("WebFetch", "mcp__browser__browser_navigate", "mcp__browser__browser_tabs"):
         url = str(ti.get("url") or "")
         if re.search(rf"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):{GUI_PORT}\b", url, re.IGNORECASE) or _port_hit(url):
-            return _deny(_t("不能打开助手自己的控制页面。"))
+            return _deny(_t("不能打开远航自己的控制页面。"))
         if re.match(r"\s*(view-source:)?file:", url, re.IGNORECASE):
             # 本机文件网址不经过路径检查（file:///…/程序文件夹/.env 以前钩子直接放行，只是浏览器工具自己默认不开）
             return _deny(_t("不能用网址打开本机文件，请用读文件工具（会先检查路径）。"))

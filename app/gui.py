@@ -51,6 +51,7 @@ import keyproxy  # noqa: E402
 import ledger  # noqa: E402
 import recovery  # noqa: E402
 import sandbox  # noqa: E402
+import shortcut  # noqa: E402
 import snapshots  # noqa: E402
 import updater  # noqa: E402
 from aiohttp import WSMsgType, web  # noqa: E402
@@ -1041,6 +1042,8 @@ class Runner:
         self.untitled: str | None = None      # 还没起成标题：用这句话起，成了就清掉
         self.resumed = session_id is not None
         self.think_idx: int | None = None
+        self.msg_block = ""                 # 这条回复里上一块是什么（思考 / 文字 / 工具）
+        self.msg_thinks: list[int] = []     # 这条回复里的思考是第几条
         self.live_cost = 0.0                  # 本轮实时估算的花费（从流式数据算）
         self.live_streams: dict[str, dict] = {}
         self.live_reqs: list[dict] = []       # 本轮每一次模型请求的明细（主模型和帮手的都算）
@@ -2923,10 +2926,20 @@ class Runner:
             kind = ev.get("type")
             block_type = (ev.get("content_block") or {}).get("type")
             delta_type = (ev.get("delta") or {}).get("type")
+            before = self.msg_block
+            if kind == "message_start":
+                self.msg_block, self.msg_thinks = "", []
+            elif kind == "content_block_start":
+                self.msg_block = block_type
             if kind == "content_block_start" and block_type == "thinking":
                 await self.end_thinking()
                 self.think_idx = await self.add({"kind": "thinking", "text": "", "streaming": True,
-                                                 "started": time.time()})
+                                                 "note": before == "thinking", "started": time.time()})
+                self.msg_thinks.append(self.think_idx)
+            elif kind == "message_delta" and no_reasoning(ev.get("usage")):
+                for idx in self.msg_thinks:
+                    if self.items[idx]["text"].strip():
+                        await self.update(idx, note=True)
             elif kind == "content_block_delta" and delta_type == "thinking_delta" and self.think_idx is not None:
                 piece = ev["delta"].get("thinking", "")
                 if piece:
@@ -3748,6 +3761,12 @@ def past_turn_item(t: dict, started: float, latest: str, items: list[dict]) -> d
             **card_files(t.get("files") or [], items), "models": t["models"], "tokens": t["tokens"], "reqs": None}
 
 
+def no_reasoning(usage) -> bool:
+    """这条回复没有真的思考（思考用量是 0）：里面那段“思考”就是写给你看的进展说明。"""
+    d = usage.get("output_tokens_details") if isinstance(usage, dict) else None
+    return isinstance(d, dict) and d.get("thinking_tokens") == 0
+
+
 def history_items(sid: str) -> tuple[list[dict], dict]:
     """重新打开的对话：聊天记录，加上每一轮结束时的小结（花费、改了哪些文件、能不能撤销）。"""
     try:
@@ -3773,6 +3792,7 @@ def transcript_items(sid: str, turns: list[dict], latest: str = "") -> tuple[lis
                 items.extend([past_goal_item(t["goal"]), turn] if t.get("goal") else [turn])
             started = 0.0
     tool_idx: dict[str, int] = {}
+    last_block = this_block = (None, None)      # 上一块、这一块：（哪条回复，什么内容）
     plan: dict[str, dict] = {}
     task_pending: dict[str, dict] = {}
     entries = full_transcript(sid)
@@ -3834,12 +3854,15 @@ def transcript_items(sid: str, turns: list[dict], latest: str = "") -> tuple[lis
                                                                     "cache_creation_input_tokens", "output_tokens"))
                 except (TypeError, ValueError):
                     pass
+            mid = (m.message or {}).get("id")
             for b in content:
+                last_block, this_block = this_block, (mid, b.get("type"))
                 if b.get("type") == "text" and (b.get("text") or "").strip():
                     items.append({"kind": "assistant", "text": b["text"], "html": render_md(b["text"]),
                                   "streaming": False})
                 elif b.get("type") == "thinking" and (b.get("thinking") or "").strip():
-                    items.append({"kind": "thinking", "text": b["thinking"], "streaming": False})
+                    items.append({"kind": "thinking", "text": b["thinking"], "streaming": False,
+                                  "note": bool(mid) and last_block == (mid, "thinking") or no_reasoning(u)})
                 elif b.get("type") == "tool_use":
                     block = ToolUseBlock(id=b.get("id", ""), name=b.get("name", ""), input=b.get("input") or {})
                     if block.name == "TaskCreate":
@@ -4119,7 +4142,7 @@ def os_error_cn(e: Exception) -> str:
             return _t("这种文件没有能打开它的程序。可以点“在文件夹中显示”，自己选程序打开。")
         if no == 2 or win in (2, 3):
             return _t("找不到这个文件或文件夹（可能已经被移走或删掉了）。")
-    return _t("程序内部出了点问题（详情记在 logs/gui.log），再试一次；一直不行就重启助手。")
+    return _t("程序内部出了点问题（详情记在 logs/gui.log），再试一次；一直不行就重启远航。")
 
 
 LAUNCH_CODES: dict[str, float] = {}     # 一次性开窗口码 → 过期时间
@@ -4137,10 +4160,10 @@ def new_launch_code() -> str:
     return code
 
 
-FORBIDDEN_PAGE = (_t("<!doctype html><meta charset='utf-8'><title>Claude 助手</title>"
+FORBIDDEN_PAGE = (_t("<!doctype html><meta charset='utf-8'><title>远航</title>"
                   "<body style='font:15px system-ui;padding:40px;line-height:1.8'>"
-                  "<h3>请从桌面快捷方式「Claude 助手」或 gui.bat 打开</h3>"
-                  "<p>这个页面只给助手自己的窗口用（防止别的程序冒充你操作）。</p></body>"))
+                  "<h3>请从桌面快捷方式「远航」或 gui.bat 打开</h3>"
+                  "<p>这个页面只给远航自己的窗口用（防止别的程序冒充你操作）。</p></body>"))
 
 
 async def index(request: web.Request) -> web.Response:
@@ -5474,7 +5497,7 @@ def keep_awake(on: bool) -> None:
 def message_box(text: str) -> None:
     try:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, _t("Claude 助手"), 0x10)
+        ctypes.windll.user32.MessageBoxW(0, text, _t("远航"), 0x10)
     except Exception:  # noqa: BLE001
         pass
 
@@ -5493,6 +5516,16 @@ def hide_child_consoles() -> None:
         log(f"hide console: {e!r}")
 
 
+def rename_old_shortcut() -> None:
+    """从“Claude 助手”更新上来的：桌面图标换成新名字。换不了不要紧，照常打开。"""
+    try:
+        desktop = shortcut.desktop_dir()
+        if desktop and (new := shortcut.rename_old(desktop, common.UI_LANG, ROOT)):
+            log(f"desktop shortcut renamed: {new.name}")
+    except Exception as e:  # noqa: BLE001
+        log(f"rename shortcut: {e!r}")
+
+
 def main() -> None:
     global PORT
     no_window = "--no-window" in sys.argv
@@ -5508,6 +5541,7 @@ def main() -> None:
         if start_staged_update():
             return
         hide_child_consoles()
+        rename_old_shortcut()
         if not CUSTOM_WS:
             UPLOADS.mkdir(parents=True, exist_ok=True)   # 你自己选的文件夹里，上传时才建
         PORT = pick_port(wait="--restart" in sys.argv)
@@ -5519,7 +5553,7 @@ def main() -> None:
         pass
     except Exception as e:  # noqa: BLE001
         log(traceback.format_exc())
-        message_box(_t('Claude 助手启动失败：\n{0}\n\n详细信息在 logs\\gui.log', short(e, 300)))
+        message_box(_t('远航启动失败：\n{0}\n\n详细信息在 logs\\gui.log', short(e, 300)))
 
 
 if __name__ == "__main__":

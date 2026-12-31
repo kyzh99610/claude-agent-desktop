@@ -61,7 +61,7 @@ if not errorlevel 1 (
   echo.
   echo WARNING: this folder is inside OneDrive. Your API key ^(.env^) and chat history would be synced to the cloud,
   echo and OneDrive locking files often makes the install fail. Better: close this window, move the whole folder
-  echo to a place like C:\ClaudeHelper, and run setup.bat there. Press any key to continue here anyway.
+  echo to a place like C:\Farsail, and run setup.bat there. Press any key to continue here anyway.
   pause >nul
 )
 

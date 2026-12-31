@@ -1,6 +1,6 @@
 [← Back to the front page](../README.md) · **English** | [中文](guide.zh-CN.md)
 
-# Claude Helper: user guide
+# Farsail: user guide
 
 Everything the app does, in detail. Button names are in English with the Chinese label next to some of them.
 
@@ -22,7 +22,7 @@ Everything the app does, in detail. Button names are in English with the Chinese
 - Optional: Node.js LTS (<https://nodejs.org>). Needed for the Word / PowerPoint generators, Office-to-PDF conversion and the browser tool.
 
 **Steps:**
-1. Download this project and unzip it into an ordinary folder (for example `C:\ClaudeHelper`). Do not put it inside a OneDrive-synced folder (Windows 11 syncs the Desktop by default): the key in `.env` and your chats would be uploaded, and OneDrive file locks often break the install.
+1. Download this project and unzip it into an ordinary folder (for example `C:\Farsail`). Do not put it inside a OneDrive-synced folder (Windows 11 syncs the Desktop by default): the key in `.env` and your chats would be uploaded, and OneDrive file locks often break the install.
 2. Double-click `setup.bat`. It installs:
    - the app's own Python environment
    - libraries the agent uses in its scripts: Excel, Word, PowerPoint, PDF, charts, HTML parsing
@@ -36,7 +36,7 @@ Everything the app does, in detail. Button names are in English with the Chinese
    - Pick the right organization at the top left: the one your credits belong to.
    - Click **Create key**. Set **Scope** to **Default** (the default workspace), **not Organization**. **Expires**: "Never" is easiest; if you choose 30 days, the app reminds you before it expires.
    - Copy the key right away. You can't see it again after closing the dialog.
-4. Double-click **Claude 助手** on the desktop (setup creates this shortcut, named Claude Helper when Windows is not in Chinese; otherwise double-click `gui.bat`). The settings window opens the first time. Paste the key and click "Verify and save" (验证并保存). Verification is free.
+4. Double-click **Farsail** on the desktop (setup creates this shortcut, named 远航 when the app is in Chinese; otherwise double-click `gui.bat`). The settings window opens the first time. Paste the key and click "Verify and save" (验证并保存). Verification is free.
 
 To check that everything works, double-click `check.bat`. The first 6 checks are free (check 6 looks at the extra tools); check 7 sends one real request for about 1 cent.
 
@@ -53,7 +53,7 @@ To check that everything works, double-click `check.bat`. The first 6 checks are
 | Left side | New chat (Ctrl+N); search and manage chat history (rename, delete; "Tidy" (整理) next to the search box selects several chats to archive or delete for good, "Older than 7 days" (选 7 天前的) selects old ones, archived chats are at the bottom under "Archived" (已归档)); this month's credit usage; API key expiry reminder; dark mode switch |
 | Top right | Switch model: Opus is the smartest, Sonnet balanced, Haiku the cheapest. Click "Context" (上下文) to change the context size (100K–1M), open the context breakdown, compact now, hand off to a new chat, or toggle idle compaction |
 | Input box | Enter sends. Drag files in or paste screenshots (thumbnails are shown). Type `/` for shortcuts (summarize, translate, polish… editable). **✨ Optimize** (优化) has Haiku rewrite your request more clearly (about 0.005 cents; you see it first and can revert). "Thinking: medium" (思考：中) changes the effort level. You can keep sending while the agent works: messages queue and go out when it's done. "Commands: smart" (命令：智能判断) below the box switches between the two approval modes (smart / allow all), effective immediately |
-| In the chat | Tool calls and thinking fold into "Work · N steps" (工作过程 · N 步); click to see details. In smart mode, risky actions show an approval card (allow / switch to allow-all / refuse with a reason). When it asks you something it offers option buttons. File paths in answers open with one click |
+| In the chat | Tool calls and thinking fold into "Work · N steps" (工作过程 · N 步); click to see details. Before it acts, the agent often writes a sentence about what it found and what comes next; that is shown as text and stays visible when the steps are folded. In smart mode, risky actions show an approval card (allow / switch to allow-all / refuse with a reason). When it asks you something it offers option buttons. File paths in answers open with one click |
 | End of each turn | Cost (hover for a per-model split), cache hit rate and time; the list of changed files (view the diff, open the file); one-click undo of this turn's file changes, or regenerate; a "Retry" (重试) button on errors |
 | Top right "…" | Export to Markdown, rename, pin, delete the current chat |
 | Files (文件) | Files the agent produced and files you uploaded; click to open |
@@ -74,7 +74,7 @@ To check that everything works, double-click `check.bat`. The first 6 checks are
 - **Mid-task notes**: when it drifts or you want to add a requirement, no need to stop and start over. Type and press Ctrl + Enter, or click "Tell it now" on a queued message: it reads the note as soon as the current step is done. If it is already writing the final answer, the note goes out as the next message. Notes are marked in the chat, and /goal acceptance takes them into account. Plain Enter still queues; queued messages can be put back in the input box with "Edit".
 - **Up arrow recalls what you sent**: in an empty input box, ↑ brings back the previous message, ↓ goes forward again (stored on this PC only).
 - **Search in Settings**: type at the top of the Settings window ("cache", "limit"…) to keep only the matching settings, including those under More settings; the tabs next to it jump to a group.
-- **Always the latest model**: the default model, helpers and checkers can be set to "Latest Opus", "Latest Sonnet" or "Latest Haiku", which switch by themselves when the assistant adds support for a newer version (at that version's price). To stay on one version, pick it by number. The button under Settings → Default model changes everything at once. In `.env`, write `opus`, `sonnet` or `haiku`, or a full model name to pin it.
+- **Always the latest model**: the default model, helpers and checkers can be set to "Latest Opus", "Latest Sonnet" or "Latest Haiku", which switch by themselves when Farsail adds support for a newer version (at that version's price). To stay on one version, pick it by number. The button under Settings → Default model changes everything at once. In `.env`, write `opus`, `sonnet` or `haiku`, or a full model name to pin it.
 - **Cost of this chat**: "Spent $x" (已花) in the top bar is the total for this chat so far, also for reopened chats.
 - Hover over buttons, numbers or small `?` icons for an explanation.
 - When the window is in the background, a system notification appears when a task finishes or needs you.
@@ -165,7 +165,7 @@ Opus / Sonnet / Fable cost the same up to 1M tokens (official price page); Haiku
 
 **Idle compaction** (on by default): when a chat has been idle for almost an hour and the cache is about to expire, it compacts while the cache is still warm (re-reading at about 5% of the price). When you come back, the whole chat doesn't have to be written into the cache again at 2×. Works only while the window is open; chats under 50K tokens aren't compacted (rewriting them is cheap, compacting would cost more). Afterwards it tells you what it cost and roughly what you save. The Claude program's own idle compaction exists only in the terminal, VS Code and the Claude desktop app, not through the SDK, so this app has its own with the same rules (1-hour cache, about an hour away, compact before the cache expires).
 
-**Keeping the cache longer than 1 hour** (off by default): the official maximum is 1 hour, but every read restarts the clock. Set Settings → More settings → "Prompt cache retention" to about 2 / 4 / 8 hours and the assistant re-reads the last request 57 minutes after it was sent (`max_tokens: 0`, no reply is generated), so the cache lasts another hour. Each renewal costs only a cache read, about $0.02 for a 100K-token chat; coming back after it expired means rewriting at 2×, about $0.80. Measured: a 5-minute cache renewed at minute 4 was still fully readable at minute 8, while one left alone had to be rewritten; renewing 21K tokens in this app cost $0.0043 with nothing rewritten. It never renews after the cache expired (PC asleep), after a model or effort change, after compaction, or at a spending cap. Only the open chat is renewed, with the app running and the security sandbox on. The cost shows as its own line, "Cache renewal", in the usage panel. Whether it pays off depends on your habits: it helps if you often return to the same chat after an hour or two; if you never come back, the renewals are wasted, so the default stays at 1 hour. The "Context" tooltip at the top right shows until when the cache lasts.
+**Keeping the cache longer than 1 hour** (off by default): the official maximum is 1 hour, but every read restarts the clock. Set Settings → More settings → "Prompt cache retention" to about 2 / 4 / 8 hours and Farsail re-reads the last request 57 minutes after it was sent (`max_tokens: 0`, no reply is generated), so the cache lasts another hour. Each renewal costs only a cache read, about $0.02 for a 100K-token chat; coming back after it expired means rewriting at 2×, about $0.80. Measured: a 5-minute cache renewed at minute 4 was still fully readable at minute 8, while one left alone had to be rewritten; renewing 21K tokens in this app cost $0.0043 with nothing rewritten. It never renews after the cache expired (PC asleep), after a model or effort change, after compaction, or at a spending cap. Only the open chat is renewed, with the app running and the security sandbox on. The cost shows as its own line, "Cache renewal", in the usage panel. Whether it pays off depends on your habits: it helps if you often return to the same chat after an hour or two; if you never come back, the renewals are wasted, so the default stays at 1 hour. The "Context" tooltip at the top right shows until when the cache lasts.
 
 **Why "long chats are expensive" and "a high hit rate saves money" are both true**: every request resends the whole chat. The cache charges about 5% for the repeated part, but 5% of the whole length. A 150K-token chat costs about $0.03 per request just for re-reading (Opus); a 20K one costs $0.004. So: keep working on the same thing in the same chat; for something new, start a new chat.
 

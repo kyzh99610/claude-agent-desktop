@@ -2,22 +2,22 @@
 
 <p align="center"><img src="app/gui/icon.svg" width="84" alt=""></p>
 
-<h1 align="center">Claude Helper</h1>
+<h1 align="center">Farsail</h1>
 
 <p align="center">
-An AI agent for your Windows PC that you can use without knowing how to program.<br>
+An AI agent for your Windows PC, powered by Claude. No programming needed.<br>
 It works in a folder you choose, shows what every turn costs, and lets you undo what it did.
 </p>
 
 <p align="center">
-<a href="https://github.com/kyzh99610/claude-agent-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/kyzh99610/claude-agent-desktop?label=release" alt="Latest release"></a>
-<a href="https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml"><img src="https://github.com/kyzh99610/claude-agent-desktop/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+<a href="https://github.com/kyzh99610/farsail/releases/latest"><img src="https://img.shields.io/github/v/release/kyzh99610/farsail?label=release" alt="Latest release"></a>
+<a href="https://github.com/kyzh99610/farsail/actions/workflows/tests.yml"><img src="https://github.com/kyzh99610/farsail/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 and 11">
-<a href="LICENSE"><img src="https://img.shields.io/github/license/kyzh99610/claude-agent-desktop" alt="MIT license"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/kyzh99610/farsail" alt="MIT license"></a>
 </p>
 
 <p align="center">
-<a href="https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip"><b>Download</b></a> ·
+<a href="https://github.com/kyzh99610/farsail/releases/latest/download/farsail.zip"><b>Download</b></a> ·
 <a href="#install">Install</a> ·
 <a href="docs/guide.md">User guide</a> ·
 <a href="CHANGELOG.md">What's new</a>
@@ -31,9 +31,9 @@ It works in a folder you choose, shows what every turn costs, and lets you undo 
 </p>
 <p align="center"><sub>One goal from start to finish, sped up, with made-up data.</sub></p>
 
-Claude Helper runs the same agent as Claude Code (through the Claude Agent SDK) in an ordinary chat window. You ask in plain words. It reads and writes files, runs commands, looks things up on the web, and hands routine work to cheaper models. You pay with your own Claude API key, for example with the monthly API credits included in some Claude plans.
+Farsail runs the same agent as Claude Code (through the Claude Agent SDK) in an ordinary chat window. You ask in plain words. It reads and writes files, runs commands, looks things up on the web, and hands routine work to cheaper models. You pay with your own Claude API key, for example with the monthly API credits included in some Claude plans.
 
-It is an independent open-source project, not made by Anthropic.
+It is an independent open-source project, not made by Anthropic. Up to version 1.3.7 it was called Claude Helper.
 
 ## What it does
 
@@ -54,10 +54,10 @@ It is an independent open-source project, not made by Anthropic.
 
 You need Windows 10 or 11 and about 3 GB of free space. The first install takes roughly 5 to 10 minutes, depending on your connection.
 
-1. **[Download the latest version](https://github.com/kyzh99610/claude-agent-desktop/releases/latest/download/claude-agent-desktop.zip)** and unzip it into an ordinary folder such as `C:\ClaudeHelper`. Don't use a folder that OneDrive syncs.
+1. **[Download the latest version](https://github.com/kyzh99610/farsail/releases/latest/download/farsail.zip)** and unzip it into an ordinary folder such as `C:\Farsail`. Don't use a folder that OneDrive syncs.
 2. Double-click **`setup.bat`**. If Python or Git is missing, it offers to install them for you.
 3. Create an API key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys). Set **Scope** to **Default** and copy the key; it is shown only once.
-4. Double-click **Claude Helper** on your desktop, paste the key and click **Verify and save**. Checking the key is free.
+4. Double-click **Farsail** on your desktop, paste the key and click **Verify and save**. Checking the key is free.
 
 New versions install themselves after that: the app checks GitHub once a day and accepts only updates that carry the project's signature. If something doesn't work, see the [detailed install steps](docs/guide.md#install-about-5-minutes) and the [FAQ](docs/guide.md#faq).
 
@@ -71,7 +71,7 @@ By default a chat stops at $20, a goal at $10 and a day at $20. All of these can
 
 **Yes**, if you have API credits to use, want long tasks to run on their own, and want to see what they cost.
 
-**Probably not**, if you mostly chat or write code interactively. The Claude desktop app and Claude Code are better for that and run on your subscription. Claude Helper also runs only on Windows.
+**Probably not**, if you mostly chat or write code interactively. The Claude desktop app and Claude Code are better for that and run on your subscription. Farsail also runs only on Windows.
 
 ## Learn more
 
@@ -80,7 +80,7 @@ By default a chat stops at $20, a goal at $10 and a day at $20. All of these can
 - [Security](SECURITY.md): what is protected, what isn't, and how to report a problem
 - [Contributing](CONTRIBUTING.md): run it from source, run the tests, improve a translation
 
-Found a bug or missing something? [Open an issue](https://github.com/kyzh99610/claude-agent-desktop/issues/new/choose). English and Chinese are both fine.
+Found a bug or missing something? [Open an issue](https://github.com/kyzh99610/farsail/issues/new/choose). English and Chinese are both fine.
 
 ## License
 

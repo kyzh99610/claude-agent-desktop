@@ -202,12 +202,12 @@ class KeyProxy:
             peer = request.transport.get_extra_info("peername") if request.transport else None
             pid = owner_pid(peer[1], self.port) if peer else None
             if pid is None or pid not in self.pids:
-                return self.refuse(_t('连接来自进程 {0}，不是助手启动的 Claude 程序', pid))
+                return self.refuse(_t('连接来自进程 {0}，不是远航启动的 Claude 程序', pid))
             # 以前记下的进程号永远有效：Claude 程序退出后这个号被沙盒里新开的程序拿到，就能借真 key 发请求、不进账本
             # （2026-12-13 定时审查发现）。现在还要启动时间对得上
             if self.pids[pid] is not None and process_start(pid) != self.pids[pid]:
                 self.pids.pop(pid, None)
-                return self.refuse(_t('连接来自进程 {0}，不是助手启动的 Claude 程序', pid))
+                return self.refuse(_t('连接来自进程 {0}，不是远航启动的 Claude 程序', pid))
         key = self.get_key() or ""
         if not key:
             return self.refuse(_t("还没填 API key"), 401)

@@ -38,9 +38,10 @@ else:                                   # 装更新的进程：不加载 common�
     def _t(key: str, *args) -> str:
         return key.format(*args) if args else key
 
-VERSION = "1.3.7"
-APP_ID = "claude-agent-desktop"
-REPO = "kyzh99610/claude-agent-desktop"
+VERSION = "1.4.0"
+APP_ID = "claude-agent-desktop"          # 改名叫 Farsail 以前的名字。写在签名里，以前的版本靠它认更新：不能改
+NAME = "farsail"                         # 安装包文件名用的
+REPO = "kyzh99610/farsail"               # 1.3.7 及以前是 kyzh99610/claude-agent-desktop，GitHub 会自动跳转
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 # 发布用的签名公钥（Ed25519）。对应的私钥只在发布者电脑上（.claude-private/release-signing.pem，见 dev/release.py）
 PUBLIC_KEY = "It27/tHJcgnTTanr3LUTirh3yynK/o06bH8RQ14okGs="
@@ -52,7 +53,7 @@ LOG = ROOT / "logs" / "update.log"
 MAX_ZIP = 80 * 1024 * 1024
 MAX_FILES = 5000
 MAX_UNPACKED = 300 * 1024 * 1024
-USER_AGENT = "claude-agent-desktop-updater"
+USER_AGENT = "farsail-updater"
 
 # 压缩包里不许出现的地方：你的数据和装好的环境（和 .gitignore 对应）。batch/input 里只许自带的示例
 _KEEP = re.compile(r"(?i)^(\.env(?!\.example$)[^/]*|\.venv[^/]*|\.claude-home|\.claude-private|workspace|logs|\.git"

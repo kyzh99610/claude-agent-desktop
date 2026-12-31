@@ -79,7 +79,7 @@
  "Agent 每次开新对话都会先读这里，换到哪个工作文件夹都生效。写你希望它一直遵守的规则，一行一条。这段文字每次都会发送，越短越省钱。": "L’agent lit ceci en premier à chaque nouvelle conversation, quel que soit le dossier de travail. Écrivez les règles que vous voulez qu’il respecte toujours, une par ligne. Ce texte est envoyé à chaque fois : plus il est court, moins il coûte.",
  "Agent 的计划清单：干长任务时，它会先把要做的事列成几步，做到哪一步就打勾。\n✓ 已完成　● 正在做　○ 还没开始。点这一行可以收起或展开。": "Liste de plan de l’agent : pour une longue tâche, il commence par la découper en étapes et coche chaque étape à mesure qu’il avance.\n✓ terminé　● en cours　○ pas commencé. Cliquez sur cette ligne pour réduire ou développer.",
  "Agent 这一轮在 workspace 里新建、修改、删除的文件都会恢复原样。对话内容不受影响。": "Les fichiers que l’agent a créés, modifiés ou supprimés dans le workspace lors de ce tour seront remis comme avant. Le contenu de la conversation n’est pas affecté.",
- "Claude 助手": "Claude Helper",
+ "远航": "Farsail",
  "Claude 程序遇到网络断开、服务繁忙这类问题会自己重试。重试成功就不影响结果，也不收钱；连续失败才会在对话里报错。": "Le programme Claude réessaie de lui-même en cas de coupure réseau ou de service saturé. Si une nouvelle tentative réussit, le résultat n’est pas affecté et rien n’est facturé ; l’erreur n’apparaît dans la conversation qu’après des échecs répétés.",
  "Haiku 三个（推荐）：一份约 $0.3": "Trois Haiku (recommandé) : environ 0,3 $ chacune",
  "MCP 是给 Agent 外接的工具。这里的工具都是“按需加载”：平时只占几百 token 的简短说明，Agent 真要用时才把完整说明调出来（像 Claude Desktop 一样）。": "MCP désigne les outils externes de l’agent. Ici, tous les outils sont « chargés à la demande » : en temps normal ils ne prennent que quelques centaines de tokens de brève description, et l’agent n’en charge la description complète que lorsqu’il en a vraiment besoin (comme dans Claude Desktop).",
@@ -355,7 +355,7 @@
  "安全的直接做，有风险的才来问你。危险操作一律拦下，每轮自动存档可撤销。": "Les actions sûres sont exécutées directement ; vous n’êtes sollicité que pour les actions risquées. Les actions dangereuses sont toujours bloquées, et chaque tour est enregistré pour pouvoir être annulé.",
  "完成": "Terminé",
  "官方价格，单位是每百万 token。下面是 1 美元能买多少 token，以及“如果所选时间里的用量全用这个模型”大概要花多少。": "Prix officiels, par million de tokens. Voici combien de tokens on obtient pour 1 dollar, et ce que coûterait environ l’utilisation de la période choisie si tout passait par ce modèle.",
- "官方最久 1 小时。选更久的，助手会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。": "La durée officielle maximale est de 1 heure. Au-delà, l’assistant relit la dernière requête juste avant l’expiration pour prolonger le cache (sans générer de réponse) : environ $0.02 à chaque fois pour une conversation de 100K tokens ; si vous ne revenez pas, cet argent est perdu. Seule la conversation ouverte est prolongée, avec le programme et le bac à sable de sécurité actifs.",
+ "官方最久 1 小时。选更久的，远航会在快过期时把上一次请求再读一遍来续上（不生成回答），10 万 token 的对话每次约 $0.02；一直没回来，这些钱就白花了。只续当前打开的对话，要开着程序和安全沙盒。": "La durée officielle maximale est de 1 heure. Au-delà, Farsail relit la dernière requête juste avant l’expiration pour prolonger le cache (sans générer de réponse) : environ $0.02 à chaque fois pour une conversation de 100K tokens ; si vous ne revenez pas, cet argent est perdu. Seule la conversation ouverte est prolongée, avec le programme et le bac à sable de sécurité actifs.",
  "实时花费：边干边按官方价格估算（包括帮手模型），每秒更新；这一轮结束后以实际结算为准。": "Coût en direct : estimé au fil du travail aux prix officiels (modèles auxiliaires compris), mis à jour chaque seconde ; une fois ce tour terminé, c’est le décompte réel qui fait foi.",
  "实测一次约 $10–11，默认 $15": "Environ 10–11 $ par exécution lors des tests ; 15 $ par défaut",
  "实际均价 /百万{0}": "Prix moyen réel /million{0}",
@@ -846,7 +846,7 @@
  "连接断开，正在重新连接…": "Connexion perdue, reconnexion en cours…",
  "退出方案模式": "Quitter le mode plan",
  "选 7 天前的（{0}）": "Sélectionner celles de plus de 7 jours ({0})",
- "选“最新”的，以后助手支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。": "Avec « Dernier », le changement se fait tout seul quand l’assistant prend en charge une nouvelle version, au prix de celle-ci. Pour garder une version, choisissez-la par son numéro.",
+ "选“最新”的，以后远航支持新一代时自动换过去，价格按新一代的算；想一直用某一代，就选具体型号。": "Avec « Dernier », le changement se fait tout seul quand Farsail prend en charge une nouvelle version, au prix de celle-ci. Pour garder une version, choisissez-la par son numéro.",
  "选择其他文件夹…": "Choisir un autre dossier…",
  "逐条列出的 {0} +": "{0} détaillés +",
  "速度": "Vitesse",
@@ -913,5 +913,7 @@
  "；超过 {0}K 会提醒你换件事时开新对话": " ; au-delà de {0}K, un rappel vous suggère d’ouvrir une nouvelle conversation quand vous changez de sujet",
  "🎯 目标达成": "🎯 Objectif atteint",
  "🎯 目标达成（核对没做完）": "🎯 Objectif atteint (vérification inachevée)",
- "🖼 图片：{0}": "🖼 Image : {0}"
+ "🖼 图片：{0}": "🖼 Image : {0}",
+ "正在写进展…": "Rédaction d’un point d’étape…",
+ "Claude 助手从这一版起改名叫“远航”。设置和对话都没变，桌面图标也换成了新名字": "Claude Helper s’appelle désormais Farsail. Vos réglages et conversations n’ont pas changé, et l’icône du bureau porte le nouveau nom"
 };

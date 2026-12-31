@@ -1,5 +1,5 @@
 @echo off
-rem Open the Claude assistant window (graphical interface).
+rem Open the Farsail window (graphical interface).
 cd /d "%~dp0"
 set PYTHONUTF8=1
 if not exist ".venv\Scripts\pythonw.exe" (

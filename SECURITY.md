@@ -4,7 +4,7 @@
 
 ## Reporting a problem
 
-Please don't open a public issue for a security hole. Use **[Report a vulnerability](https://github.com/kyzh99610/claude-agent-desktop/security/advisories/new)** on GitHub, which only the maintainer can see. If that page isn't available to you, open an ordinary issue that says only "I found a security problem", and we'll arrange a private way to talk.
+Please don't open a public issue for a security hole. Use **[Report a vulnerability](https://github.com/kyzh99610/farsail/security/advisories/new)** on GitHub, which only the maintainer can see. If that page isn't available to you, open an ordinary issue that says only "I found a security problem", and we'll arrange a private way to talk.
 
 Include the version (Settings → More settings → Updates), what you did and what happened. Leave out API keys, chat content and personal files.
 
@@ -31,7 +31,7 @@ The [user guide](docs/guide.md#security-design) explains how each part works and
 
 ## 中文
 
-**发现漏洞怎么报：** 请不要发公开的 issue。用 GitHub 的 **[Report a vulnerability](https://github.com/kyzh99610/claude-agent-desktop/security/advisories/new)**，只有维护者看得见。那个页面打不开的话，发一个普通 issue，只写“我发现一个安全问题”，我们再私下联系。写上版本号、你做了什么、出现了什么；不要贴 API key、对话内容和个人文件。只修最新版。
+**发现漏洞怎么报：** 请不要发公开的 issue。用 GitHub 的 **[Report a vulnerability](https://github.com/kyzh99610/farsail/security/advisories/new)**，只有维护者看得见。那个页面打不开的话，发一个普通 issue，只写“我发现一个安全问题”，我们再私下联系。写上版本号、你做了什么、出现了什么；不要贴 API key、对话内容和个人文件。只修最新版。
 
 **保护了什么：** `.env` 里的 API key；浏览器、聊天软件、VS Code、密码管理器的登录信息，以及 SSH、AWS、GitHub 命令行的密钥（沙盒默认开着）；工作文件夹以外的文件不会被改；清空硬盘、删用户文件夹和系统文件夹、下载脚本直接运行，这些命令在任何模式下都拦；更新包要有签名才装。
 

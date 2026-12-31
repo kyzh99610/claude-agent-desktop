@@ -50,7 +50,7 @@ def build(out: Path, commit: str = "HEAD", key_file: Path = KEY) -> list[Path]:
     if f'VERSION = "{version}"' not in tree_version:
         sys.exit(f"{commit} 里的 app/updater.py 版本号不是 {version}（先提交改好的版本号）")
     out.mkdir(parents=True, exist_ok=True)
-    zip_name = f"{updater.APP_ID}-{version}.zip"
+    zip_name = f"{updater.NAME}-{version}.zip"
     zip_path = out / zip_name
     git("archive", "--format=zip", "-o", str(zip_path), sha)
     data = zip_path.read_bytes()
@@ -67,7 +67,7 @@ def build(out: Path, commit: str = "HEAD", key_file: Path = KEY) -> list[Path]:
     (out / "release.json").write_bytes(raw)
     (out / "release.json.sig").write_bytes(sig)
     # 同一个包再放一份、名字里不带版本号：首页的“下载”按钮能一直指向最新版。自动更新只认上面带版本号的那个
-    fixed = out / f"{updater.APP_ID}.zip"
+    fixed = out / f"{updater.NAME}.zip"
     fixed.write_bytes(data)
     print(f"v{version}  {sha[:7]}  {len(names)} 个文件  {len(data) / 1024:.0f} KB  删除 {len(removed)} 个旧文件")
     return [fixed, zip_path, out / "release.json", out / "release.json.sig"]

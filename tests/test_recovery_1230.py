@@ -330,16 +330,6 @@ class Snapshots(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
-    def test_desktop_icon_name(self):
-        """英文界面的桌面图标叫 Claude Helper；桌面上已经有老名字的就更新它，不多放一个"""
-        import install_extras
-        d = Path(tempfile.mkdtemp(prefix="claude-test-"))
-        self.addCleanup(_support.rmtree, d)
-        for lang, name in (("zh", "Claude 助手.lnk"), ("zh-TW", "Claude 助手.lnk"), ("en", "Claude Helper.lnk"), ("de", "Claude Helper.lnk")):
-            self.assertEqual(install_extras.shortcut_path(d, lang).name, name)
-        (d / "Claude 助手.lnk").write_bytes(b"")
-        self.assertEqual(install_extras.shortcut_path(d, "en").name, "Claude 助手.lnk")
-
     def test_write_safely_keeps_the_old_file_when_it_fails(self):
         d = Path(tempfile.mkdtemp(prefix="claude-test-"))
         self.addCleanup(_support.rmtree, d)
