@@ -704,5 +704,14 @@
  "；": "; ",
  "；想接着做，可以在设置里把“/goal 用哪个模型”换成便宜的 Sonnet": "; para continuar, você pode trocar o \"modelo do /goal\" para o Sonnet, mais barato, em Configurações",
  "把这份文件总结成 3~5 条要点，每条一句话。最后用一句话说明这份文件适合谁看。": "Resuma este arquivo em 3 a 5 pontos principais, uma frase cada. Termine com uma frase dizendo para quem ele é útil.",
- "第一次用，已经建好文件夹：{0}\n  1. 把要处理的文件放进 input\n  2. 在 prompt.txt 里写对每个文件做什么（现在写的是总结要点）\n  3. 再双击一次 batch.bat。提交前会先告诉你大约花多少钱": "Primeiro uso: a pasta está pronta: {0}\n  1. Coloque em input os arquivos que quer processar\n  2. Em prompt.txt, escreva o que fazer com cada arquivo (agora pede um resumo)\n  3. Clique duas vezes em batch.bat de novo. Antes de enviar qualquer coisa, você vê quanto vai custar, mais ou menos"
+ "第一次用，已经建好文件夹：{0}\n  1. 把要处理的文件放进 input\n  2. 在 prompt.txt 里写对每个文件做什么（现在写的是总结要点）\n  3. 再双击一次 batch.bat。提交前会先告诉你大约花多少钱": "Primeiro uso: a pasta está pronta: {0}\n  1. Coloque em input os arquivos que quer processar\n  2. Em prompt.txt, escreva o que fazer com cada arquivo (agora pede um resumo)\n  3. Clique duas vezes em batch.bat de novo. Antes de enviar qualquer coisa, você vê quanto vai custar, mais ou menos",
+ "接着做完刚才没做完的事": "Termine o que ficou pendente agora há pouco",
+ "打不开这张图片": "Não foi possível abrir esta imagem",
+ "图片太大，不直接显示": "A imagem é grande demais para ser mostrada aqui",
+ "这条命令 {0} 分钟没有动静，已经自动停掉这一步，Agent 会接着做。": "Este comando ficou {0} min sem atividade, então só esta etapa foi interrompida automaticamente. O agente continua.",
+ "核对员查完了，结果在上面。目标预算用完了，列出来的问题还没改完。点“接着改”就按核对结果改完，不用重新核对。（这一步不算在目标预算里，只受对话、每天、每月的花费上限管。）": "O verificador terminou; o resultado está acima. O orçamento da meta acabou e os problemas listados ainda não foram todos corrigidos. Clique em \"Continuar corrigindo\" para corrigi-los conforme esse resultado, sem precisar verificar de novo. (Esta etapa não conta no orçamento da meta; só vale o limite de gastos por conversa, diário e mensal.)",
+ "这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。": "Esta tarefa já custou cerca de ${0:.2f}; o limite precisa ser maior. Para parar agora, clique em Parar.",
+ "到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。": "O limite de ${0:g} que você definiu para esta tarefa foi atingido e ela parou. Os arquivos já gravados foram mantidos.",
+ "目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。": "O orçamento de ${0:g} da meta acabou. O verificador já terminou, então ele vai contar o resultado antes de parar (custa um pouco a mais).",
+ "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "O limite de ${0:g} desta tarefa está quase no fim, então ele concluiu antes. Se faltou algo, você pode dar o mesmo valor de novo para continuar."
 }

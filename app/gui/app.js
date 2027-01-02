@@ -291,6 +291,7 @@
     optimize: T('优化提示词：用最便宜的 Haiku 把你写的话改得更清楚、去掉废话（每次不到 0.01 美分）。\n改好后放回输入框给你看，不会自动发送；不满意可以点“还原”。\n主要好处是让 Agent 一次做对、少走弯路；对简单的话没必要用。'),
     effort: T('思考强度：越高越聪明，也越慢、越贵。\n换档后，下一句话会带着新强度接着这个对话，之前的记忆都在。\n要注意缓存：Opus、Sonnet、Fable 换档后，对话内容的缓存要重写一次（实测），对话越长这一次越贵；开头或者刚压缩完换档最便宜。Haiku 不受影响。\n默认值在“设置”里改。'),
     model: T('换模型马上生效，只影响这次打开期间的对话；新对话的默认模型在“设置”里改。\nFable：最强，价格是 Opus 的两倍，留给 Opus 搞不定的难题\nOpus：日常最聪明（推荐）\nSonnet：均衡，价格约一半\nHaiku：最便宜最快，适合简单的活\n读文件、查资料这些杂活本来就交给便宜的帮手，所以主模型用 Opus 也不会贵太多。'),
+    cap: T('给下一件事单独定个花费上限，只管这一件。\nAgent 知道自己有多少钱：快用完时会先收尾、告诉你做到哪了，到了就停下，做好的文件都留着。\n正在干活时也能点，改的是手上这件事。'),
     approval: T('点这里切换命令审批的两档，马上生效，也会记成以后的默认：\n· 智能判断（推荐）：安全的直接做，有风险的弹卡片问你\n· 全部放行：命令和文件操作都不再问你，适合你在旁边看着、想让它一口气干完的时候\n\n两档都保留的底线：\n· 危险命令一律拦下：删整个磁盘或用户目录、格式化、改注册表、读 .env、碰 API key 等\n· 不能改这套程序自己的文件，也读不到 .ssh 这类存密码的地方\n· 它向你提问、提交 /plan 方案时，照样等你回答\n· 每一轮都自动存档，做错了可以撤销'),
     workspace: T('Agent 干活的文件夹：它在这里读写文件，做好的东西放在里面的 output 子文件夹。\n点这里可以换成你自己的文件夹（比如一个项目文件夹）。\n每个文件夹有自己的历史对话；“我的偏好”和技能在哪个文件夹都能用。\n自动存档放在程序自己的地方，不往你的文件夹里放东西，也不碰它原来的 git。'),
     think: T('点开看它这一步在想什么。\n这是 Anthropic 自动生成的思考摘要，不是完整的思考过程；模型常用英文思考，所以摘要可能是英文。\n按实际思考的量计费，看摘要不额外收钱。'),
@@ -466,7 +467,7 @@
       case 'toast': toast(m.text, m.level); break;
       case 'goal_confirm':     // 剩的钱估计不够做完这个目标：问一句再开始
         confirmBox(T('钱可能不够做完这个目标'), m.warn + T('。也可以明天再做。'), T('仍然开始'))
-          .then((yes) => { if (yes) send({ type: 'goal', text: m.text, force: true }); });
+          .then((yes) => { if (yes) send({ type: 'goal', text: m.text, force: true, cap: m.cap }); });
         break;
     }
   }
@@ -599,7 +600,8 @@
       }
       case 'tool': {
         const st = it.status === 'running' ? '<span class="spin"></span>' : it.status === 'error' ? icon('x', 'bad') : icon('check', 'ok');
-        return h(`<div class="tool ${it.nested ? 'nested' : ''} ${esc(it.status)}" title="${esc(it.detail || it.desc)}">${icon(toolIcon(it.name))}<span class="tool-text">${esc(it.desc)}</span>${st}</div>`);
+        const ran = it.status === 'running' && it.t0 ? `<span class="tool-time" data-t0="${Number(it.t0)}"></span>` : '';     // 跑了一会儿的命令写出跑了多久
+        return h(`<div class="tool ${it.nested ? 'nested' : ''} ${esc(it.status)}" title="${esc(it.detail || it.desc)}">${icon(toolIcon(it.name))}<span class="tool-text">${esc(it.desc)}</span>${ran}${st}</div>`);
       }
       case 'compacted': {
         // “这里压缩过一次”：之前的内容照样留在页面上给你看，但模型之后只记得总结里的要点和最近用过的文件
@@ -650,7 +652,7 @@
       case 'notice': {
         const ic = it.level === 'error' || it.level === 'warn' ? 'alert' : it.level === 'tip' ? 'help' : 'info';
         const actions = { handoff: T('交接并开新对话'), settings: T('打开设置'), new: T('开始新对话'), allow_blocked: T('允许这一步，让它重试'),
-          fix_again: T('接着改'), review: T('补上核对') };
+          fix_again: T('接着改'), review: T('补上核对'), more: L`再给 ${capMoney(it.cap || 0)} 接着做` };
         const retryBtn = it.level === 'error' ? T('<button class="btn small" data-a="retry">重试</button>') : '';
         // 被拦下的命令原样完整显示：点“允许”时你同意的就是你看到的全部内容
         const cmdBox = it.block_cmd ? `<pre class="cmd notice-cmd">${esc(it.block_cmd)}</pre>` : '';
@@ -667,10 +669,10 @@
           if (it.action === 'handoff') send({ type: 'handoff' });
           else if (it.action === 'settings') openSettings();
           else if (it.action === 'new') newChat();
-          else if ((it.action === 'fix_again' && it.send_text) || (it.action === 'review' && it.send_cmd)) {
+          else if ((['fix_again', 'more'].includes(it.action) && it.send_text) || (it.action === 'review' && it.send_cmd)) {
             // 替你发那句话 / 执行那条命令：不用自己打字。正在干活时先等它做完
             if (meta.busy) return toast(T('等它做完这一轮再点'), 'error');
-            const ok = it.send_text ? send({ type: 'send', text: it.send_text, files: [] }) : runCommand(it.send_cmd);
+            const ok = it.send_text ? send({ type: 'send', text: it.send_text, files: [], cap: it.cap }) : runCommand(it.send_cmd);
             if (ok) { b.disabled = true; b.textContent = T('已发出'); stick = true; }
           }
           else if (it.action === 'allow_blocked' && it.retry_text) {
@@ -689,10 +691,52 @@
   // 和后台 gui.py 的 SAFE_OPEN 一样：旧版 Office（doc xls ppt）、rtf 后台只在文件夹里选中，这里以前写着“打开”（2026-12-03 /audit 提出）
   const SAFE_OPEN_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'html', 'htm', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'avi', 'mkv', 'zip', '7z']);
   const safeToOpen = (p) => SAFE_OPEN_EXT.has((String(p).split('.').pop() || '').toLowerCase());
+  // 做好的图片直接看到：点一下放大。页面口令放在请求头里，所以先取回来再显示；滚到看得见时才取，最多留 24 张
+  const PICTURE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+  const pictures = new Map();
+  async function pictureUrl(path, key) {
+    if (!pictures.has(key)) {
+      const r = await fetch('/api/picture?path=' + encodeURIComponent(path), { headers: { 'X-Token': TOKEN } });
+      if (!r.ok) throw new Error('picture');
+      pictures.set(key, URL.createObjectURL(await r.blob()));
+      if (pictures.size > 24) { const old = pictures.keys().next().value; URL.revokeObjectURL(pictures.get(old)); pictures.delete(old); }
+    }
+    return pictures.get(key);
+  }
+  function renderPictures(files) {
+    const el = h('<div class="out-pics"></div>');
+    const seen = new IntersectionObserver((list) => list.forEach((e) => {
+      if (!e.isIntersecting) return;
+      seen.unobserve(e.target);
+      e.target.load();
+    }), { rootMargin: '300px' });
+    for (const f of files) {
+      const name = f.path.split('/').pop();
+      const b = h(`<button type="button" class="out-pic" title="${esc(f.path)}"><img alt="${esc(name)}"></button>`);
+      const key = f.path + '|' + (f.at || messagesEl.children.length);
+      b.load = async () => {
+        try { $('img', b).src = await pictureUrl(f.path, key); } catch { b.remove(); if (!el.children.length) el.remove(); }
+      };
+      b.onclick = async () => {
+        let src;
+        try { src = await pictureUrl(f.path, key); } catch { return toast(T('打不开这张图片'), 'error'); }
+        const m = modal(L`<div class="modal-head"><h2>${esc(name)}</h2><button class="icon-btn" data-close title="关闭" aria-label="关闭">${icon('x')}</button></div>
+          <div class="modal-body pic-big"><img src="${src}" alt="${esc(name)}"></div>
+          <div class="modal-foot"><button class="btn" data-a="reveal">在文件夹中显示</button><button class="btn primary" data-a="open">打开</button></div>`, 'wide');
+        $('[data-a=open]', m).onclick = () => openPath(f.path);
+        $('[data-a=reveal]', m).onclick = () => openPath(f.path, true);
+      };
+      el.appendChild(b);
+      seen.observe(b);
+    }
+    return el;
+  }
   // 这一轮做好的文件（output 里新建或修改的）：直接展开，打开 / 在文件夹中显示（借鉴 WorkBuddy、DeepSeek Harness）
   function renderOutputs(files, total) {
     const el = h(L`<div class="outputs"><div class="outputs-head">${icon('folder')}这一轮做好的文件</div></div>`);
     const show = files.slice(0, files.length > 8 ? 6 : 8), more = Math.max(total || 0, files.length) - show.length;
+    const pics = files.filter((f) => PICTURE.test(f.path)).slice(0, 4);
+    if (pics.length) el.appendChild(renderPictures(pics));
     for (const f of show) {
       const row = h(L`<div class="out-row">${icon('file')}<span class="out-name" title="${esc(f.path)}">${esc(f.path.replace(/^output\//, ''))}</span>
         <span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || T('修改')}</span>
@@ -956,6 +1000,8 @@
 
   // 自动滚动：只有你停在底部附近时才跟着滚
   let stick = true;
+  // 上面冒出一条提示（上次没做完、这一步没动静）时，能看到的高度变小了：本来在最底下的，还留在最底下
+  new ResizeObserver(() => { if (stick && hasContent()) scrollEl.scrollTop = scrollEl.scrollHeight; }).observe(scrollEl);
   const hasContent = () => items.some((x) => x && !x.hidden);
   scrollEl.addEventListener('scroll', () => {
     stick = !hasContent() || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 120;
@@ -1017,12 +1063,36 @@
     if (!meta.busy) { if (document.title.startsWith('⏳')) setTitle(baseTitle); return; }
     const state = st.dataset.state;
     const label = state === 'wait' ? L`${icon('shield')}等你确认` : `<span class="spin"></span>${state === 'plan' ? T('出方案中（只读）') : T('工作中')}`;
-    const cost = meta.live_cost ? L` · 约 ${fmtMoney(meta.live_cost)}` : '';
+    const cost = meta.live_cost ? L` · 约 ${fmtMoney(meta.live_cost)}` + (meta.turn_cap ? ` / ${capMoney(meta.turn_cap)}` : '') : '';
     st.innerHTML = `${label} · ${elapsed()}${cost}`;
     st.dataset.tip = 'live';
     if (!document.hasFocus()) setTitle(liveTitle(state, cost));
   }
-  setInterval(() => { if (meta.busy) (meta.quiet_since ? updateTyping : updateLive)(); }, 1000);
+  setInterval(() => { if (meta.busy) { (meta.quiet_since ? updateTyping : updateLive)(); updateRunning(); } }, 1000);
+  function updateRunning() {
+    messagesEl.querySelectorAll('.tool-time').forEach((el) => {
+      const s = Math.round((Date.now() - el.dataset.t0) / 1000);
+      el.textContent = s >= 20 ? fmtDur(s) : '';
+    });
+    if (meta.stuck) renderStuck();
+  }
+  // 一条命令半天没动静：可以只停这一步，整件事接着做
+  function renderStuck() {
+    const s = meta.busy && meta.stuck, bar = $('#stuck-bar');
+    if (!s) { bar.hidden = true; bar.innerHTML = ''; return; }
+    const mins = Math.max(1, Math.floor((Date.now() - s.since) / 60000)), left = s.until ? Math.max(0, Math.ceil((s.until - Date.now()) / 60000)) : 0;
+    const key = [s.desc, mins, left, s.keep].join('|');
+    if (bar.dataset.key === key && !bar.hidden) return;
+    bar.dataset.key = key;
+    bar.innerHTML = L`${icon('alert')}<div class="stuck-text"><b>这一步 ${mins} 分钟没有动静，可能卡住了</b><span title="${esc(s.desc)}">${esc(s.desc)}</span>
+      <span>${s.keep ? T('好，继续等它。') : left ? L`没人管的话，${left} 分钟后自动停掉这一步，Agent 会接着做。` : T('正在停掉这一步…')}</span></div>
+      ${s.keep ? '' : T('<button class="btn small" data-a="keep">继续等</button>')}${T('<button class="btn small primary" data-a="stop">停掉这一步</button>')}`;
+    bar.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => {
+      if (!send({ type: b.dataset.a === 'stop' ? 'stop_step' : 'keep_waiting' })) return;
+      if (b.dataset.a === 'stop') { bar.hidden = true; toast(T('正在停掉这一步，Agent 会接着做'), 'ok'); }
+    });
+    bar.hidden = false;
+  }
   function lastSentence() {
     const a = [...items].reverse().find((x) => x && x.kind === 'assistant' && !x.hidden && (x.text || '').trim());
     if (!a) return '';
@@ -1099,6 +1169,8 @@
     const chip = $('#approval-chip');
     chip.textContent = m.approval_mode === 'bypass' ? T('命令：全部放行') : T('命令：智能判断');
     chip.classList.toggle('on', m.approval_mode === 'bypass');
+    renderCap();
+    renderStuck();
     renderWorkspace(m.workspace);
     setBusy(!!m.busy);
     // 新对话第一轮刚开始时还不在列表里：有了编号就刷新一次（以前要等做完才出现，长任务几个小时都看不到它）
@@ -1566,7 +1638,8 @@
     }
     if (attachments.some((a) => a.loading)) return toast(T('文件还在上传，稍等一下'), 'error');
     if (!text && !attachments.length) return;
-    if (!send({ type: steer ? 'steer' : 'send', text, files: attachments.map((a) => a.path) })) return;
+    if (!send({ type: steer ? 'steer' : 'send', text, files: attachments.map((a) => a.path), cap: meta.busy ? null : nextCap })) return;
+    takeCap();
     rememberSent(text);
     askNotifyPermission();
     input.value = '';
@@ -2240,6 +2313,38 @@
       if (send({ type: 'compact' })) back.close();
     };
   }
+  const capMoney = (v) => '$' + (Number.isInteger(v) ? v : Number(v).toFixed(2));      // 你定的数照你写的显示：$5，不是 $5.000
+  // 这件事最多花多少：空闲时定的是下一件，发出去就用掉；干活时改的是手上这件（目标就是改目标预算）
+  let nextCap = null;
+  const goalNow = () => meta.busy && meta.goal && meta.goal.status === 'active' ? meta.goal : null;
+  const capNow = () => (meta.busy ? (goalNow() ? goalNow().cap : meta.turn_cap) : nextCap) || null;
+  function renderCap() {
+    const b = $('#cap-btn'), v = capNow();
+    b.textContent = v ? L`最多 ${capMoney(v)}` : T('花费上限');
+    b.classList.toggle('set', !!v);
+    b.disabled = !!(meta.busy && meta.goal && meta.goal.status === 'done' && meta.goal.verify === 'running');
+  }
+  function takeCap() { const v = nextCap; if (!meta.busy) { nextCap = null; setTimeout(renderCap, 0); } return meta.busy ? null : v; }
+  $('#cap-btn').onclick = (e) => {
+    e.stopPropagation();
+    const cur = capNow(), set = (v) => {
+      if (meta.busy) { send({ type: 'cap', cap: v }); return; }
+      nextCap = v; renderCap(); input.focus();
+    };
+    const usual = meta.busy && goalNow() ? T('照设置里的目标预算') : L`只受这个对话的 ${capMoney(meta.budget || 0)} 和每天、每月的上限管`;
+    const picks = [1, 3, 5, 10, 20];
+    popMenu(e.currentTarget, [
+      { label: T('不单独定'), note: usual, on: !cur, run: () => set(null) },
+      ...picks.map((v) => ({ label: L`最多 ${capMoney(v)}`, on: cur === v, run: () => set(v) })),
+      { label: T('自己填…'), note: cur && !picks.includes(cur) ? capMoney(cur) : '', on: !!cur && !picks.includes(cur), run: async () => {
+        const t = await promptBox(T('这件事最多花多少美元？'), cur ? String(cur) : '', { ok: T('就这么定') });
+        if (t === null || t === undefined || !String(t).trim()) return;
+        const v = Number(String(t).replace(/[$\s]/g, '').replace(',', '.'));
+        if (!(v >= 0.1 && v <= 10000)) return toast(T('填 0.1 到 10000 之间的数'), 'error');
+        set(Math.round(v * 100) / 100);
+      } },
+    ]);
+  };
   $('#approval-chip').onclick = (e) => {
     e.stopPropagation();
     const cur = meta.approval_mode === 'bypass' ? 'bypass' : 'auto';
@@ -2942,13 +3047,15 @@
           toast(verifying ? T('正在停止核对（目标照样算完成）') : T('已退出目标模式'), 'ok'); return true;
         }
         // 正在干活时也照发：后台把它排进队里，做完当前的事再在新对话里开始
-        if (!send({ type: 'goal', text: task })) return false;
+        if (!send({ type: 'goal', text: task, cap: meta.busy ? null : nextCap })) return false;
+        takeCap();
         askNotifyPermission(); stick = true; return sent;
       }
       case '/audit': {
         if (!task) { toast(T('用法：/audit 要审什么，例如 /audit 审一下 my-app 文件夹里的登录和付款流程，报告放 output'), 'info', 6000); return false; }
         // 后台把它当成一个目标（验收、预算、排队都一样），只是开头的说明换成“分头审”；退出也用 /goal 停止
-        if (!send({ type: 'goal', text: task, audit: true })) return false;
+        if (!send({ type: 'goal', text: task, audit: true, cap: meta.busy ? null : nextCap })) return false;
+        takeCap();
         askNotifyPermission(); stick = true; return sent;
       }
       case '/plan': {

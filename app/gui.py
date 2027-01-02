@@ -48,6 +48,7 @@ os.environ["CLAUDE_CONFIG_DIR"] = str(CLAUDE_HOME)
 
 import activity  # noqa: E402
 import keyproxy  # noqa: E402
+import quiet  # noqa: E402
 import ledger  # noqa: E402
 import recovery  # noqa: E402
 import sandbox  # noqa: E402
@@ -348,6 +349,34 @@ PROGRESS_NUDGE_AFTER, PROGRESS_NUDGE_MAX = 5, 3
 PROGRESS_NUDGE = "用户有一阵子没看到你的进展了。用一两句简体中文告诉用户你正在做什么、做到哪一步了，然后接着做。"
 if common.UI_LANG != "zh":
     PROGRESS_NUDGE = PROGRESS_NUDGE.replace("简体中文", common.LANG_ZH.get(common.UI_LANG, "英文"))
+# 这件事自己的花费上限（你定的“最多花”、目标预算）：Claude 程序每一步都告诉模型花了多少，可那是整个对话的上限。
+# 2026-12-31 的真实任务里目标预算已经是 0，它看到的还是“剩 $17”，所以从不收尾，都是做到一半被掐断。
+# 下面几句跟着工具结果带给它，每档只说一次：开始、过半、该收尾、马上停。
+MONEY_NOTES = (
+    "（程序说明：这件事单独定了花费上限 ${cap}，到现在花了约 ${used}。以这个数为准，“USD budget”说的是整个对话的上限。先安排好，别做到一半钱就用完。）",
+    "（程序说明：这件事的上限 ${cap} 已经花了一半（约 ${used}）。看看剩下的事够不够钱，先做最要紧的。）",
+    "（程序说明：这件事只剩约 ${left}（上限 ${cap}）。开始收尾：把改到一半的改完、保证能用，不开新的部分，不再派帮手。用户下次发话时这条作废。）",
+    "（程序说明：这件事的上限 ${cap} 马上到了，只剩约 ${left}，到了会被强行停下。现在就停手，不再调用工具：用几句简体中文告诉用户做完了什么、还差什么、下次从哪里接着做。用户下次发话时这条作废，照常干活。）",
+)
+# 核对员已经交了结果、目标预算却用完了：以前当场停下，花钱查出来的问题一条也没告诉你（2026-12-31 实际遇到：$3.75、13 分钟）
+TELL_NOTE = ("（程序说明：目标预算用完了，核对员的结果已经拿到。不要再改文件，也不要再派核对员。现在就用简体中文把核对结果告诉用户："
+             "一共几处问题，按要紧程度列出来，每处一两句话说清楚在哪里、会怎样；已经改好的标明。没有问题就直接说没有。）")
+if common.UI_LANG != "zh":
+    MONEY_NOTES = tuple(x.replace("简体中文", common.LANG_ZH.get(common.UI_LANG, "英文")) for x in MONEY_NOTES)
+    TELL_NOTE = TELL_NOTE.replace("简体中文", common.LANG_ZH.get(common.UI_LANG, "英文"))
+
+MORE_TEXT = _t("接着做完刚才没做完的事")
+
+
+def cap_value(v) -> float | None:
+    """网页传来的“最多花多少”：不是数、太小、太大都当成没定。"""
+    try:
+        x = round(float(v), 2)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if 0.1 <= x <= 10000 else None
+
+
 # 回答不是正常说完的（ResultMessage.stop_reason）：告诉用户发生了什么、怎么办
 STOP_NOTICES = {
     "refusal": _t("这次回答被 Claude 的安全机制中途停下了（refusal）。如果你的请求本身是正常的，多半是误判："
@@ -1077,15 +1106,24 @@ class Runner:
         self.short_cache = False
         self.checkers = 0                     # 这一轮派了几次核对员
         self.checker_ids: set[str] = set()    # 这一轮派核对员的那几次调用；结果回来几个记在 checkers_back
+        self.reports: set[str] = set()        # 已经交了结果的是哪几次
         self.checkers_back = 0
         self.silent_tools = 0                 # 上次跟用户说话以来，主 agent 调了几次工具
         self.nudges = 0                       # 本轮已经提醒它说进展几次了
         self.turn_started = 0.0
         self.quiet_since = 0.0        # 服务器从什么时候起没有任何回应（不到 QUIET_AFTER 秒是 0）
+        self.cmd_watch: tuple | None = None   # 正在跑的命令：（是哪几条, quiet.Watch）
+        self.stuck: dict | None = None        # 半天没动静的那条命令，页面上问你要不要停掉这一步
+        self.keep_waiting: tuple = ()         # 你点过“继续等”的那几条
+        self.step_note = ""                   # 这一步被停掉了：跟着结果告诉 Agent 为什么
         self.last_live_emit = 0.0
         self.last_cap_check = 0.0             # 这一轮里上次按实时花费查每月 / 每日上限的时间
         self.cap_idx: int | None = None       # “花到上限了”那条说明在第几条
         self.cap_stop_sent = False            # 这一轮已经因为每月 / 每日上限停过了
+        self.turn_cap: float | None = None    # 这一轮最多花多少（你在输入框下面定的；目标用目标预算，不用它）
+        self.next_cap: float | None = None    # 下一轮的：开始前放在这里，开始时用掉
+        self.goal_in_turn = False             # 这一轮是不是目标的一轮
+        self.money_level = -1                 # 花费提醒说到第几档了（MONEY_NOTES）
         self.goal: dict | None = None         # /goal 的目标和进度
         self.plan: dict[str, dict] = {}       # Agent 的任务清单（计划）
         self.planning = False                 # /plan：先出方案，批准后才动手
@@ -1148,9 +1186,11 @@ class Runner:
             "plan": list(self.plan.values()), "planning": self.planning,
             "turn_started": self.turn_started if self.busy else 0,
             "quiet_since": self.quiet_since if self.busy else 0, "saving": self.busy and self.saving,
+            "stuck": self.stuck if self.busy else None,
             # 这一轮的结果到了、钱已经记进账本：不再报“进行中”的钱（以前收尾、核对那几秒里额度和目标条把这一轮算两遍，
             # 2026-12-05 审查发现）。self.live_cost 本身不清零，finish_verify 还要用它算核对花了多少
             "live_cost": 0.0 if self.result_seen else round(self.live_cost, 5),
+            "turn_cap": self.turn_cap if self.busy else None,
             "context_sizes": list(CONTEXT_SIZES), "idle_compact": self.s.get("idle_compact", True),
             "idle_possible": bool(self.s.get("cache_1h", True)), "idle_min": self.s.get("idle_compact_min", 50000),
             "idle_at": self.idle_compact_at() * 1000 if self.idle_candidate() else 0,
@@ -1276,6 +1316,14 @@ class Runner:
             except OSError as e:
                 self.job = None
                 log(f"sandbox job: {e!r}")
+        else:
+            # 没开沙盒：建一个不加限制的作业，只用来看手上的命令开了哪些程序、还有没有动静（watch_command）
+            sandbox.release(self.job)
+            try:
+                self.job = quiet.track(getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None))
+            except Exception as e:  # noqa: BLE001
+                self.job = None
+                log(f"track job: {e!r}")
         self.client = client
         self.client_params = params
         # 接着旧对话时，新进程会从对话记录里恢复这个对话的累计花费，报告的累计数从那里接着加（实测）：
@@ -1417,6 +1465,7 @@ class Runner:
         """服务器很久没有任何回应（连心跳都没有）时告诉页面：以前断线了也只显示“思考中”，看不出是在想还是卡住了。"""
         while True:
             await asyncio.sleep(5)
+            await self.watch_command()
             at = keyproxy.ACTIVE.quiet_since() if keyproxy.ACTIVE else None
             at = at if at and time.time() - at >= QUIET_AFTER else 0.0
             if at != self.quiet_since:
@@ -1424,6 +1473,58 @@ class Runner:
                 await self.emit_meta()
             if time.time() - self.saved_at >= JOURNAL_EVERY:
                 await self.sync_journal()
+
+    async def watch_command(self) -> None:
+        """手上的命令半天没动静（程序做完了不退出、在等一个不会来的东西）：先在页面上说一声，你可以只停这一步；
+        没人管就到点自动停，免得像 2027-01-01 那次一样干等 15 分钟。停的只是这条命令，Agent 会接着做。"""
+        run = [(tid, self.items[i]) for tid, i in list(self.tool_idx.items()) if i < len(self.items)
+               and self.items[i].get("status") == "running" and self.items[i].get("name") in ("Bash", "PowerShell")]
+        key = tuple(tid for tid, _ in run)
+        pid = getattr(getattr(getattr(self.client, "_transport", None), "_process", None), "pid", None)
+        if not run or not pid or any(quiet.WAITS.search(str(it.get("detail") or "")) for _, it in run):
+            self.cmd_watch = None
+        elif not self.cmd_watch or self.cmd_watch[0] != key:
+            self.cmd_watch = (key, quiet.Watch(pid, min(it.get("t0") or time.time() * 1000 for _, it in run) / 1000, self.job))
+        secs = 0.0
+        if self.cmd_watch:
+            try:
+                secs = await asyncio.to_thread(self.cmd_watch[1].look)
+            except Exception:  # noqa: BLE001      查不了就当没这回事，不影响干活
+                log(traceback.format_exc())
+        stuck = None
+        if secs >= quiet.WARN:
+            keep = key == self.keep_waiting
+            if secs >= quiet.STOP and not keep:
+                await self.stop_step(auto=True)
+                return
+            since = round((time.time() - secs) * 1000, -3)
+            stuck = {"desc": short(str(run[0][1].get("desc") or ""), 120), "since": since, "keep": keep,
+                     "until": 0 if keep else since + quiet.STOP * 1000}
+        if (stuck and {**stuck, "since": 0, "until": 0}) != (self.stuck and {**self.stuck, "since": 0, "until": 0}):
+            self.stuck = stuck
+            await self.emit_meta()
+
+    async def stop_step(self, auto: bool = False) -> None:
+        """只停手上这条命令：停掉它开出来的程序，Agent 拿到结果接着做（“停止”会把整件事停下）。"""
+        w = self.cmd_watch
+        if not w or not self.busy:
+            return
+        mins = max(1, round((time.time() - w[1].quiet) / 60)) if w[1].quiet else 0
+        self.step_note = (f"（程序说明：这条命令{f'有 {mins} 分钟没有任何动静（几乎不用处理器，也不读写文件）' if mins else '还没跑完'}，"
+                          + ("程序把它停掉了。" if auto else "用户让程序把它停掉了。")
+                          + "它要做的事可能早就做完了，只是没有退出：先看看该有的文件、输出在不在，在的话接着往下做。"
+                          "要重跑就先弄清它为什么不退出，并把 timeout 设短一点。）")
+        self.cmd_watch, had = None, self.stuck
+        self.stuck = None
+        n = await asyncio.to_thread(w[1].stop)
+        log(f"stop step: auto={auto} quiet={mins}min processes={n}")
+        if not n:
+            self.step_note = ""
+            self.stuck = had
+            return
+        if auto:
+            await self.notice("info", _t('这条命令 {0} 分钟没有动静，已经自动停掉这一步，Agent 会接着做。', mins))
+        await self.emit_meta()
 
     async def _job(self, coro) -> None:
         watch = asyncio.create_task(self.watch_quiet())
@@ -1437,6 +1538,7 @@ class Runner:
         finally:
             watch.cancel()
             self.quiet_since = 0.0
+            self.cmd_watch, self.stuck, self.keep_waiting, self.step_note = None, None, (), ""
             self.task = None
             try:
                 await self.after_job()
@@ -1504,7 +1606,10 @@ class Runner:
                                                                        and getattr(self, "goal_in_turn", False)):
                 turn = {"prompt": self.last_turn[0], "display": self.last_turn[1], "files": self.last_turn[2] or []}
                 if turn["prompt"].startswith(RESUME_HEAD) and self.origin:
-                    turn = self.origin           # 接着做的途中又断了：记最早你说的那句，不记“接着做”
+                    turn = dict(self.origin)     # 接着做的途中又断了：记最早你说的那句，不记“接着做”
+                turn.pop("cap", None)
+                if self.turn_cap:                # 接着做时只给剩下的（断几次都是），至少够说清楚做到哪了
+                    turn["cap"] = round(max(self.turn_cap - self.live_cost, self.turn_cap * 0.1, 0.1), 2)
         return {"kind": "running", "pid": os.getpid(), "sid": self.session_id or "", "title": self.title, "at": time.time(),
                 "goal": dict(g) if g else None, "turn": turn, "why": "", "queue": [dict(q) for q in self.queue],
                 "queue_run": self.queue_run, "model": self.model, "before": self.model_before_goal, "effort": self.effort,
@@ -1723,6 +1828,7 @@ class Runner:
         self.tries, self.total_tries = p["tries"], p["total"]
         g, t = p["goal"], p["turn"]
         self.origin = t
+        self.next_cap = cap_value(t.get("cap")) if t and not g else None
         if p["kind"] == "crash" and p["sid"]:             # 断之前改的文件算 Agent 的，不算成你的改动
             await asyncio.to_thread(snapshots.snapshot_agent_turn, 0, (g or {}).get("text") or p["title"] or "…")
         if g and p["before"] in MODEL_IDS:
@@ -1737,7 +1843,7 @@ class Runner:
         elif g:
             self.goal = {**self.new_goal(g["text"], ""), **g, "status": "active", "reason": ""}
             if self.goal["spent"] >= self.goal["budget"] * 0.9:
-                self.goal["budget"] = round(self.goal["spent"] + self.goal_budget_for(g["text"]), 4)
+                self.goal["budget"] = round(self.goal["spent"] + self.goal_share(g), 4)
             await self.emit_meta()
             if await self.cancelled_before_start(_t("接着做")):
                 return
@@ -1851,7 +1957,16 @@ class Runner:
         dispatched = self.checkers - g.pop("verify_n", 0)
         back = self.checkers_back - g.pop("verify_back", 0)
         g.pop("verify_stop", None)
-        if self.interrupted or not self.result_ok:
+        g.pop("verify_told", None)
+        tell = g.pop("verify_tell", False)
+        if tell and self.result_ok and not self.interrupted:
+            # 结果已经告诉你了，只是没钱改：“接着改”按上面的结果改，不用再花一次核对的钱
+            g["verify"] = "unfinished"
+            await self.notice("tip", _t("核对员查完了，结果在上面。目标预算用完了，列出来的问题还没改完。"
+                                     "点“接着改”就按核对结果改完，不用重新核对。"
+                                     "（这一步不算在目标预算里，只受对话、每天、每月的花费上限管。）"),
+                              "fix_again", send_text=FIX_AGAIN)
+        elif self.interrupted or not self.result_ok:
             g["verify"] = "unfinished"
             if dispatched > 0 and back >= dispatched:
                 # 核对员都交了结果、只是改成品时停下的：结果就在对话里，接着改就行，重发 /review 等于把核对员的钱再花一遍
@@ -2073,6 +2188,7 @@ class Runner:
         # 目标在等你回答问题时，排着的下一个目标先不开始（不然问题没人答，就换到新对话去了）
         nxt = self.queue.pop(0) if self.queue and not (waiting and self.queue[0].get("goal")) else None
         chained = bool(nxt and nxt.get("goal"))
+        self.next_cap = cap_value((nxt or {}).get("cap"))
         # 一串排队的目标：每做完一个记一笔（同一个目标只记一次），全部处理完在最后一个对话里贴一条汇总
         # 只记刚结束的这个目标（这一轮是目标的一轮，或者你刚手动停的）：以前对话里早就做完的旧目标，
         # 聊天时排了一个 /goal，也会被算成“排队的目标”之一（2026-12-02 审查发现）
@@ -2106,6 +2222,9 @@ class Runner:
         except Exception:  # noqa: BLE001
             base = ""
         self.goal = self.new_goal(text, base)
+        cap, self.next_cap = self.next_cap, None
+        if cap:                              # 你给这个目标单独定了上限：用它，不用设置里的目标预算
+            self.goal["budget"] = self.goal["cap"] = cap
         await self.use_goal_model()
         self.goal["model"] = self.model
         await self.emit_meta()
@@ -2117,6 +2236,10 @@ class Runner:
         """一个目标（或再给一份时）的预算：/audit 用自己的预算。它一次实测要 $10–11，以前用默认的目标预算 $10，
         大多审到最后被停下、核对也跟着降级或跳过，开工前还不提醒（2026-12-05 审查发现）。"""
         return float(self.s.get("audit_budget") or self.s["goal_budget"]) if is_audit(text) else self.s["goal_budget"]
+
+    def goal_share(self, g: dict) -> float:
+        """再给这个目标一份预算是多少：你单独定过的照你定的，没定过的照设置。"""
+        return cap_value(g.get("cap")) or self.goal_budget_for(g.get("text") or "")
 
     def new_goal(self, text: str, base: str) -> dict:
         """一个新目标的进度记录。id、model 用来记花费（goals.jsonl），下次开工前按它估钱够不够。"""
@@ -2167,7 +2290,8 @@ class Runner:
         还没到、但剩的钱估计不够做完一个目标（没人看着，做到一半停下就白花了）：也先不开始，留给明天。
         force：你点过“仍然开始”的，不再估钱够不够（花费上限照常查）。"""
         hit = await asyncio.to_thread(ledger.spend_cap_hit, self.s)
-        first = {"text": text, "files": [], "goal": True, "force": force}
+        cap = self.next_cap
+        first = {"text": text, "files": [], "goal": True, "force": force} | ({"cap": cap} if cap else {})
         if hit and hit[0] == "day" and await self.queue_until_tomorrow(first, hit[2]):
             return
         if hit:
@@ -2195,6 +2319,7 @@ class Runner:
         await self.notice("info", _t("上一件事做完了，按排队在新对话里开始下一个目标（上一个对话在左边的历史列表里）。")
                           + (_t("后面还排着目标，这个目标的缓存只保留 5 分钟：做完马上换下一个，用不着保留 1 小时，写缓存便宜三分之一多。")
                              if more else ""))
+        self.next_cap = cap                  # 换新对话那一步不该把它带丢
         await self.start_goal(text, short_cache=more)
 
     def normal_mode(self) -> str:
@@ -2236,7 +2361,7 @@ class Runner:
         why = g.get("reason") or ""
         g.update(status="active", rounds=0, stall=0, last_gap="", reason="")
         g.pop("by_user", None)          # 以前留着“你手动停过”：之后再因出错、花到上限停下，不列已经写出的文件
-        g["budget"] = round(g.get("spent", 0) + self.goal_budget_for(g.get("text") or ""), 4)
+        g["budget"] = round(g.get("spent", 0) + self.goal_share(g), 4)
         self.busy = True
         self.short_cache = False            # 你亲手点的“继续目标”：人在，缓存照常保留 1 小时
         await self.use_goal_model()
@@ -2312,20 +2437,70 @@ class Runner:
         if input_data.get("agent_id"):      # 帮手内部的工具调用不算
             return {}
         await self.hand_over()
+        if tool_use_id in self.checker_ids:
+            # 核对员交结果了：先记下来，再按它的记录补准花费。这时才发现超了预算的，留一点钱让它把结果告诉你
+            self.count_report(tool_use_id)
+            if isinstance(input_data.get("tool_response"), dict):
+                await self.settle_sub_cost(input_data["tool_response"], tool_use_id)
+        notes = self.step_notes()
         self.silent_tools += 1
-        if self.silent_tools < PROGRESS_NUDGE_AFTER or self.nudges >= PROGRESS_NUDGE_MAX:
-            return {}
-        self.silent_tools, self.nudges = 0, self.nudges + 1
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": PROGRESS_NUDGE}}
+        if self.silent_tools >= PROGRESS_NUDGE_AFTER and self.nudges < PROGRESS_NUDGE_MAX:
+            self.silent_tools, self.nudges = 0, self.nudges + 1
+            notes.append(PROGRESS_NUDGE)
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes)}} if notes else {}
+
+    def step_notes(self) -> list[str]:
+        """跟着这一步的结果要说给 Agent 听的：这一步为什么被停掉了、钱还够不够。"""
+        said, self.step_note = self.step_note, ""
+        return ([said] if said else []) + self.money_notes()
+
+    def count_report(self, tool_use_id: str | None) -> None:
+        """一个核对员的结果回来了：钩子和对话消息都会报一次，谁先到都只算一个。"""
+        if tool_use_id in self.checker_ids and tool_use_id not in self.reports:
+            self.reports.add(tool_use_id)
+            self.checkers_back += 1
+
+    def last_request_cost(self) -> float:
+        """主模型最近几次请求里最贵的一次：估一估再做一步要多少钱。"""
+        return max([req_cost(r) for r in self.live_reqs[-4:]] or [0.0])
+
+    def last_words(self) -> float:
+        """预算用完以后，留给它把核对结果说完的钱：够两三次请求，最多 $1.5。"""
+        return min(1.5, max(0.5, 4 * self.last_request_cost()))
+
+    def money_notes(self) -> list[str]:
+        """这件事自己的上限快到了：提醒它收尾。返回要跟着这一步结果带给它的话（每档只说一次）。"""
+        g = self.goal
+        if g and g.get("verify") == "running":
+            if g.get("verify_tell") and not g.get("verify_told"):
+                g["verify_told"] = True
+                return [TELL_NOTE]
+            return []
+        if self.goal_in_turn and g and g["status"] == "active":
+            cap = g.get("budget", 0) - g.get("spent", 0)      # 这一份预算：以前几轮花掉的不算在里面
+        else:
+            cap = 0 if self.goal_in_turn else self.turn_cap or 0
+        if cap <= 0 or self.interrupted:
+            return []
+        used, step = self.live_cost, self.last_request_cost()
+        left = max(0.0, cap - used)
+        level = (3 if left <= max(cap * 0.06, 2.5 * step) else 2 if left <= max(cap * 0.2, 6 * step)
+                 else 1 if used >= cap * 0.5 else 0)
+        if level <= self.money_level:
+            return []
+        self.money_level = level
+        return [MONEY_NOTES[level].format(cap=f"{cap:.2f}", used=f"{used:.2f}", left=f"{left:.2f}")]
 
     # ---- 插话：Agent 干活时说的话，等它手上这一步做完就带给它（不用等整件事做完）----
     # 话先留在我们的队里，等工具刚做完、下一次请求还没发时才交给 Claude 程序。一收到就交的话（实测 2026-12-27）：
     # 它正在写最后的回答时会另起一轮、我们以为已经做完了；你点停止以后它还会自己接着跑一轮
     async def on_tool_failed(self, input_data, tool_use_id, context):
         """这一步出错了（PostToolUse 不会触发）：插的话照样带给它。"""
-        if not input_data.get("agent_id"):
-            await self.hand_over()
-        return {}
+        if input_data.get("agent_id"):
+            return {}
+        await self.hand_over()
+        notes = self.step_notes()
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": "\n".join(notes)}} if notes else {}
 
     async def hand_over(self) -> None:
         """把插的话交给 Claude 程序：它会和这一步的结果一起读到。"""
@@ -2495,6 +2670,27 @@ class Runner:
         prompt = with_files(prompt, files)
         self.start_job(self._turn(prompt, display=display or "/review", files=[Path(f).name for f in files]))
 
+    async def change_cap(self, cap: float | None, ws=None) -> None:
+        """正在做的这件事改“最多花多少”。已经花掉的比它多：不照办，免得一点就被停下，改成先说一声。"""
+        g = self.goal
+        on_goal = bool(self.busy and self.goal_in_turn and g and g["status"] == "active")
+        used = (g.get("spent", 0) if on_goal else 0) + self.live_cost
+        if not self.busy or self.turn_kind != "normal" or self.goal_in_turn and not on_goal:
+            return
+        if cap and cap <= used + 0.01:
+            await self.toast(ws, _t('这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。', used), "error")
+            return
+        if on_goal:
+            g["budget"] = cap or round(g.get("spent", 0) + self.goal_budget_for(g.get("text") or ""), 4)
+            g.pop("cap", None)
+            if cap:
+                g["cap"] = cap
+        else:
+            self.turn_cap = cap
+        self.money_level = -1                   # 上限变了：按新的重新提醒
+        await self.emit_meta()
+        await self.sync_journal()
+
     async def handoff(self) -> None:
         async def job():
             started = time.time()
@@ -2535,7 +2731,8 @@ class Runner:
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
         self.checkers = self.checkers_back = 0
-        self.checker_ids = set()
+        self.checker_ids, self.reports = set(), set()
+        self.money_level = -1
         self.interrupted = False
         self.user_stopped = False
         self.result_seen = False
@@ -2545,6 +2742,8 @@ class Runner:
         self.goal_in_turn = bool(self.goal and self.goal["status"] == "active")
         self.followup_goal, self.next_followup = getattr(self, "next_followup", None), None
         self.turn_kind = "compact" if prompt.startswith("/compact") else "normal"
+        # 目标按目标预算管，压缩只做它自己的事：都不用“这件事最多花”
+        self.turn_cap, self.next_cap = None if self.goal_in_turn or self.turn_kind == "compact" else self.next_cap, None
         self.last_turn_cost = 0.0
         self.compact_post = None          # 这一轮有没有压缩，看这一轮自己的分界线（不用上一次压缩留下的数）
         self.compact_items = []           # 这一轮加的压缩分界线（位置）：轮末从对话记录里补上总结
@@ -2630,6 +2829,10 @@ class Runner:
                 if not fut.done():
                     fut.set_result(None)
             await self.update_context()
+            if self.turn_cap and self.money_level >= 3 and self.result_ok and not self.interrupted:
+                # 它自己赶在上限前收了尾：没做完的话，一点就能接着做（到了上限被停下的那种，说明里已经带着按钮）
+                await self.notice("tip", _t('这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。', self.turn_cap),
+                                  "more", send_text=MORE_TEXT, cap=self.turn_cap)
 
     async def over_limit(self, prompt: str) -> tuple[str, str] | None:
         """发新消息之前先看花费：到了上限就不发，一分钱也不再花（以前到了上限还能接着发，每句话都会再花一次请求）。"""
@@ -2664,7 +2867,7 @@ class Runner:
             # 花到预算停下的，第一次请求就又被停下（白读一遍整段对话）；次数到上限的，下一次验收马上又停
             if g.get("status") != "waiting":
                 g.update(rounds=0, stall=0, last_gap="")
-                g["budget"] = round(g.get("spent", 0) + self.goal_budget_for(g.get("text") or ""), 4)
+                g["budget"] = round(g.get("spent", 0) + self.goal_share(g), 4)
             g.update(status="active", reason="")
             g.pop("by_user", None)
             await self.use_goal_model()
@@ -2763,10 +2966,10 @@ class Runner:
         if any([self.add_sub_usage(mid, model, u) for mid, model, u in rows]):
             await self.check_live_budget()
 
-    async def cap_notice(self, text: str) -> None:
+    async def cap_notice(self, text: str, action: str | None = None, **extra) -> None:
         """花到上限、程序自己叫停的说明。记住它在哪：停下来之前还会冒出几步，最后要挪到最下面。"""
         self.cap_idx = len(self.items)
-        await self.notice("tip", text)
+        await self.notice("tip", text, action, **extra)
 
     async def stopped_notice(self) -> None:
         """这一轮被停下了。花到上限停的：把原因放到最后；以前最后只有一句“已停止”，原因压在前面几步上面，回来看不明白。"""
@@ -2774,8 +2977,9 @@ class Runner:
         if idx is None or idx >= len(self.items):
             await self.notice("info", _t("已停止。"))
             return
+        said = {k: v for k, v in self.items[idx].items() if k != "hidden"}      # 按钮（“再给一份接着做”）也跟着挪
         await self.update(idx, hidden=True)
-        await self.notice("tip", self.items[idx]["text"])
+        await self.add(said)
 
     async def check_live_budget(self) -> None:
         g = self.goal
@@ -2789,10 +2993,25 @@ class Runner:
             self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的目标照常做
             stopping = True
         elif over and g["status"] == "done" and g.get("verify") == "running" and not g.get("verify_stop"):
-            # 核对也算在目标预算里：花到了就停下核对（目标本身已经验收通过，照样算完成）
-            g["verify_stop"] = True
-            await self.cap_notice(_t('核对花到目标预算 ${0:g} 了，先停下。目标本身已经验收通过。', g['budget']))
-            self.bg(self.stop(user=False))
+            sent = self.checkers - g.get("verify_n", 0)
+            if (sent > 0 and self.checkers_back - g.get("verify_back", 0) >= sent
+                    and g.get("spent", 0) + self.live_cost < g["budget"] + self.last_words()):
+                # 核对员都交了结果：钱已经花了，再花几毛让它把查出来的告诉你，然后才停。帮手的花费是它做完时才补准的，
+                # 以前一补就超、当场停下，总是停在它正要说结果的那一刻
+                if not g.get("verify_tell"):
+                    g["verify_tell"] = True
+                    await self.notice("tip", _t('目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。', g['budget']))
+            else:
+                # 核对也算在目标预算里：花到了就停下核对（目标本身已经验收通过，照样算完成）
+                g["verify_stop"] = True
+                await self.cap_notice(_t('核对花到目标预算 ${0:g} 了，先停下。目标本身已经验收通过。', g['budget']))
+                self.bg(self.stop(user=False))
+                stopping = True
+        elif (self.turn_cap and self.live_cost >= self.turn_cap and not self.interrupted and not self.cap_stop_sent
+              and not self.result_seen):
+            await self.cap_notice(_t('到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。', self.turn_cap),
+                                  "more", send_text=MORE_TEXT, cap=self.turn_cap)
+            self.bg(self.stop(user=False))      # 不是你点的停止：后面排着的照常做
             stopping = True
         if stopping:
             self.cap_stop_sent = True
@@ -3018,11 +3237,14 @@ class Runner:
                         detail = (b.input or {}).get("command") if b.name in ("Bash", "PowerShell") else None
                         self.tool_idx[b.id] = await self.add({
                             "kind": "tool", "id": b.id, "name": b.name, "desc": desc, "detail": detail,
-                            "nested": nested, "status": "running"})
+                            "nested": nested, "status": "running", "t0": round(time.time() * 1000)})
             return
 
         if isinstance(msg, UserMessage):
             tr = getattr(msg, "tool_use_result", None)
+            for b in msg.content if isinstance(msg.content, list) else []:      # 先记“结果回来了”，再补花费：补了才知道超没超预算
+                if isinstance(b, ToolResultBlock) and not b.is_error:
+                    self.count_report(b.tool_use_id)
             if isinstance(tr, dict) and tr.get("agentId") and msg.parent_tool_use_id is None:
                 tid = next((b.tool_use_id for b in (msg.content if isinstance(msg.content, list) else [])
                             if isinstance(b, ToolResultBlock)), None)
@@ -3031,8 +3253,6 @@ class Runner:
                 await self.on_steer_seen(msg.content if isinstance(msg.content, str)
                                          else "\n".join(b.text for b in msg.content if isinstance(b, TextBlock)))
             for b in msg.content if isinstance(msg.content, list) else []:
-                if isinstance(b, ToolResultBlock) and b.tool_use_id in self.checker_ids and not b.is_error:
-                    self.checkers_back += 1
                 if isinstance(b, ToolResultBlock) and b.is_error and classifier_block(b.content):
                     await self.on_blocked(b)
                 if isinstance(b, ToolResultBlock) and b.tool_use_id in self.task_pending:
@@ -4388,6 +4608,21 @@ def _local_host(url: str) -> bool:
     return bool(re.fullmatch(r"127\.\d+\.\d+\.\d+|localhost|::1|0\.0\.0\.0", host))
 
 
+PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}
+MAX_PICTURE = 25 << 20
+
+
+async def api_picture(request):
+    """“这一轮做好的文件”里的图片直接显示出来（以前只有文件名，要一张张点开）。只给工作文件夹里的图片，svg 不在内：它能带脚本。"""
+    p = inside_workspace(str(request.query.get("path", "")))
+    kind = PICTURES.get(p.suffix.lower()) if p else None
+    if not kind or common.protected_reason(p) or not p.is_file():
+        return fail(_t("打不开这张图片"), 404)
+    if p.stat().st_size > MAX_PICTURE:
+        return fail(_t("图片太大，不直接显示"), 413)
+    return web.FileResponse(p, headers={"Content-Type": kind, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
 async def api_open_url(request):
     """回答里指向本机（127.0.0.1、localhost）的网址：用系统默认浏览器打开，不在助手窗口里打开。
     助手窗口里存着页面口令的 cookie，cookie 不分端口：Agent 在本机另起一个服务、让你点开它的预览链接，口令就会被带过去"""
@@ -5152,11 +5387,24 @@ async def on_ws_message(ws, m: dict) -> None:
         if why:
             await r.unsent(ws, m, why)
             return
+    if kind == "stop_step":                     # 只停手上这条命令
+        await r.stop_step()
+        return
+    if kind == "keep_waiting":
+        if r.cmd_watch and r.stuck:
+            r.keep_waiting = r.cmd_watch[0]
+            r.stuck = {**r.stuck, "keep": True, "until": 0}
+            await r.emit_meta()
+        return
+    cap = cap_value(m.get("cap"))
+    if kind == "cap":                           # 正在做的这件事：改“最多花多少”（空着就是不单独定）
+        await r.change_cap(cap, ws)
+        return
     if kind == "send" and r.busy:
         text = str(m.get("text") or "").strip()
         files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
         if text or files:
-            q = {"text": text or _t("请看一下我上传的文件。"), "files": files, "display": display}
+            q = {"text": text or _t("请看一下我上传的文件。"), "files": files, "display": display} | ({"cap": cap} if cap else {})
             if steer:                           # 排在别的前面：要是这一轮没赶上，也是下一句就发
                 r.queue.insert(sum(1 for x in r.queue if x.get("steer")), {**q, "steer": True})
                 await r.emit_meta()
@@ -5171,7 +5419,8 @@ async def on_ws_message(ws, m: dict) -> None:
         text = goal_text_of(m)
         if text:
             # 点了“仍然开始”（force）的也记着：以前排进来以后丢了这个标记，轮到它时又因为“钱估计不够”整队不做
-            r.queue.append({"text": text, "files": [], "goal": True} | ({"force": True} if m.get("force") else {}))
+            r.queue.append({"text": text, "files": [], "goal": True} | ({"force": True} if m.get("force") else {})
+                           | ({"cap": cap} if cap else {}))
             await r.emit_meta()
             await r.toast(ws, _t("已排队：当前任务做完后，在新对话里开始这个目标"), "ok")
         return
@@ -5210,6 +5459,7 @@ async def on_ws_message(ws, m: dict) -> None:
     if kind in ("send", "goal", "plan", "retry", "compact", "handoff"):
         r.take_over()
         r.tries = r.total_tries = 0
+        r.next_cap = cap if kind in ("send", "goal") else r.turn_cap if kind == "retry" else None
     if kind == "send":
         text = str(m.get("text") or "").strip()
         files = [f for f in (m.get("files") or []) if isinstance(f, str) and inside_workspace(f)]
@@ -5243,10 +5493,11 @@ async def on_ws_message(ws, m: dict) -> None:
                 log(traceback.format_exc())
                 warn = None                    # 估不出来就照常开始，别因为估算卡住
             if warn:
-                await r.emit({"op": "goal_confirm", "text": text, "warn": warn}, only=ws)
+                await r.emit({"op": "goal_confirm", "text": text, "warn": warn, "cap": cap}, only=ws)
                 await r.next_in_queue()        # 等着的这一会儿别的窗口排进来的，接着发；没有就空闲下来
                 await r.emit_meta()
                 return
+            r.next_cap = cap                     # 上面问“仍然开始”之前可能等过一会儿：以这次发来的为准
             await r.start_goal(text)
     elif kind == "retry":
         idx = m.get("idx")
@@ -5278,6 +5529,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/sessions/{sid}/delete", api_delete)
     app.router.add_post("/api/sessions-bulk", api_sessions_bulk)
     app.router.add_get("/api/files", api_files)
+    app.router.add_get("/api/picture", api_picture)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/open-url", api_open_url)
     app.router.add_post("/api/upload", api_upload)

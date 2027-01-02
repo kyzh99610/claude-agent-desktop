@@ -703,5 +703,14 @@
  "；": "; ",
  "；想接着做，可以在设置里把“/goal 用哪个模型”换成便宜的 Sonnet": "; to keep going, you can switch \"/goal model\" to the cheaper Sonnet in Settings",
  "把这份文件总结成 3~5 条要点，每条一句话。最后用一句话说明这份文件适合谁看。": "Summarize this file in 3 to 5 key points, one sentence each. End with one sentence on who should read it.",
- "第一次用，已经建好文件夹：{0}\n  1. 把要处理的文件放进 input\n  2. 在 prompt.txt 里写对每个文件做什么（现在写的是总结要点）\n  3. 再双击一次 batch.bat。提交前会先告诉你大约花多少钱": "First use: the folder is ready: {0}\n  1. Put the files to process into input\n  2. In prompt.txt, write what to do with each file (it now asks for a summary)\n  3. Double-click batch.bat again. Before anything is sent, you see about how much it will cost"
+ "第一次用，已经建好文件夹：{0}\n  1. 把要处理的文件放进 input\n  2. 在 prompt.txt 里写对每个文件做什么（现在写的是总结要点）\n  3. 再双击一次 batch.bat。提交前会先告诉你大约花多少钱": "First use: the folder is ready: {0}\n  1. Put the files to process into input\n  2. In prompt.txt, write what to do with each file (it now asks for a summary)\n  3. Double-click batch.bat again. Before anything is sent, you see about how much it will cost",
+ "接着做完刚才没做完的事": "Finish what was left undone just now",
+ "打不开这张图片": "Can't open this picture",
+ "图片太大，不直接显示": "This picture is too large to show here",
+ "这条命令 {0} 分钟没有动静，已经自动停掉这一步，Agent 会接着做。": "This command did nothing for {0} min, so this step was stopped automatically. The agent carries on.",
+ "核对员查完了，结果在上面。目标预算用完了，列出来的问题还没改完。点“接着改”就按核对结果改完，不用重新核对。（这一步不算在目标预算里，只受对话、每天、每月的花费上限管。）": "The checkers have finished; their results are above. The goal budget is used up and the problems listed aren't all fixed yet. Click \"Keep fixing\" to fix them from these results, with no need to check again. (This step doesn't count toward the goal budget; only the per-chat, daily and monthly spending caps apply.)",
+ "这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。": "This task has already cost about ${0:.2f}; the cap has to be higher than that. To stop now, click Stop.",
+ "到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。": "Reached the ${0:g} cap you set for this task, so it stopped. Files already written are kept.",
+ "目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。": "The ${0:g} goal budget is used up. The checkers have finished, so it will tell you the results before stopping (costs a little extra).",
+ "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "The ${0:g} cap for this task is nearly used up, so it wrapped up early. If something is left undone, you can give it the same amount again to continue."
 }

@@ -4,6 +4,25 @@
 
 Full notes for each version are on the [releases page](https://github.com/kyzh99610/farsail/releases).
 
+## Next version
+
+**Spending**
+- **A cap for one task**: next to the message box, "Spending cap" sets the most the next task may cost. The agent knows its own limit: at half it checks what is left to do, when money runs low it wraps up, and at the cap it stops. Finished files are kept, and one click gives it the same amount again to continue. You can change the cap while it works, and it works for `/goal` too
+- Before this, the agent only saw the whole chat's cap, so it could be cut off halfway through a task without knowing
+- **You always get the check results**: when the goal budget ran out in the second the checkers came back, the app stopped there and the problems they had found were never shown. Now it tells you first, then stops
+
+**Commands that hang**
+- When a command does nothing for 5 minutes (no processor use, no reading or writing), a bar says so. You can stop just that step or keep waiting. If you are away, the step stops by itself after 10 minutes and the agent carries on with what the command had already done. It used to wait for the command's full time limit
+- A command that runs longer than 20 seconds shows how long it has been running
+
+**Pictures**
+- Pictures the agent made appear right in the list of finished files. Click one to enlarge it
+
+**Fixes**
+- Reading or editing `../README.md` in your own project is no longer blocked as the app's own file
+- Documentation servers get a second try before the chat goes on without them. On a busy PC all three were often skipped although the network was fine
+- When a notice bar appears, the chat stays at the newest message
+
 ## 1.4.2
 
 - **Sharp taskbar icon**: the window's icon on the taskbar was a small one stretched to twice its size, so it looked blurry. It is now shown at the exact size for your screen scaling, from 100% to 300%
