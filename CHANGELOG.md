@@ -4,7 +4,7 @@
 
 Full notes for each version are on the [releases page](https://github.com/kyzh99610/farsail/releases).
 
-## Next version
+## 1.5.0
 
 **Spending**
 - **A cap for one task**: next to the message box, "Spending cap" sets the most the next task may cost. The agent knows its own limit: at half it checks what is left to do, when money runs low it wraps up, and at the cap it stops. Finished files are kept, and one click gives it the same amount again to continue. You can change the cap while it works, and it works for `/goal` too

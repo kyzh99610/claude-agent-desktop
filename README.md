@@ -39,7 +39,7 @@ It is an independent open-source project, not made by Anthropic. Up to version 1
 
 - **Finishes long jobs.** Type `/goal` and what you want. It works until an acceptance check passes or the budget runs out. You can queue several goals and leave them overnight.
 - **Picks up where it left off.** If the network drops, the servers are busy or your daily cap is reached, it waits and continues by itself. If the PC freezes or loses power, it asks whether to continue the next time you open it, with the goal, budget and queue intact.
-- **Shows the money.** Every turn shows its cost and cache hit rate. You set limits per chat, per goal, per day and per month.
+- **Shows the money.** Every turn shows its cost and cache hit rate. You set limits per task, per chat, per goal, per day and per month.
 - **Lets you undo.** Each turn is snapshotted, so you can see exactly which files changed and take the last turn back with one click.
 - **Keeps your key to itself.** Commands run in a Windows sandbox that can't read your API key, browser passwords or SSH keys. Wiping drives and similar commands are always blocked.
 - **Speaks your language.** The app comes in English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Русский and Português.
