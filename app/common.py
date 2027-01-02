@@ -707,8 +707,10 @@ FORBIDDEN = [
     # 自动存档用的 .git：删了就没法撤销；钩子、fsmonitor 会被程序自己存档时的 git 命令执行
     (r"\b(rm|rmdir|rd|del|erase|remove-item|ri|mv|move|move-item)\b[^\n]*(^|[\s'\"\\/])\.git([\\/\s'\"]|$)"
      r"|\.git[\\/]+(hooks|config)\b|\bgit\s+config\b[^\n]*core\.(hookspath|fsmonitor)", _t("改动自动存档用的 .git")),
-    # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西
-    (r"\.\.[\\/]+(app|cli|dev|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat|readme\.md)\b",
+    # 工作文件夹的上一层就是程序自己的文件夹：不许碰里面的程序、日志、环境，也不许用通配符去里面找东西。
+    # README.md 不在这里：你自己的项目里 ../README.md 就是你项目的说明，以前一改就被拦（2026-12-31 实际遇到）；
+    # 用默认文件夹时它真的指到程序的 README，下面算真实位置那一步照样拦
+    (r"\.\.[\\/]+(app|cli|dev|logs|batch|\.venv|\.venv-tools|\.tools-node|setup\.bat|gui\.bat|chat\.bat)\b",
      _t("修改或读取程序自己的文件")),
     (r"(^|[\s'\"=(,])\.\.[\\/]*\*|\.\.[\\/]+\.[^\\/\s]*[*?]", _t("用通配符在程序自己的文件夹里找东西")),
     # Agent 的命令行里有 CLAUDE_CONFIG_DIR（指向程序的配置文件夹），顺着它就能找到 .env
@@ -1526,12 +1528,17 @@ def check_docs(s: dict, wait: float = 1.5) -> None:
         except OSError:
             pass
 
-    todo = [threading.Thread(target=look, args=(k, v["url"]), daemon=True) for k, v in DOCS_MCP.items()]
-    for t in todo:
-        t.start()
-    end = time.monotonic() + wait
-    for t in todo:                                # 查域名可能卡很久，没有自己的时限：到点就不等了
-        t.join(max(0.0, end - time.monotonic()))
+    # 第一遍没连上的再看一遍：电脑正忙（在渲染、跑测试）时 1.5 秒不够，三个常常一起被当成连不上，
+    # 整个对话都少了查文档的工具（2026-12-31、01-01 实际遇到 4 次，网其实是好的）
+    for again in (False, True):
+        todo = [threading.Thread(target=look, args=(k, v["url"]), daemon=True) for k, v in DOCS_MCP.items() if k not in up]
+        for t in todo:
+            t.start()
+        end = time.monotonic() + wait
+        for t in todo:                            # 查域名可能卡很久，没有自己的时限：到点就不等了
+            t.join(max(0.0, end - time.monotonic()))
+        if len(up) == len(DOCS_MCP) or again:
+            break
     DOCS_DOWN.update(set(DOCS_MCP) - set(up))
 
 
