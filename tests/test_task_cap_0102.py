@@ -410,6 +410,16 @@ class QuietRules(unittest.IsolatedAsyncioTestCase):
         await r.watch_command()
         w.stop.assert_not_called()
 
+    async def test_a_helpers_command_is_explained_to_the_helper(self):
+        """帮手的命令卡住：为什么停，说给那个帮手听；以前会错说给主 Agent 的下一步（2027-01-02 自己复查时发现）。"""
+        r, w = await self.watching(quiet.STOP + 5)
+        w.quiet = time.time() - quiet.STOP - 5
+        await r.watch_command()
+        self.assertEqual(await r.on_post_tool({}, "main-step", None), {})
+        self.assertEqual(await r.on_tool_failed({"agent_id": "a1"}, "other", None), {})
+        self.assertIn("程序把它停掉了", said(await r.on_tool_failed({"agent_id": "a1"}, "t1", None)))
+        self.assertEqual(r.step_note, "")
+
     async def test_nothing_to_stop_when_idle(self):
         r, w = await self.watching(quiet.STOP)
         r.busy = False

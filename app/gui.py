@@ -1116,6 +1116,7 @@ class Runner:
         self.stuck: dict | None = None        # 半天没动静的那条命令，页面上问你要不要停掉这一步
         self.keep_waiting: tuple = ()         # 你点过“继续等”的那几条
         self.step_note = ""                   # 这一步被停掉了：跟着结果告诉 Agent 为什么
+        self.step_ids: set[str] = set()       # 说的是哪几条命令（帮手的命令，要说给帮手听，别说给主 Agent）
         self.last_live_emit = 0.0
         self.last_cap_check = 0.0             # 这一轮里上次按实时花费查每月 / 每日上限的时间
         self.cap_idx: int | None = None       # “花到上限了”那条说明在第几条
@@ -1514,6 +1515,7 @@ class Runner:
                           + ("程序把它停掉了。" if auto else "用户让程序把它停掉了。")
                           + "它要做的事可能早就做完了，只是没有退出：先看看该有的文件、输出在不在，在的话接着往下做。"
                           "要重跑就先弄清它为什么不退出，并把 timeout 设短一点。）")
+        self.step_ids = set(w[0])
         self.cmd_watch, had = None, self.stuck
         self.stuck = None
         n = await asyncio.to_thread(w[1].stop)
@@ -2435,24 +2437,37 @@ class Runner:
         """连着调了好几次工具、一句话都没跟用户说：提醒它用一两句话说说进展。
         做法来自 Anthropic 的 Opus 5.5 提示指南（沉默的时段约少一半，花费没有可测的变化）；每轮最多提醒几次。"""
         if input_data.get("agent_id"):      # 帮手内部的工具调用不算
-            return {}
+            return self.with_notes("PostToolUse", self.why_stopped(tool_use_id))
         await self.hand_over()
         if tool_use_id in self.checker_ids:
             # 核对员交结果了：先记下来，再按它的记录补准花费。这时才发现超了预算的，留一点钱让它把结果告诉你
             self.count_report(tool_use_id)
             if isinstance(input_data.get("tool_response"), dict):
                 await self.settle_sub_cost(input_data["tool_response"], tool_use_id)
-        notes = self.step_notes()
+        notes = self.step_notes(tool_use_id)
         self.silent_tools += 1
         if self.silent_tools >= PROGRESS_NUDGE_AFTER and self.nudges < PROGRESS_NUDGE_MAX:
             self.silent_tools, self.nudges = 0, self.nudges + 1
             notes.append(PROGRESS_NUDGE)
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes)}} if notes else {}
+        return self.with_notes("PostToolUse", notes)
 
-    def step_notes(self) -> list[str]:
+    @staticmethod
+    def with_notes(event: str, notes: list[str]) -> dict:
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n".join(notes)}} if notes else {}
+
+    def why_stopped(self, tool_use_id: str | None) -> list[str]:
+        """这条命令是不是刚被停掉的：是就说明为什么（同时停掉几条的，每条都说）。"""
+        if not self.step_note or tool_use_id not in self.step_ids:
+            return []
+        self.step_ids.discard(tool_use_id)
+        said = self.step_note
+        if not self.step_ids:
+            self.step_note = ""
+        return [said]
+
+    def step_notes(self, tool_use_id: str | None = None) -> list[str]:
         """跟着这一步的结果要说给 Agent 听的：这一步为什么被停掉了、钱还够不够。"""
-        said, self.step_note = self.step_note, ""
-        return ([said] if said else []) + self.money_notes()
+        return self.why_stopped(tool_use_id) + self.money_notes()
 
     def count_report(self, tool_use_id: str | None) -> None:
         """一个核对员的结果回来了：钩子和对话消息都会报一次，谁先到都只算一个。"""
@@ -2497,10 +2512,9 @@ class Runner:
     async def on_tool_failed(self, input_data, tool_use_id, context):
         """这一步出错了（PostToolUse 不会触发）：插的话照样带给它。"""
         if input_data.get("agent_id"):
-            return {}
+            return self.with_notes("PostToolUseFailure", self.why_stopped(tool_use_id))
         await self.hand_over()
-        notes = self.step_notes()
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": "\n".join(notes)}} if notes else {}
+        return self.with_notes("PostToolUseFailure", self.step_notes(tool_use_id))
 
     async def hand_over(self) -> None:
         """把插的话交给 Claude 程序：它会和这一步的结果一起读到。"""
