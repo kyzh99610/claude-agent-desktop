@@ -18,6 +18,9 @@ Full notes for each version are on the [releases page](https://github.com/kyzh99
 **Context size**
 - The context number at the top now follows the work. Before, it stayed at its starting value until the task ended, so a new chat showed nothing for the whole task
 
+**Test windows**
+- The agent is now told to keep the programs it opens for tests and screenshots out of your way: no window where possible, otherwise one or two at a time, off the screen and without taking the focus. Before, a game test could put five windows in the middle of the screen
+
 **Commands that hang**
 - When a command does nothing for 5 minutes (no processor use, no reading or writing), a bar says so. You can stop just that step or keep waiting. If you are away, the step stops by itself after 10 minutes and the agent carries on with what the command had already done. It used to wait for the command's full time limit
 - A command that runs longer than 20 seconds shows how long it has been running

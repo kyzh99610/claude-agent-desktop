@@ -641,6 +641,8 @@ APPEND_PROMPT = """
     `dsoffice render --input 文件 --output-dir 文件夹 --pages 1`、`dsoffice recalculate --input a.xlsx --output b.xlsx`。
   - 只需要“读懂”Word / PPT / Excel / PDF 的内容时，先用 markitdown 转成 Markdown 再读（`python -m markitdown 文件 -o 文件.md`，或在脚本里 `from markitdown import MarkItDown`），比直接读原文件省很多 token。
   - 要生成或修改 Word / Excel / PPT / PDF、做网页、写长文档、做海报、统一配色时，先用对应的技能（Skill）。
+- 你干活时用户正在用这台电脑，别让窗口挡着他：测试、截图要开程序（游戏、桌面软件）时，能不开窗口就不开（无界面模式）；非开不可就同时最多一两个，移到屏幕外面、别抢焦点，用完关掉。
+  移出去以后实际确认一次：有的程序会把命令行里写的屏幕外位置拉回来，那就等窗口出来再移。用户说想看的，才开在屏幕上。
 <<SNAP_LINE>>
 - 做完后自己验证（运行、打开、检查结果）再汇报；没验证的要直说。
 <<MEMORY_LINE>>
