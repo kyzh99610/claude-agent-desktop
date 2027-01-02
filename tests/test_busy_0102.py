@@ -172,6 +172,20 @@ class Reminders(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.context_tokens, 264487)
 
 
+    async def test_context_size_follows_the_work(self):
+        """以前整个任务期间都是开始时的数：新对话做半小时，页面上一直是 0"""
+        r = runner(self)
+        r.emit = mock.AsyncMock()
+        start = lambda read, nested=None: SimpleNamespace(parent_tool_use_id=nested, event={"type": "message_start", "message": {  # noqa: E731
+            "model": OPUS, "usage": {"input_tokens": 2, "cache_read_input_tokens": read, "output_tokens": 1}}})
+        await r.track_live_cost(start(90000))
+        await r.track_live_cost(start(5000, "helper"))                    # 帮手有自己的上下文，不算
+        self.assertEqual(r.context_tokens, 90003)
+        self.assertIn(90003, [c.args[0].get("ctx") for c in r.emit.await_args_list])
+        await r.track_live_cost(start(30000))                             # 压缩过：跟着变小
+        self.assertEqual(r.context_tokens, 30003)
+
+
 class NoSnapshots(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.ws = _support.temp_dir()

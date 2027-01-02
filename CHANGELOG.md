@@ -15,6 +15,9 @@ Full notes for each version are on the [releases page](https://github.com/kyzh99
 - In a long chat, the app now waits up to 3 minutes for a busy model before switching to the fallback. It used to switch after about 20 seconds without saying so. The fallback then had to read the whole chat again, which cost an extra $1 in one real task
 - If it does switch, a notice says which model took over and about how much the switch costs. Your next message goes back to your main model. Short chats still switch right away
 
+**Context size**
+- The context number at the top now follows the work. Before, it stayed at its starting value until the task ended, so a new chat showed nothing for the whole task
+
 **Commands that hang**
 - When a command does nothing for 5 minutes (no processor use, no reading or writing), a bar says so. You can stop just that step or keep waiting. If you are away, the step stops by itself after 10 minutes and the agent carries on with what the command had already done. It used to wait for the command's full time limit
 - A command that runs longer than 20 seconds shows how long it has been running

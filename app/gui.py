@@ -2936,6 +2936,8 @@ class Runner:
             if m.get("id"):
                 self.live_ids.add(m["id"])
             self.live_cost += req_cost(r)
+            if key == "main":                  # 对话有多长也边做边更新：以前整个任务期间都是开始时的数，新对话就一直是 0
+                self.context_tokens = self.main_tokens() or self.context_tokens
         elif kind == "message_delta":
             s = self.live_streams.get(key)
             out = int(((ev.get("usage") or {}).get("output_tokens", 0)) or 0)
@@ -3065,7 +3067,7 @@ class Runner:
                 self.bg(self.stop(user=False))
         if time.time() - self.last_live_emit > 1.0:
             self.last_live_emit = time.time()
-            await self.emit({"op": "live", "cost": round(self.live_cost, 5)})
+            await self.emit({"op": "live", "cost": round(self.live_cost, 5), "ctx": self.context_tokens})
 
     async def end_thinking(self) -> None:
         if self.think_idx is not None:

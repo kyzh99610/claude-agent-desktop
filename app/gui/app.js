@@ -450,7 +450,7 @@
         break;
       }
       case 'meta': setMeta(m.meta); break;
-      case 'live': meta.live_cost = m.cost; updateLive(); renderCredit(meta.cycle || {}); if (meta.goal) renderGoal(); break;
+      case 'live': meta.live_cost = m.cost; if (m.ctx && m.ctx !== meta.context_tokens) { meta.context_tokens = m.ctx; renderCtx(meta); } updateLive(); renderCredit(meta.cycle || {}); if (meta.goal) renderGoal(); break;
       case 'unsent': {
         // 后台没收下这句话（正在切换对话、换文件夹、停止还没做完）：说明原因；输入框空着就把原话和附件放回去，不用重打
         toast(m.why || T('这句话没有发出去'), 'error', 8000);
@@ -1126,6 +1126,23 @@
   window.addEventListener('focus', () => setTitle(baseTitle));
 
   // ------------------------------------------------------------------ 顶栏、侧栏状态
+  /** 顶栏的“上下文”：整页状态变了画一次，干活时跟着实时花费更新。 */
+  function renderCtx(m) {
+    const ctx = $('#ctx');
+    const k = Math.round((m.context_tokens || 0) / 1000);
+    ctx.hidden = false;                 // 一直显示：没开始聊也能先选上下文大小
+    const cap = ctxLabel(m.compact_at || 400000);
+    // 真正开始压缩的位置：Claude 程序报的数（比上限少约 33K，留给写总结）；还没问到时按上限减 33K 估
+    const point = ctxLabel(m.compact_point || Math.max(0, (m.compact_at || 400000) - 33000));
+    ctx.textContent = k ? L`上下文 ${k}K / ${cap}` : L`上下文 ${cap}`;
+    ctx.classList.toggle('warn', (m.context_tokens || 0) > (m.nudge_at || 120000));
+    const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+    const cacheTxt = m.cache_until > Date.now() ? (m.cache_keep > 1 ? L`\n缓存留到约 ${hhmm(m.cache_until)}（快过期时自动续）：这之前接着聊，前面的内容按约 5% 的价重读。`
+      : L`\n缓存留到约 ${hhmm(m.cache_until)}：这之前接着聊，前面的内容按约 5% 的价重读。`) : '';
+    const idleTxt = cacheTxt + (m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '');
+    ctx.dataset.tip = L`上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? L`；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
+  }
+
   function setMeta(m) {
     const prev = meta;
     meta = m;
@@ -1145,22 +1162,10 @@
     const btn = $('#model-btn');
     btn.innerHTML = `${esc(mod.name)} <small>${esc(mod.note)}</small>${icon('down')}`;
     btn.disabled = !!m.busy;
-    const ctx = $('#ctx');
-    const k = Math.round((m.context_tokens || 0) / 1000);
-    ctx.hidden = false;                 // 一直显示：没开始聊也能先选上下文大小
+    renderCtx(m);
     const sc = $('#session-cost');
     sc.hidden = !(m.session_cost > 0);
     sc.textContent = L`已花 ${fmtMoney(m.session_cost)}`;
-    const cap = ctxLabel(m.compact_at || 400000);
-    // 真正开始压缩的位置：Claude 程序报的数（比上限少约 33K，留给写总结）；还没问到时按上限减 33K 估
-    const point = ctxLabel(m.compact_point || Math.max(0, (m.compact_at || 400000) - 33000));
-    ctx.textContent = k ? L`上下文 ${k}K / ${cap}` : L`上下文 ${cap}`;
-    ctx.classList.toggle('warn', (m.context_tokens || 0) > (m.nudge_at || 120000));
-    const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
-    const cacheTxt = m.cache_until > Date.now() ? (m.cache_keep > 1 ? L`\n缓存留到约 ${hhmm(m.cache_until)}（快过期时自动续）：这之前接着聊，前面的内容按约 5% 的价重读。`
-      : L`\n缓存留到约 ${hhmm(m.cache_until)}：这之前接着聊，前面的内容按约 5% 的价重读。`) : '';
-    const idleTxt = cacheTxt + (m.idle_at ? L`\n放着不动到 ${new Date(m.idle_at).toTimeString().slice(0, 5)} 会自动做“闲置压缩”（缓存快过期前先压缩，回来时省钱）。` : '');
-    ctx.dataset.tip = L`上下文：这个对话目前约 ${k}K token。每次请求都要把它们重读一遍：缓存打折（约 5% 价），但越长越贵。\n到 ${point} 附近会自动压缩（上限 ${cap}，留一点余量写总结）${(m.nudge_at || 120000) < (m.compact_at || 400000) ? L`；超过 ${Math.round((m.nudge_at || 120000) / 1000)}K 会提醒你换件事时开新对话` : ''}。${idleTxt}\n点这里切换上下文大小、手动压缩或交接。`;
     renderCredit(m.cycle || {});
     renderUpdate(m.update);
     renderEffort();
