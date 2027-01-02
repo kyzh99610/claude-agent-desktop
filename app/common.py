@@ -1506,7 +1506,7 @@ BROWSER_READONLY = [f"mcp__browser__{t}" for t in (
 DOCS_MCP = {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"},
             "mslearn": {"type": "http", "url": "https://learn.microsoft.com/api/mcp"},
             "deepwiki": {"type": "http", "url": "https://mcp.deepwiki.com/mcp"}}
-DOCS_DOWN: set[str] = set()      # 刚才连不上的（check_docs 填），这次连接先不接它们
+DOCS_DOWN: dict[str, str] = {}    # 刚才连不上的和原因（check_docs 填），这次连接先不接它们
 
 
 def check_docs(s: dict, wait: float = 1.5) -> None:
@@ -1521,18 +1521,21 @@ def check_docs(s: dict, wait: float = 1.5) -> None:
     if not s.get("docs_mcp") or urllib.request.getproxies():     # 走代理上网的，直接连不上不说明问题：不查，靠 MCP_TIMEOUT 兜底
         return
     up: set[str] = set()
+    why: dict[str, str] = {}
 
     def look(name: str, url: str) -> None:
-        u = urlsplit(url)
+        u, t = urlsplit(url), time.monotonic()
         try:
             socket.create_connection((u.hostname, u.port or (443 if u.scheme == "https" else 80)), timeout=wait).close()
             up.add(name)
-        except OSError:
-            pass
+        except OSError as e:
+            why[name] = f"{type(e).__name__} {time.monotonic() - t:.1f}s"
 
     # 第一遍没连上的再看一遍：电脑正忙（在渲染、跑测试）时 1.5 秒不够，三个常常一起被当成连不上，
-    # 整个对话都少了查文档的工具（2026-12-31、01-01 实际遇到 4 次，网其实是好的）
+    # 整个对话都少了查文档的工具（2026-12-31、01-01 实际遇到 4 次，网其实是好的）。第二遍多等一会儿：
+    # 01-02 看两遍、各 1.5 秒还是又错过两次；真连不上时也就多等几秒，比少一整套工具划算
     for again in (False, True):
+        wait = wait * 3 if again else wait
         todo = [threading.Thread(target=look, args=(k, v["url"]), daemon=True) for k, v in DOCS_MCP.items() if k not in up]
         for t in todo:
             t.start()
@@ -1541,7 +1544,7 @@ def check_docs(s: dict, wait: float = 1.5) -> None:
             t.join(max(0.0, end - time.monotonic()))
         if len(up) == len(DOCS_MCP) or again:
             break
-    DOCS_DOWN.update(set(DOCS_MCP) - set(up))
+    DOCS_DOWN.update({k: why.get(k, "no answer") for k in DOCS_MCP if k not in up})
 
 
 def key_helper_command() -> str:

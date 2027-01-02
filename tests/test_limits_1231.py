@@ -211,12 +211,12 @@ class DeadDocsServer(unittest.TestCase):
             return Sock()
         t0 = time.monotonic()
         with mock.patch("socket.create_connection", connect), mock.patch("urllib.request.getproxies", return_value=proxies or {}):
-            common.check_docs({"docs_mcp": True}, wait=0.3)
+            common.check_docs({"docs_mcp": True}, wait=0.2)
         return time.monotonic() - t0
 
     def test_dead_one_is_left_out(self):
         self.check(dead=["mcp.context7.com"])
-        self.assertEqual(common.DOCS_DOWN, {"context7"})
+        self.assertEqual(set(common.DOCS_DOWN), {"context7"})
         opts = common.build_options({**common.load_settings(), "docs_mcp": True})
         self.assertNotIn("context7", opts.mcp_servers)
         self.assertIn("mslearn", opts.mcp_servers)
@@ -225,12 +225,12 @@ class DeadDocsServer(unittest.TestCase):
         self.assertIn("context7", common.build_options({**common.load_settings(), "docs_mcp": True}).mcp_servers)
 
     def test_never_waits_long(self):
-        self.assertLess(self.check(slow=["mcp.deepwiki.com"]), 0.8)
-        self.assertEqual(common.DOCS_DOWN, {"deepwiki"})
+        self.assertLess(self.check(slow=["mcp.deepwiki.com"]), 1.1)          # 第一遍 0.2 秒，第二遍 0.6 秒
+        self.assertEqual(set(common.DOCS_DOWN), {"deepwiki"})
 
     def test_behind_a_proxy_nothing_is_dropped(self):
         self.check(dead=["mcp.context7.com"], proxies={"https": "http://127.0.0.1:7890"})
-        self.assertEqual(common.DOCS_DOWN, set())
+        self.assertEqual(set(common.DOCS_DOWN), set())
 
     def test_slow_ones_get_ten_seconds(self):
         self.assertEqual(common.build_options(common.load_settings()).env["MCP_TIMEOUT"], "10000")

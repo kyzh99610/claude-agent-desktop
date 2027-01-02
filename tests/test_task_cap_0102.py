@@ -483,7 +483,7 @@ class SmallFixes(unittest.TestCase):
         with mock.patch("socket.create_connection", connect):
             common.check_docs({"docs_mcp": True}, wait=0.5)
         self.addCleanup(common.DOCS_DOWN.clear)
-        self.assertEqual(common.DOCS_DOWN, {"deepwiki"})
+        self.assertEqual(set(common.DOCS_DOWN), {"deepwiki"})
 
 
 if __name__ == "__main__":

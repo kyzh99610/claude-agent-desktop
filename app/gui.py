@@ -1295,7 +1295,7 @@ class Runner:
             await asyncio.to_thread(sandbox.protect_user_secrets, SANDBOX_USER_SECRETS, log)
         await asyncio.to_thread(common.check_docs, s)
         if common.DOCS_DOWN:
-            log(f"docs servers unreachable, skipped: {', '.join(sorted(common.DOCS_DOWN))}")
+            log("docs servers unreachable, skipped: " + ", ".join(f"{k} ({v})" for k, v in sorted(common.DOCS_DOWN.items())))
         opts = build_options(s, can_use_tool=self.can_use_tool, resume=self.session_id, stderr=log_stderr)
         # 单个对话的花费上限按整个对话算：重新连接时只给剩下的额度；也不超过这个月、今天剩下的额度
         # （一个 /goal 会在一轮里接着干好几次，中间不经过“发消息前检查”，这里兜底）
@@ -3282,6 +3282,7 @@ class Runner:
                 pre, post = meta.get("pre_tokens"), meta.get("post_tokens")
                 sizes = f"（{pre // 1000}K → {max(1, post // 1000)}K token）" if isinstance(pre, int) and isinstance(post, int) else ""
                 self.compact_post = post if isinstance(post, int) else None
+                self.money_level = -1          # 花费上限的提醒跟着早期内容一起被压缩掉了：下一步再说一遍
                 # 对话里加一条“这里压缩过一次”的分界线（重新打开历史时也是这样显示）；总结这一轮结束后从对话记录里补上
                 item = compacted_item(meta, "idle" if self.idle_run is not None else None)
                 self.compact_items.append(await self.add(item))

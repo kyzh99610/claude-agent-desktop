@@ -10,6 +10,7 @@ Full notes for each version are on the [releases page](https://github.com/kyzh99
 - **A cap for one task**: next to the message box, "Spending cap" sets the most the next task may cost. The agent knows its own limit: at half it checks what is left to do, when money runs low it wraps up, and at the cap it stops. Finished files are kept, and one click gives it the same amount again to continue. You can change the cap while it works, and it works for `/goal` too
 - Before this, the agent only saw the whole chat's cap, so it could be cut off halfway through a task without knowing
 - **You always get the check results**: when the goal budget ran out in the second the checkers came back, the app stopped there and the problems they had found were never shown. Now it tells you first, then stops
+- When a long task is compacted midway, the agent is told its spending cap again. The reminder used to be lost with the earlier content
 
 **When a model is busy**
 - In a long chat, the app now waits up to 3 minutes for a busy model before switching to the fallback. It used to switch after about 20 seconds without saying so. The fallback then had to read the whole chat again, which cost an extra $1 in one real task

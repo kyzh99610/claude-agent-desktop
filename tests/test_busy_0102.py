@@ -12,6 +12,7 @@ from unittest import mock
 
 import _support
 from aiohttp import ClientSession, web
+from claude_agent_sdk import SystemMessage
 
 import gui
 import keyproxy
@@ -171,6 +172,16 @@ class Reminders(unittest.IsolatedAsyncioTestCase):
             await r.update_context()
             self.assertEqual(r.context_tokens, 264487)
 
+
+    async def test_the_cap_is_said_again_after_compaction(self):
+        """压缩把前面的提醒也压掉了：真实那次 Agent 后来只看到“USD budget: $6.77/$41.77”，不确定自己的上限是多少"""
+        r = runner(self, turn_cap=10.0, live_cost=5.1)
+        self.assertIn("花了一半", said(await r.on_post_tool({}, "t", None)))
+        r.silent_tools = 0
+        self.assertEqual(said(await r.on_post_tool({}, "t", None)), "")
+        await r.handle(SystemMessage(subtype="compact_boundary", data={"compact_metadata": {"trigger": "auto"}}), "", 0.0)
+        r.silent_tools = 0
+        self.assertIn("上限 $10.00", said(await r.on_post_tool({}, "t", None)))
 
     async def test_context_size_follows_the_work(self):
         """以前整个任务期间都是开始时的数：新对话做半小时，页面上一直是 0"""
