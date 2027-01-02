@@ -713,5 +713,9 @@
  "这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。": "Cette tâche a déjà coûté environ ${0:.2f} ; le plafond doit être plus élevé. Pour arrêter tout de suite, cliquez sur Arrêter.",
  "到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。": "Le plafond de ${0:g} fixé pour cette tâche est atteint, elle s’est arrêtée. Les fichiers déjà écrits sont conservés.",
  "目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。": "Le budget de ${0:g} de l’objectif est épuisé. Les vérificateurs ont fini : l’agent vous donne d’abord les résultats, puis s’arrête (un petit supplément).",
- "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "Le plafond de ${0:g} de cette tâche est presque épuisé, l’agent a donc conclu plus tôt. S’il reste à faire, vous pouvez redonner le même montant pour continuer."
+ "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "Le plafond de ${0:g} de cette tâche est presque épuisé, l’agent a donc conclu plus tôt. S’il reste à faire, vous pouvez redonner le même montant pour continuer.",
+ "{0}，先等它恢复，{1} 秒后再试。不急着换成 {2}：前面的内容要重新读一遍，约多花 ${3:.2f}。最多等 {4} 分钟，不用管它。": "{0}. J’attends le rétablissement, nouvel essai dans {1} s. Pas encore de passage à {2} : il faudrait tout relire depuis le début, environ ${3:.2f} de plus. Attente maximale : {4} min, vous n’avez rien à faire.",
+ "{0} 一直没恢复，这一轮后面换成 {1} 接着做，你下一句话会用回 {0}。": "{0} n’est pas revenu, {1} fait donc la suite de ce tour. Votre prochain message repassera à {0}.",
+ "前面的内容要重新读一遍，约多花 ${0:.2f}。": " Tout relire coûte environ ${0:.2f} de plus.",
+ "宁可多等也不想换：在设置里把“主模型出错、繁忙时换用”选成和主模型一样的。": " Pour attendre plutôt que changer, choisissez dans Paramètres, sous « Remplacement quand le modèle principal échoue ou est saturé », le même modèle que le principal."
 }

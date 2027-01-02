@@ -310,7 +310,7 @@ class GoalStopBase(WithTempLedger):
 
     def setUp(self):
         super().setUp()
-        p = mock.patch.object(gui.snapshots, "changed_files", lambda base="", limit=20, first="": [])
+        p = mock.patch.object(gui.snapshots, "changed_files", lambda base="", limit=20, first="", since=0.0: [])
         p.start()
         self.addCleanup(p.stop)
         self.verdicts = []
@@ -917,7 +917,7 @@ class GoalEnd(WithTempLedger):
                   mock.patch.object(gui, "LAST_SESSION", self.tmp / "last-session"),
                   mock.patch.object(gui.snapshots, "snapshot_agent_turn", lambda *a, **k: False),
                   mock.patch.object(gui.snapshots, "changed_files",
-                                    lambda base="", limit=20, first="": ["新建 output/审查.md（2,048 字节）", "删除 old.txt"])):
+                                    lambda base="", limit=20, first="", since=0.0: ["新建 output/审查.md（2,048 字节）", "删除 old.txt"])):
             p.start()
             self.addCleanup(p.stop)
         self.r.goal_in_turn = True

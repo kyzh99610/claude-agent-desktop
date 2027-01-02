@@ -24,6 +24,7 @@ UPSTREAM = "https://api.anthropic.com"
 # 流式回答每隔十几秒就有一次心跳；这么久什么都没有，多半是网络换了（电脑睡过、换了 Wi-Fi、VPN 断了）、连接已经死了。
 # 以前要等 15 分钟才放弃，这期间一直显示“思考中”（2026-12-30）
 STREAM_QUIET = 180
+BUSY = {500, 502, 503, 504, 529}       # Anthropic 那边的临时故障：等一等多半就好
 # Claude 程序要用到的只有这几种；别的（文件、批量、管理接口……）一律不转
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens")}
 ALLOWED_PREFIX = {("GET", "/v1/models")}
@@ -130,6 +131,8 @@ class KeyProxy:
         self.last_data: dict[object, float] = {}   # 正在进行的请求 → 最后一次收到数据的时间（心跳也算）
         self.down_at = 0.0                         # 最近一次连不上 Anthropic 是什么时候（连上了就清零）
         self.kept: dict | None = None              # 主对话的上一次请求（只在内存里，续缓存时原样再读一遍）
+        # 服务器繁忙、连不上时问一声：几秒后再发一次？（返回 None = 不等，照常告诉 Claude 程序）。见 gui.Runner.wait_out
+        self.on_busy = None
         self._runner = None
         self._session: ClientSession | None = None
 
@@ -218,11 +221,39 @@ class KeyProxy:
         call = object()
         self.last_data[call] = at
         try:
-            return await self._forward(request, headers, body, at, call)
+            while True:
+                done = await self._forward(request, headers, body, at, call)
+                if not isinstance(done, float):
+                    return done
+                if not await self._pause(request, done, call):
+                    return web.Response(status=499)       # 等的时候你点了停止
+                at = time.time()
         finally:
             self.last_data.pop(call, None)
 
-    async def _forward(self, request: web.Request, headers: dict, body: bytes, at: float, call: object) -> web.StreamResponse:
+    async def _pause(self, request: web.Request, secs: float, call: object) -> bool:
+        """等几秒再重发。Claude 程序那头断开了（你点了停止）就返回 False。"""
+        end = time.time() + secs
+        while (left := end - time.time()) > 0:
+            self.last_data[call] = time.time()            # 是在等，不是断线了
+            await asyncio.sleep(min(1.0, left))
+            if request.transport is None or request.transport.is_closing():
+                return False
+        return True
+
+    async def _wait(self, status: int, request: web.Request, body: bytes) -> float | None:
+        """主对话的请求没发成：要不要自己等几秒再发。Claude 程序等二十来秒就换成备用模型，长对话换一次要多花一块多。"""
+        if not self.on_busy or request.path != "/v1/messages" or not is_main_request(body):
+            return None
+        try:
+            secs = await self.on_busy(status)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"keyproxy on_busy: {e!r}")
+            return None
+        return float(secs) if secs else None
+
+    async def _forward(self, request: web.Request, headers: dict, body: bytes, at: float, call: object) -> web.StreamResponse | float:
+        """转一次。返回一个数（秒）= 没成，过这么久再转一次。"""
         try:
             # 不跟着跳转走：跳到别的网站时 aiohttp 会把带 key 的请求头一起带过去（2026-12-13 安全测试实测）
             live = b'"stream":true' in body or b'"stream": true' in body
@@ -232,9 +263,14 @@ class KeyProxy:
             up = await up_cm.__aenter__()
         except Exception as e:  # noqa: BLE001  连不上 Anthropic：照常给 Claude 程序一个它认得的错误，它会重试
             self.down_at = time.time()         # 是这台电脑连不上，不是 Anthropic 报的 502：页面按这个说（以前写成“服务器出错（502）”）
+            if secs := await self._wait(502, request, body):
+                return secs
             return web.json_response({"type": "error", "error": {"type": "api_error", "message": f"Connection error: {e}"}},
                                      status=502)
         self.down_at = 0.0
+        if up.status in BUSY and (secs := await self._wait(up.status, request, body)):
+            await up_cm.__aexit__(None, None, None)
+            return secs
         if up.status == 200 and request.path == "/v1/messages" and is_main_request(body):
             self.kept = {"body": body, "path": request.path_qs, "at": at,
                          "headers": {k: v for k, v in headers.items() if k.lower() != "x-api-key"}}

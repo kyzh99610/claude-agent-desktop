@@ -713,5 +713,9 @@
  "这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。": "Esta tarea ya ha costado unos ${0:.2f}; el límite debe ser mayor. Para parar ahora, pulsa Detener.",
  "到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。": "Se alcanzó el límite de ${0:g} que pusiste a esta tarea y se detuvo. Los archivos ya escritos se conservan.",
  "目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。": "Se agotó el presupuesto de ${0:g} del objetivo. Los verificadores ya terminaron, así que primero te contará los resultados y luego parará (cuesta un poco más).",
- "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "El límite de ${0:g} de esta tarea está casi agotado, así que remató antes. Si queda algo pendiente, puedes darle otra vez la misma cantidad para seguir."
+ "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "El límite de ${0:g} de esta tarea está casi agotado, así que remató antes. Si queda algo pendiente, puedes darle otra vez la misma cantidad para seguir.",
+ "{0}，先等它恢复，{1} 秒后再试。不急着换成 {2}：前面的内容要重新读一遍，约多花 ${3:.2f}。最多等 {4} 分钟，不用管它。": "{0}. Espero a que se recupere y lo intento de nuevo en {1} s. Aún no cambio a {2}: tendría que volver a leer todo lo anterior, unos ${3:.2f} más. Espera máxima: {4} min; no tienes que hacer nada.",
+ "{0} 一直没恢复，这一轮后面换成 {1} 接着做，你下一句话会用回 {0}。": "{0} no se recuperó, así que {1} hace el resto de este turno. Tu próximo mensaje volverá a usar {0}.",
+ "前面的内容要重新读一遍，约多花 ${0:.2f}。": " Volver a leer todo lo anterior cuesta unos ${0:.2f} más.",
+ "宁可多等也不想换：在设置里把“主模型出错、繁忙时换用”选成和主模型一样的。": " Si prefieres esperar a cambiar, en Configuración pon «Alternativa si el modelo principal falla o está ocupado» con el mismo modelo que el principal."
 }

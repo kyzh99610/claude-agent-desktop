@@ -11,12 +11,17 @@ Full notes for each version are on the [releases page](https://github.com/kyzh99
 - Before this, the agent only saw the whole chat's cap, so it could be cut off halfway through a task without knowing
 - **You always get the check results**: when the goal budget ran out in the second the checkers came back, the app stopped there and the problems they had found were never shown. Now it tells you first, then stops
 
+**When a model is busy**
+- In a long chat, the app now waits up to 3 minutes for a busy model before switching to the fallback. It used to switch after about 20 seconds without saying so. The fallback then had to read the whole chat again, which cost an extra $1 in one real task
+- If it does switch, a notice says which model took over and about how much the switch costs. Your next message goes back to your main model. Short chats still switch right away
+
 **Commands that hang**
 - When a command does nothing for 5 minutes (no processor use, no reading or writing), a bar says so. You can stop just that step or keep waiting. If you are away, the step stops by itself after 10 minutes and the agent carries on with what the command had already done. It used to wait for the command's full time limit
 - A command that runs longer than 20 seconds shows how long it has been running
 
 **Pictures**
 - Pictures the agent made appear right in the list of finished files. Click one to enlarge it
+- Folders too big for automatic snapshots list their finished files too. Before, the list stayed empty there, and the `/goal` check was told that no files had changed
 
 **Fixes**
 - Reading or editing `../README.md` in your own project is no longer blocked as the app's own file

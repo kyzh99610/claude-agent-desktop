@@ -752,6 +752,7 @@ button.chip-mini:hover { background: var(--hover); color: var(--text); }
 .out-row > .ic { color: var(--accent); }
 .out-more { padding: 7px 0 4px; font-size: 12.5px; }
 .out-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.changes.plain summary .plus, .changes.plain summary .minus { display: none; }
 @media (max-width: 860px) { .outputs { margin-left: 0; } }
 @media (max-width: 640px) { .stuck-bar { flex-wrap: wrap; } .stuck-text { flex: 1 1 80%; } .stuck-bar .btn { flex: 1 1 auto; } }
 .goal-bar.budget, .goal-bar.stalled { border-color: var(--warn-line); background: var(--warn-soft); }

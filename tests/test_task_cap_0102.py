@@ -74,7 +74,9 @@ class MoneyNotes(unittest.IsolatedAsyncioTestCase):
     async def test_expensive_steps_wrap_up_earlier(self):
         """一步就要几毛钱的：剩得还多也要早点收尾，不然下一步就超了"""
         r = runner(self, turn_cap=5.0, live_cost=3.4)
-        with mock.patch.object(gui.Runner, "last_request_cost", lambda self: 0.7):
+        with mock.patch.object(gui.Runner, "steps_cost", lambda self: (0.7, 0.7)):
+            self.assertIn("开始收尾", said(await r.on_post_tool({}, "t", None)))          # 只够两步了
+            r.live_cost = 3.8
             self.assertIn("不再调用工具", said(await r.on_post_tool({}, "t", None)))
 
     async def test_silent_without_a_cap_and_for_helpers(self):

@@ -348,13 +348,43 @@ def snapshot_agent_turn(turn: int, prompt: str) -> bool:
         return _commit(f"{AGENT_TAG} 第{turn}轮：{title}")
 
 
-def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]:
+def recent_files(since: float, seconds: float = 5.0) -> list[dict]:
+    """since 以后新建、改过的文件，新的在前。文件夹太大、没开自动存档时用它：按文件的时间找，不用存档。
+    以前这种文件夹里“这一轮做好的文件”一直是空的，验收员也被告知“没有文件改动”（2027-01-02 实际遇到）。
+    点开头的文件夹、依赖包、你上传的（uploads）不算；网络盘太慢时最多找 seconds 秒。"""
+    out, todo, end = [], [str(WORKSPACE)], time.time() + seconds
+    while todo and time.time() < end:
+        try:
+            with os.scandir(todo.pop()) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if not (e.name.startswith(".") or e.name in SNAPSHOT_SKIP_DIRS or e.is_junction()
+                            or os.path.relpath(e.path, WORKSPACE) in HIDE_ALWAYS):
+                        todo.append(e.path)
+                    continue
+                st = e.stat(follow_symlinks=False)
+                made = getattr(st, "st_birthtime", st.st_ctime)
+                if e.is_file(follow_symlinks=False) and max(made, st.st_mtime) >= since:
+                    out.append({"path": os.path.relpath(e.path, WORKSPACE).replace(os.sep, "/"), "add": None, "del": None,
+                                "status": "A" if made >= since else "M", "at": round(max(made, st.st_mtime), 1)})
+            except OSError:
+                continue
+    return sorted(out, key=lambda f: -f["at"])
+
+
+def changed_files(base: str = "", limit: int = 20, first: str = "", since: float = 0.0) -> list[str]:
     """从 base 那次存档以来（加上还没存档的）新建、修改、删除的文件。给 /goal 验收员当证据：它看不到你的硬盘。
     first：目标和汇报的原文，里面提到的文件排在最前面（实测一个目标写了二十多个实验脚本，交付的报告被挤到
     “另外还有 3 个文件”里，验收员看不到它，连着三次判“没完成”）。"""
-    if not available():
+    if not available() and not since:
         return []
-    seen: dict[str, str] = {}
+    seen: dict[str, str] = {} if available() else {f["path"]: f["status"] for f in recent_files(since)}
+    if seen or not available():
+        return _listed(seen, limit, first)
     q = ("-c", "core.quotepath=false")   # 中文文件名原样输出，不转义
     if base:
         for ln in _git(*q, "diff", "--name-status", base, "HEAD").stdout.splitlines():
@@ -367,6 +397,10 @@ def changed_files(base: str = "", limit: int = 20, first: str = "") -> list[str]
     if _too_big():      # 太大没存档的：这次存档以来改过的也列上，不然验收看不到（比如录像）
         at = _git("log", "-1", "--format=%ct", base or "HEAD").stdout.strip()
         seen.update({x: "M" for x in big_files(float(at) if at.isdigit() else 0.0)})
+    return _listed(seen, limit, first)
+
+
+def _listed(seen: dict[str, str], limit: int, first: str) -> list[str]:
     items = sorted(seen.items(), key=lambda it: it[0].rsplit("/", 1)[-1] not in first) if first else list(seen.items())
     out = []
     for path, code in items[:limit]:

@@ -713,5 +713,9 @@
  "这件事已经花了约 ${0:.2f}，上限要比它大。想现在就停，点停止。": "Diese Aufgabe hat schon etwa ${0:.2f} gekostet, das Limit muss höher sein. Um jetzt anzuhalten, klicke auf „Stopp“.",
  "到了你给这件事定的上限 ${0:g}，先停下了。已经写好的文件都留着。": "Das Limit von ${0:g} für diese Aufgabe ist erreicht, deshalb wurde angehalten. Bereits geschriebene Dateien bleiben erhalten.",
  "目标预算 ${0:g} 用完了。核对员已经查完，先让它把结果告诉你再停（多花几毛钱）。": "Das Zielbudget von ${0:g} ist aufgebraucht. Der Prüfer ist fertig, deshalb bekommst du erst das Ergebnis, dann wird angehalten (kostet etwas extra).",
- "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "Das Limit von ${0:g} für diese Aufgabe ist fast aufgebraucht, deshalb wurde vorzeitig abgeschlossen. Ist noch etwas offen, kannst du denselben Betrag noch einmal geben und weitermachen lassen."
+ "这件事的上限 ${0:g} 快用完了，它先收了尾。还有没做完的，可以再给一份接着做。": "Das Limit von ${0:g} für diese Aufgabe ist fast aufgebraucht, deshalb wurde vorzeitig abgeschlossen. Ist noch etwas offen, kannst du denselben Betrag noch einmal geben und weitermachen lassen.",
+ "{0}，先等它恢复，{1} 秒后再试。不急着换成 {2}：前面的内容要重新读一遍，约多花 ${3:.2f}。最多等 {4} 分钟，不用管它。": "{0}. Ich warte, bis es wieder geht; nächster Versuch in {1} s. Noch kein Wechsel zu {2}: Alles Bisherige müsste neu gelesen werden, das kostet etwa ${3:.2f} extra. Höchstens {4} Min. Wartezeit, du musst nichts tun.",
+ "{0} 一直没恢复，这一轮后面换成 {1} 接着做，你下一句话会用回 {0}。": "{0} ist nicht zurückgekommen, daher macht {1} den Rest dieser Runde. Deine nächste Nachricht läuft wieder über {0}.",
+ "前面的内容要重新读一遍，约多花 ${0:.2f}。": " Alles Bisherige neu zu lesen kostet etwa ${0:.2f} extra.",
+ "宁可多等也不想换：在设置里把“主模型出错、繁忙时换用”选成和主模型一样的。": " Wenn du lieber wartest: Wähle in den Einstellungen unter „Ersatz, wenn das Hauptmodell Fehler macht oder ausgelastet ist“ dasselbe Modell wie das Hauptmodell."
 }

@@ -797,11 +797,12 @@
     const del = it.del_total ?? it.files.reduce((s, f) => s + (f.del || 0), 0);
     const el = h(L`<details class="changes"><summary data-tip="changes">${icon('file')}这一轮改了 ${it.files_total || it.files.length} 个文件
       <span class="plus">+${add}</span> <span class="minus">−${del}</span>${icon('down')}</summary><div class="ch-list"></div></details>`);
+    if (!it.commit) el.classList.add('plain');      // 没存档的文件夹：只知道改了哪些，不知道加减了几行
     const list = $('.ch-list', el);
     for (const f of it.files) {
       const row = h(`<div class="ch-row"><span class="badge ${esc(f.status)}">${STATUS_LABEL[f.status] || T('修改')}</span>
         <span class="ch-path" title="${esc(f.path)}">${esc(f.path)}</span>
-        ${f.add === null ? T('<span class="f-meta">二进制</span>') : `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>`}
+        ${f.add === null ? (it.commit ? T('<span class="f-meta">二进制</span>') : '') : `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>`}
         ${f.add === null ? '' : T('<button class="btn small" data-a="diff">查看改动</button>')}
         ${f.status === 'D' ? '' : T('<button class="btn small" data-a="open">打开</button>')}</div>`);
       const d = $('[data-a=diff]', row);

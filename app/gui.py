@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import common  # noqa: E402
 from common import _t  # noqa: E402
-from common import COMPACT_INSTRUCTIONS, DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_price  # noqa: E402
+from common import COMPACT_INSTRUCTIONS, DEEP_CHECKER_DEFAULT, PRICES, SANDBOX_USER_SECRETS, api_error_help, cache_write_mult, headless_browser, model_key, model_price  # noqa: E402
 from common import (CACHE_KEEP_CHOICES, CLAUDE_HOME, CUSTOM_WS, ENV_FILE, HOME_WS, LOGS, MEMORY_FILE, OUTPUT, ROOT,  # noqa: E402
                     WORKSPACE, WORKSPACE_HELP, WORKSPACE_NOTE, api_client, build_options, command_policy,
                     folder_fits_snapshots, is_workspace_error, load_settings, load_workspaces, mask, odd_path,
@@ -755,6 +755,16 @@ def short_mid(v, n: int) -> str:
     return s[:head] + "…" + s[-(n - head - 1):]
 
 
+# 服务器繁忙时先等一等再换备用模型（Runner.wait_out）：换一次多花不到这么多就不等；隔几秒再试；一共最多等多久
+SWAP_CHEAP, HOLD_STEPS, HOLD_MAX = 0.15, (4, 6, 10, 15, 20, 30), 180.0
+
+
+def model_label(model: str | None) -> str:
+    """模型在页面上的名字（Opus 5.6）。"""
+    k = model_key(model)
+    return next((m["name"] for m in MODELS if model_key(m["id"]) == k), str(model or "")) if k else str(model or "")
+
+
 def req_parts(r: dict) -> dict:
     """一次模型请求各类 token 花的钱（美元）。缓存写有“保留 1 小时 / 5 分钟”的细分时按真实档位算（2 倍 / 1.25 倍），
     没有细分时按设置估（主对话 1 小时、帮手 5 分钟）。"""
@@ -1124,6 +1134,8 @@ class Runner:
         self.turn_cap: float | None = None    # 这一轮最多花多少（你在输入框下面定的；目标用目标预算，不用它）
         self.next_cap: float | None = None    # 下一轮的：开始前放在这里，开始时用掉
         self.goal_in_turn = False             # 这一轮是不是目标的一轮
+        self.hold_at, self.holds = 0.0, 0     # 服务器繁忙：从什么时候开始等的、等了几次（wait_out）
+        self.swapped = ""                     # 这一轮里 Claude 程序换成了哪个备用模型（说过一次就不再说）
         self.money_level = -1                 # 花费提醒说到第几档了（MONEY_NOTES）
         self.goal: dict | None = None         # /goal 的目标和进度
         self.plan: dict[str, dict] = {}       # Agent 的任务清单（计划）
@@ -2024,7 +2036,7 @@ class Runner:
             return
         if g.get("status") != "done":
             try:
-                files = written_files(await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 50))
+                files = written_files(await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 50, "", g.get("since", 0.0)))
             except Exception:  # noqa: BLE001
                 files = []
             g["files"], g["files_n"] = files[:5], len(files)
@@ -2246,7 +2258,7 @@ class Runner:
     def new_goal(self, text: str, base: str) -> dict:
         """一个新目标的进度记录。id、model 用来记花费（goals.jsonl），下次开工前按它估钱够不够。"""
         return {"text": text, "status": "active", "rounds": 0, "max": GOAL_MAX_ROUNDS, "reason": "",
-                "budget": self.goal_budget_for(text), "spent": 0.0, "stall": 0, "last_gap": "", "base": base,
+                "budget": self.goal_budget_for(text), "spent": 0.0, "stall": 0, "last_gap": "", "base": base, "since": time.time(),
                 "id": uuid.uuid4().hex[:12], "model": self.model}
 
     async def cancelled_before_start(self, what: str) -> bool:
@@ -2475,6 +2487,11 @@ class Runner:
             self.reports.add(tool_use_id)
             self.checkers_back += 1
 
+    def steps_cost(self) -> tuple[float, float]:
+        """最近几次请求平均花多少、最贵的花多少。"""
+        last = [req_cost(r) for r in self.live_reqs[-6:]] or [0.0]
+        return sum(last) / len(last), max(last)
+
     def last_request_cost(self) -> float:
         """主模型最近几次请求里最贵的一次：估一估再做一步要多少钱。"""
         return max([req_cost(r) for r in self.live_reqs[-4:]] or [0.0])
@@ -2497,10 +2514,12 @@ class Runner:
             cap = 0 if self.goal_in_turn else self.turn_cap or 0
         if cap <= 0 or self.interrupted:
             return []
-        used, step = self.live_cost, self.last_request_cost()
+        used, (step, top) = self.live_cost, self.steps_cost()
         left = max(0.0, cap - used)
-        level = (3 if left <= max(cap * 0.06, 2.5 * step) else 2 if left <= max(cap * 0.2, 6 * step)
-                 else 1 if used >= cap * 0.5 else 0)
+        # 按平均一步花多少估，再封个顶：只看最贵的那一步会说早，$7 的事还剩 $3.3 就叫它收尾（2027-01-02 实际遇到）
+        stop = min(max(cap * 0.06, 2 * step, 1.2 * top), cap * 0.25)
+        wrap = min(max(cap * 0.2, 5 * step), cap * 0.35)
+        level = 3 if left <= stop else 2 if left <= wrap else 1 if used >= cap * 0.5 else 0
         if level <= self.money_level:
             return []
         self.money_level = level
@@ -2570,7 +2589,8 @@ class Runner:
         steps = [it["desc"] for it in self.items if it.get("kind") == "tool"][-15:]
         idx = await self.add({"kind": "goal", "status": "checking", "text": _t("正在验收：目标完成了吗？")})
         try:
-            files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 20, g["text"] + "\n" + last)
+            files = await asyncio.to_thread(snapshots.changed_files, g.get("base", ""), 20, g["text"] + "\n" + last,
+                                            g.get("since", 0.0))
             v = await asyncio.to_thread(self.judge_goal, goal_with_notes(g), last, steps, files)
         except Exception as e:  # noqa: BLE001
             log(f"goal judge: {e!r}")
@@ -2744,6 +2764,7 @@ class Runner:
         self.live_ids, self.live_sub, self.sub_keys = set(), {}, {}
         self.retry_idx = None
         self.silent_tools = self.nudges = 0
+        self.hold_at, self.holds, self.swapped = 0.0, 0, ""
         self.checkers = self.checkers_back = 0
         self.checker_ids, self.reports = set(), set()
         self.money_level = -1
@@ -3079,7 +3100,62 @@ class Runner:
         else:
             await self.update(self.retry_idx, text=text, label=label)
 
+    def swap_cost(self) -> float:
+        """现在换成备用模型要多花多少：缓存是分模型的，整个对话得按“写缓存”的价重新读一遍。"""
+        new, old = price_for(self.s.get("fallback_model")), price_for(self.model)
+        if not new or not old:
+            return 0.0
+        return max(0.0, (self.main_tokens() or self.last_ctx) * (new[0] * cache_write_mult() - old[2]) / 1e6)
+
+    async def wait_out(self, status: int) -> float | None:
+        """服务器繁忙、连不上，主对话的一次请求没发成：返回几秒后再发一次，None = 不等，照常告诉 Claude 程序。
+        Claude 程序等二十来秒就换成备用模型，而且这一轮后面都用它。对话短时换了就换了；长的先等它恢复，
+        2027-01-02 的真实任务里快做完时换了一次：那一步花了 $1.07，平时只要 $0.1，最后的总结也是小一号的模型写的。"""
+        spare = self.s.get("fallback_model")
+        if not self.busy or self.interrupted or not spare or model_key(spare) == model_key(self.model):
+            return None                       # 没有备用模型：Claude 程序自己会多等一阵，等不到再由“接着做”那一套管
+        extra, now = self.swap_cost(), time.time()
+        if extra < SWAP_CHEAP or self.swapped:
+            return None
+        self.hold_at = self.hold_at or now
+        if now - self.hold_at >= HOLD_MAX:
+            return None
+        secs = HOLD_STEPS[min(self.holds, len(HOLD_STEPS) - 1)]
+        self.holds += 1
+        offline = keyproxy.ACTIVE is not None and keyproxy.ACTIVE.down_at
+        log(f"hold: status={'offline' if offline else status} try={self.holds} wait={secs}s swap would cost ${extra:.2f}")
+        label = _t("连不上 Anthropic 服务器") if offline else _t("Anthropic 服务器繁忙")
+        text = _t('{0}，先等它恢复，{1} 秒后再试。不急着换成 {2}：前面的内容要重新读一遍，约多花 ${3:.2f}。最多等 {4} 分钟，不用管它。',
+                  label, secs, model_label(spare), extra, max(1, round(HOLD_MAX / 60)))
+        if self.retry_idx is None:
+            self.retry_idx = await self.add({"kind": "notice", "level": "warn", "text": text, "action": None, "label": label})
+        else:
+            await self.update(self.retry_idx, text=text, label=label)
+        return secs
+
+    async def model_swapped(self, msg) -> bool:
+        """主对话的这次请求换了模型（繁忙时 Claude 程序会换成备用的）：说一声换了什么、多花了多少。"""
+        ev = msg.event or {}
+        m = ev.get("message") or {} if ev.get("type") == "message_start" else {}
+        new = m.get("model") or ""
+        if msg.parent_tool_use_id or not new or not self.model or model_key(new) in (None, model_key(self.model)) or self.swapped:
+            return False
+        self.swapped = new
+        extra = self.swap_cost()
+        text = _t('{0} 一直没恢复，这一轮后面换成 {1} 接着做，你下一句话会用回 {0}。', model_label(self.model), model_label(new))
+        if extra >= 0.05:
+            text += _t('前面的内容要重新读一遍，约多花 ${0:.2f}。', extra)
+        text += _t("宁可多等也不想换：在设置里把“主模型出错、繁忙时换用”选成和主模型一样的。")
+        log(f"model swapped: {self.model} -> {new} extra ${extra:.2f}")
+        idx, self.retry_idx = self.retry_idx, None
+        if idx is not None:
+            await self.update(idx, level="warn", text=text)
+        else:
+            await self.notice("warn", text)
+        return True
+
     async def retry_recovered(self) -> None:
+        self.hold_at, self.holds = 0.0, 0
         if self.retry_idx is not None:
             idx, self.retry_idx = self.retry_idx, None
             await self.update(idx, level="info", text=_t('{0}，重试后已恢复。', self.items[idx].get('label', _t('服务器出了点问题'))))
@@ -3151,7 +3227,7 @@ class Runner:
 
     async def handle(self, msg, prompt: str, started: float) -> None:
         if isinstance(msg, StreamEvent):
-            if self.retry_idx is not None:
+            if not await self.model_swapped(msg) and (self.retry_idx is not None or self.hold_at):
                 await self.retry_recovered()
             await self.track_live_cost(msg)
             if msg.parent_tool_use_id:
@@ -3327,7 +3403,9 @@ class Runner:
             if changed:
                 commit = await asyncio.to_thread(snapshots.head)
                 files = await asyncio.to_thread(snapshots.commit_changes, commit)
-            if self.s.get("snapshot_max_mb"):       # 太大没存档的（比如录像）：照样列在做好的文件里
+            if not snapshots.available():           # 文件夹太大没开存档：按文件的时间找出这一轮做了哪些
+                files = await asyncio.to_thread(snapshots.recent_files, started)
+            elif self.s.get("snapshot_max_mb"):     # 太大没存档的（比如录像）：照样列在做好的文件里
                 files = files + [{"path": p, "add": None, "del": None, "status": "M"}
                                  for p in await asyncio.to_thread(snapshots.big_files, started)]
         finally:
@@ -3438,14 +3516,21 @@ class Runner:
             await self.emit_meta()
         await self.emit({"op": "sessions_changed"})
 
+    def main_tokens(self) -> int:
+        """这个对话现在有多长：主对话最后一次请求读的加上它答的。"""
+        r = next((r for r in reversed(self.live_reqs) if r.get("who") == "main"), None)
+        return sum(int(r.get(k) or 0) for k in ("in", "cr", "cw", "out")) if r else 0
+
     async def update_context(self) -> None:
         if not self.client:
             return
         try:
             cu = await asyncio.wait_for(self.client.get_context_usage(), 10)
-        except Exception:  # noqa: BLE001
-            return
-        self.context_tokens = int(cu.get("totalTokens", 0) or 0)
+        except Exception as e:  # noqa: BLE001
+            log(f"context usage: {e!r}")
+            cu = {}
+        # 问不到就按最后一次请求算：以前一直停在 0，26 万 token 的对话看着像是空的（2027-01-02 实际遇到）
+        self.context_tokens = int(cu.get("totalTokens", 0) or 0) or self.main_tokens() or self.context_tokens
         # Claude 程序真正开始自动压缩的位置：上限减去它留的余量（实测 2026-12-10：每档都留 3.3 万，400K 档在 367K 压缩）
         point = cu.get("autoCompactThreshold")
         self.compact_point = point if isinstance(point, int) and point > 0 else None
@@ -4017,11 +4102,16 @@ def transcript_items(sid: str, turns: list[dict], latest: str = "") -> tuple[lis
     """把保存的对话记录转换成页面显示用的条目，并恢复任务清单。压缩过的对话从头显示，每次压缩一条分界线。"""
     items: list[dict] = []
     todo, started = list(turns), 0.0
+    found: list[dict] | None = None
 
     def close_turns(before: float) -> None:
-        nonlocal started
+        nonlocal started, found
         while todo and todo[0]["at"] + 1 < before:      # 账本的时间只到秒
             t = todo.pop(0)
+            if started and not t["commit"] and not snapshots.available() and len(todo) < PAST_FILES:
+                if found is None:            # 没开存档的文件夹：按文件的时间找（后来又改过的就不算在这一轮了）
+                    found = snapshots.recent_files(started)
+                t["files"] = [f for f in found if started - 2 <= f["at"] <= t["at"] + 5]
             if items:
                 turn = past_turn_item(t, started, latest, items)
                 items.extend([past_goal_item(t["goal"]), turn] if t.get("goal") else [turn])
@@ -5681,6 +5771,7 @@ async def serve(no_window: bool) -> None:
     proxy = None
     if sandbox.supported():
         proxy = await keyproxy.KeyProxy(lambda: RUNNER.s.get("api_key") or "", log=log).start()
+        proxy.on_busy = RUNNER.wait_out
         SANDBOX_TASK = asyncio.create_task(asyncio.to_thread(prepare_sandbox))
     app = make_app()
     web_runner = web.AppRunner(app, access_log=None)
